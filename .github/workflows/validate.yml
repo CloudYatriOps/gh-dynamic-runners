@@ -30,7 +30,12 @@ jobs:
 
       - name: Compose and runner config validate
         run: |
+          # docker-compose.yml's env_file: .env must exist to render at all;
+          # deploy.yml creates it from .env.example on first deploy, so this
+          # step does the same, throwaway, never committed.
+          cp infra/docker/.env.example infra/docker/.env
           docker compose -f infra/docker/docker-compose.yml config >/dev/null
+          rm infra/docker/.env
         env:
           DATABASE_PASSWORD: validate-only-not-a-real-secret
 
