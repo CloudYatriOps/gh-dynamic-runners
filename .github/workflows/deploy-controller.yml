@@ -1,0 +1,30 @@
+name: Deploy Controller to winfodevops01
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['controller/**','runner-images/**','docker-compose.yml','.github/workflows/deploy-controller.yml','scripts/**']
+concurrency: {group: deploy-runner-controller, cancel-in-progress: false}
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, oci-bootstrap]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy files
+        run: |
+          sudo mkdir -p /opt/winfo-github-dynamic-runners
+          sudo chown -R "$(id -u):$(id -g)" /opt/winfo-github-dynamic-runners
+          rsync -a --delete --exclude .git --exclude .env --exclude logs --exclude secrets ./ /opt/winfo-github-dynamic-runners/
+      - name: Ensure configuration exists
+        working-directory: /opt/winfo-github-dynamic-runners
+        run: |
+          test -f .env || { cp .env.example .env; echo 'Edit /opt/winfo-github-dynamic-runners/.env before first start'; exit 1; }
+          test -f secrets/github-app.pem || { echo 'Missing secrets/github-app.pem'; exit 1; }
+      - name: Build images
+        working-directory: /opt/winfo-github-dynamic-runners
+        run: ./scripts/build-images.sh
+      - name: Start controller
+        working-directory: /opt/winfo-github-dynamic-runners
+        run: docker compose up -d --build
+      - name: Verify
+        run: curl -fsS http://127.0.0.1:8088/healthz | jq .

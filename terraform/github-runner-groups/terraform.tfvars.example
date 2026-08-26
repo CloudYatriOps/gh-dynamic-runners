@@ -1,0 +1,6 @@
+github_org = "WinfoSolutions"
+selected_repository_ids = {
+  winfotest = []
+  psai      = []
+  oci       = []
+}

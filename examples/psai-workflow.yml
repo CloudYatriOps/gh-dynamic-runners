@@ -1,0 +1,22 @@
+name: psai dynamic runner example
+on: [workflow_dispatch]
+jobs:
+  verify:
+    runs-on:
+      group: psai
+      labels: [winfo-dynamic, winfo-group-psai, linux, docker, oci-tools]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify toolchain
+        run: |
+          terraform version
+          helm version
+          helmfile --version
+          helm-docs --version
+          argocd version --client
+          oci --version
+          az version
+          aws --version
+          kubectl version --client
+          gh --version
+          docker version

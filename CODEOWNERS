@@ -1,0 +1,4 @@
+* @WinfoSolutions/devops
+/controller/ @WinfoSolutions/devops
+/runner-images/ @WinfoSolutions/devops
+/.github/workflows/ @WinfoSolutions/devops

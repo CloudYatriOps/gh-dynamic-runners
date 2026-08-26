@@ -1,0 +1,11 @@
+name: security dynamic runner example
+on: [workflow_dispatch]
+jobs:
+  scan:
+    runs-on:
+      group: oci
+      labels: [winfo-dynamic, winfo-group-oci, winfo-image-security, linux, docker, oci-tools]
+    steps:
+      - uses: actions/checkout@v4
+      - run: trivy fs --exit-code 0 .
+      - run: gitleaks detect --source . --no-banner
