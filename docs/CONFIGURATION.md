@@ -8,35 +8,50 @@ a label, or a credential is always a change here, never in
 
 ## The four concepts, kept separate
 
-| Concept | Lives in | Example |
+| Concept | Lives in | This deployment's value |
 |---|---|---|
-| **Dynamic-provisioning trigger** | `dynamic_label` | `dynamic-runner` - a job without this label is never touched, regardless of anything else |
-| **GitHub runner group** | `runs-on.group` + the `dynamic-group-<name>` label | `example-build` - a real, GitHub-side access-control boundary |
-| **Runner labels** | `runs-on.labels`, passed straight through to the new runner's registration | `linux`, `docker`, whatever the job needs |
+| **Dynamic-provisioning trigger** | `dynamic_label` | `winfo-runner` - a job without this label is never touched, regardless of anything else |
+| **GitHub runner group** | `default_group` (today), or `runs-on.group` + the `dynamic-group-<name>` label (once a second group exists) | `winfo-rg` - a real, GitHub-side access-control boundary |
+| **Runner labels** | `runs-on.labels`, passed straight through to the new runner's registration | whatever the job needs beyond `winfo-runner` itself |
 | **Docker profile** | `groups.<name>.profile`, never a label | `base` - image, credentials, CPU/memory |
 
-Why the group needs its own label at all, and why it's validated rather than
-trusted: `docs/adr/0002-runner-group-routing.md`.
+Why the group needs its own routing mechanism at all, and why a stated group
+is validated rather than trusted: `docs/adr/0002-runner-group-routing.md`.
 
-## Minimal workflow example
+## Minimal workflow example (today - one group)
+
+```yaml
+runs-on: [self-hosted, winfo-runner]
+```
+
+That's the entire contract application workflows need to know. No group,
+no profile, no internal Docker detail - `default_group: winfo-rg` in
+`config/runners.yml` handles the rest. This depends on one GitHub-side
+setting: **winfo-rg must be marked as the organisation's default runner
+group** (Organisation settings -> Actions -> Runner groups), because GitHub
+itself only matches a group-less `runs-on` against its own default group -
+see `docs/GITHUB_APP.md`.
+
+## Adding a second group (tomorrow)
+
+Once more than one group exists, a workflow that wants the *other* one states
+so explicitly - the simple form above still means "whatever `default_group`
+is":
 
 ```yaml
 runs-on:
-  group: example-build
-  labels: [dynamic-runner, dynamic-group-example-build, linux]
+  group: security-rg
+  labels: [winfo-runner, dynamic-group-security-rg]
 ```
-
-A job with no group intent at all still works if it carries `dynamic-runner`
-- see `default_group` below.
 
 ## Top-level keys
 
 ```yaml
-dynamic_label: dynamic-runner        # opt-in trigger
+dynamic_label: winfo-runner          # opt-in trigger
 label_prefixes:
-  group: dynamic-group-              # prefix stripped to get the group name
-default_group: ""                    # fallback when no group label is present;
-                                      # blank = GitHub's own default group
+  group: dynamic-group-              # prefix stripped to get the group name,
+                                      # only consulted when this label is present
+default_group: winfo-rg              # used when no group label is present
 max_runners_total: 10                # ceiling across every group combined
 
 defaults:                            # applied to any group with no entry below
@@ -46,7 +61,7 @@ defaults:                            # applied to any group with no entry below
 
 profiles:                            # keyed by name; image must exist in GHCR
   base:
-    image: ghcr.io/<org>/gh-runner-base:latest
+    image: ghcr.io/winfosolutions/gh-runner-base:latest
     required_credentials: []         # job fails cleanly if any is unavailable
     optional_credentials: [git]      # mounted if present, skipped if not
     cpu_limit: 1.0
@@ -54,8 +69,8 @@ profiles:                            # keyed by name; image must exist in GHCR
     pids_limit: 512
 
 groups:                              # capacity/profile overrides, keyed by
-  example-build:                     # the REAL GitHub runner group name
-    max_runners: 3
+  winfo-rg:                          # the REAL GitHub runner group name
+    max_runners: 5
     profile: base
 
 credentials:                         # ${HOST_HOME} expands from the env var
@@ -71,8 +86,8 @@ credentials:                         # ${HOST_HOME} expands from the env var
 1. Create the group in GitHub, restrict it to the intended repositories.
 2. Optionally add an entry under `groups:` in `config/runners.yml` for
    capacity/profile tuning - or skip it and let `defaults` apply.
-3. Workflows use `runs-on.group: <name>` plus the `dynamic-group-<name>`
-   label. Nothing else changes.
+3. Workflows targeting it use `runs-on.group: <name>` plus the
+   `dynamic-group-<name>` label. Nothing in `backend/controller/app/` changes.
 
 ## Adding a profile
 

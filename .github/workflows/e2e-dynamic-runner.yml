@@ -1,16 +1,21 @@
-name: E2E - Dynamic Runner (generic group)
-# MVP acceptance test 20. Deliberately generic names: no winfo/psai/oci
-# anywhere, so a pass proves the controller is not tied to any deployment's
-# naming. Requires a GitHub runner group named `example-build` that grants
-# this repository access.
+name: E2E - Dynamic Runner (winfo-rg)
+# MVP acceptance test: the real production workflow shape. No `group:` key,
+# no dynamic-group-<name> label - just the one label application workflows
+# are meant to need, per docs/CONFIGURATION.md. Resolves via
+# config/runners.yml's `default_group: winfo-rg`.
+#
+# Prerequisite this depends on: winfo-rg must be marked as the organisation's
+# DEFAULT runner group in GitHub (Organisation settings -> Actions -> Runner
+# groups). Without that, GitHub's own matching looks for a runner in
+# whatever ITS default group is, never finds our winfo-rg runner, and the
+# job stays queued forever - a confusing silent failure if this prerequisite
+# is missed. See docs/GITHUB_APP.md.
 on:
   workflow_dispatch:
 
 jobs:
   dynamic:
-    runs-on:
-      group: example-build
-      labels: [dynamic-runner, dynamic-group-example-build]
+    runs-on: [self-hosted, winfo-runner]
     steps:
       - uses: actions/checkout@v4
       - name: Report the runner that picked this job up

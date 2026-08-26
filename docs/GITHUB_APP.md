@@ -13,6 +13,25 @@ Actions secrets exist only for the duration of a workflow run. The controller
 is long-lived, so `deploy.yml` copies the material into the runtime layer once
 per deploy. Nothing is baked into an image and nothing is committed.
 
+## Two jobs, one App: authentication ≠ webhook
+
+Both are configured on the same GitHub App, but they are not the same thing
+and neither substitutes for the other:
+
+| | GitHub App **authentication** | GitHub App **webhook** |
+|---|---|---|
+| Direction | controller → GitHub (outbound) | GitHub → controller (inbound) |
+| Mechanism | App JWT → installation access token (`app/github_client.py::api_token`, cached, refreshed 5 min before expiry) | HTTP POST to `/github/webhook`, HMAC-verified (`app/webhook.py::verify_signature`) |
+| Used for | every REST call the controller makes: list runner groups, generate JIT config, list/delete org runners | learning that a job exists at all - `queued`/`in_progress`/`completed` |
+| Configured via | App ID + installation ID + private key (`CONTROLLER_GITHUB_APP_*` secrets) | webhook URL + webhook secret (`CONTROLLER_WEBHOOK_SECRET`), set on the App itself in step 1 |
+| Breaks how | `/api/status`'s `github_app.connected` goes `false` | webhook deliveries 401, or never arrive |
+
+Losing one does not affect the other in the failure modes that matter: an
+expired/misconfigured installation token still lets the webhook receive
+events (they just can't be acted on, since provisioning needs an API call);
+a webhook misconfiguration doesn't stop the controller from authenticating
+- it just never hears about new jobs.
+
 ## 1. Create the App
 
 Developer settings → GitHub Apps → New GitHub App.
@@ -58,7 +77,25 @@ Install it on the organisation, scoped to the repositories that should be able
 to request dynamic runners. Note the **installation ID** — it is the numeric id
 in the URL after installing (`.../installations/<id>`).
 
-## 3. Actions repository secrets
+## 3. Create the runner group and mark it default
+
+Organisation settings → Actions → Runner groups → New runner group, name it
+`winfo-rg`, restrict it to the intended repositories.
+
+**Then mark it as the organisation's default runner group.** This is required,
+not optional: `config/runners.example.yml` sets `default_group: winfo-rg` so
+application workflows only need `runs-on: [self-hosted, winfo-runner]` - no
+`group:` key at all. GitHub itself only matches a group-less `runs-on`
+against whatever it considers the default group; if `winfo-rg` isn't it,
+the controller will correctly place runners in `winfo-rg`, but GitHub will
+never assign them a job - it stays queued forever, silently. See
+`docs/CONFIGURATION.md`.
+
+The controller never creates this group itself - runner groups are a GitHub
+access-control boundary it only ever reads from
+(`GET /orgs/{org}/actions/runner-groups`), never writes to.
+
+## 4. Actions repository secrets
 
 Set these five on the repository that runs `deploy.yml`:
 
@@ -74,7 +111,7 @@ Set these five on the repository that runs `deploy.yml`:
 Generate the last three with `openssl rand -hex 32`. Do not reuse values
 between them.
 
-## 4. What `deploy.yml` does with them
+## 5. What `deploy.yml` does with them
 
 - `CONTROLLER_GITHUB_APP_PRIVATE_KEY` → `infra/docker/secrets/github-app.pem`,
   `chmod 600`, mounted read-only at `/run/secrets/github-app.pem`.
@@ -91,7 +128,7 @@ points only. Server-side redaction (`app/redact.py`) strips PEM blocks,
 `gh?_`/`github_pat_` tokens, AWS key ids, JWTs and hex signatures from logs and
 API responses.
 
-## 5. Verify
+## 6. Verify
 
 After `deploy.yml` succeeds:
 

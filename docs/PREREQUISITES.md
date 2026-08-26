@@ -9,13 +9,35 @@ This project spans two machines with different roles:
   PostgreSQL, the controller, runner images and ephemeral runner containers
   all run here, never on the development machine.
 
-1. Existing organisation runner on `winfodevops01`, labelled `oci-bootstrap`, only for deploying this controller.
-2. Organisation runner groups `winfotest`, `psai`, and `oci`. Restrict each group to selected private repositories.
-3. GitHub App installed on the organisation with organisation permission **Self-hosted runners: Read and write**. Record App ID, installation ID and private key as the `CONTROLLER_GITHUB_APP_*` repository secrets — see `docs/DEPLOYMENT.md`.
-4. Webhook configured **on the GitHub App itself** (Developer settings → your App → Webhook), not a separate organisation webhook — one webhook URL/secret then covers every repository the App is installed on. Subscribe to **Workflow jobs** only. Payload URL: `https://<controller-host>/github/webhook`. Set the same secret as the `CONTROLLER_WEBHOOK_SECRET` repository secret. Rationale: `docs/adr/0001-bootstrap-runtime-architecture.md` section F.
-5. Public DNS and trusted TLS certificate for the webhook URL. GitHub must be able to reach TCP 443.
-6. Docker and Docker Compose on `winfodevops01`. Not required on the development machine.
-7. Existing authentication files owned by Linux user `oci` under `/home/oci` on `winfodevops01`.
-8. Application workflows must request a custom group and unique labels. See `examples/`.
+1. Existing organisation runner on `winfodevops01`, labelled `oci-bootstrap`,
+   used only to deploy this controller (`.github/workflows/deploy.yml` /
+   `remote-discovery.yml` / `build-runner-images.yml` all run on it). It is
+   never a target of the Dynamic Runner Controller itself - see
+   `docs/adr/0001-bootstrap-runtime-architecture.md` §G.
+2. Organisation runner group **`winfo-rg`**, restricted to the intended
+   private repositories, and **marked as the organisation's default runner
+   group** (Organisation settings → Actions → Runner groups). The default
+   flag is required, not optional - `docs/GITHUB_APP.md` §3 explains why.
+3. GitHub App installed on the organisation with organisation permission
+   **Self-hosted runners: Read and write** (only that - no Contents,
+   Packages, Administration or Members access). Full checklist including
+   exact endpoints called: `docs/GITHUB_APP.md`.
+4. Webhook configured **on the GitHub App itself**, not a separate
+   organisation webhook. Subscribe to **Workflow job** only. Payload URL:
+   `https://<controller-host>/github/webhook`.
+5. Six repository secrets set (`docs/GITHUB_APP.md` §4): the App's
+   ID/installation ID/private key, the webhook secret, the database
+   password, and the admin API token. Never guessed, never invented - each
+   comes from an actual GitHub-side value or `openssl rand -hex 32`.
+6. Public DNS and trusted TLS certificate for the webhook URL. GitHub must
+   be able to reach TCP 443 on `winfodevops01`.
+7. Docker and Docker Compose on `winfodevops01`. Not required on the
+   development machine.
+8. Application workflows request the dynamic runner with
+   `runs-on: [self-hosted, winfo-runner]` - see `docs/CONFIGURATION.md`.
+   Adding a second group later needs a config change, never a Python one.
 
-Do not add dynamic runners to the default runner group. The runner entrypoint always passes `--runnergroup`.
+Runner groups are a GitHub access-control boundary the controller only ever
+reads (`GET /orgs/{org}/actions/runner-groups`) - it never creates one, so
+step 2 must happen in GitHub before any workflow using `winfo-runner` can
+succeed.

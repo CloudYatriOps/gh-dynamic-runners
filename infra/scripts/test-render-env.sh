@@ -9,7 +9,7 @@ trap 'rm -f "$tmp"' EXIT
 cat > "$tmp" <<'EOF'
 GITHUB_ORG=WinfoSolutions
 WEBHOOK_SECRET=replace-with-long-random-value
-AUTH_MODE=pat
+OTHER_KEY=untouched-value
 EOF
 
 export WEBHOOK_SECRET='s3cret=with=equals'
@@ -17,7 +17,7 @@ export GITHUB_APP_ID='999'
 "$dir/render-env.sh" "$tmp" WEBHOOK_SECRET GITHUB_APP_ID
 
 grep -qx 'GITHUB_ORG=WinfoSolutions' "$tmp" || { echo "FAIL: untouched line was not preserved"; exit 1; }
-grep -qx 'AUTH_MODE=pat' "$tmp" || { echo "FAIL: untouched line was not preserved"; exit 1; }
+grep -qx 'OTHER_KEY=untouched-value' "$tmp" || { echo "FAIL: untouched line was not preserved"; exit 1; }
 grep -qx 'WEBHOOK_SECRET=s3cret=with=equals' "$tmp" || { echo "FAIL: existing key was not upserted correctly"; exit 1; }
 grep -qx 'GITHUB_APP_ID=999' "$tmp" || { echo "FAIL: missing key was not appended"; exit 1; }
 [ "$(grep -c '^WEBHOOK_SECRET=' "$tmp")" -eq 1 ] || { echo "FAIL: key duplicated instead of replaced"; exit 1; }

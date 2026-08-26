@@ -49,10 +49,12 @@ Install the NGINX server block from `infra/nginx/`, replace the hostname and
 configure TLS. Then create the GitHub App's webhook (see
 `docs/PREREQUISITES.md`).
 
-Run `.github/workflows/e2e-dynamic-runner.yml`, `e2e-second-group.yml` and
-`e2e-default-group.yml` and confirm each temporary runner appears in the
-requested group and disappears after completion - see
-`docs/CONFIGURATION.md` for what each one proves.
+Run `.github/workflows/e2e-dynamic-runner.yml` - `runs-on: [self-hosted,
+winfo-runner]`, the real production workflow shape - and confirm the
+temporary runner appears in `winfo-rg` and disappears after completion.
+`e2e-second-group.yml` proves the multi-group mechanism for whenever a
+second group is actually added; it doesn't need to pass for this deploy.
+See `docs/CONFIGURATION.md`.
 
 ## Remote discovery (no SSH)
 

@@ -149,7 +149,7 @@ views.config = async () => {
     <h2>Capacity</h2>
     <form id="capacity-form">
       <label for="cap-scope">Scope <span class="muted">(a group name, or "global")</span></label>
-      <input id="cap-scope" name="scope" placeholder="example-build" required>
+      <input id="cap-scope" name="scope" placeholder="winfo-rg" required>
       <div class="row">
         <div><label for="cap-min">Min runners</label><input id="cap-min" name="min_runners" type="number" min="0" max="100" value="0"></div>
         <div><label for="cap-max">Max runners</label><input id="cap-max" name="max_runners" type="number" min="0" max="100" value="3" required></div>
