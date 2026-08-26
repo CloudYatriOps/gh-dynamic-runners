@@ -20,12 +20,14 @@ Production-oriented, Docker-based autoscaling for GitHub Actions on `winfodevops
 ## Start here
 
 1. Read `docs/PREREQUISITES.md`.
-2. Create runner groups and GitHub App.
-3. Configure `infra/docker/.env` and `infra/docker/secrets/github-app.pem` on `winfodevops01`.
-4. Run `infra/scripts/preflight.sh` and `infra/scripts/build-images.sh`.
-5. Start with `docker compose -f infra/docker/docker-compose.yml up -d`.
-6. Configure the organisation webhook.
-7. Test the workflows in `examples/`.
+2. Create the GitHub App and its webhook (on the App itself, not a separate
+   organisation webhook — see `docs/adr/0001-bootstrap-runtime-architecture.md`).
+3. Add the four `CONTROLLER_GITHUB_APP_*` / `CONTROLLER_WEBHOOK_SECRET`
+   repository secrets described in `docs/DEPLOYMENT.md`.
+4. Push to `main`, or run `.github/workflows/deploy.yml` via
+   `workflow_dispatch`. It deploys everything on the existing bootstrap
+   runner already installed on `winfodevops01` — no SSH required.
+5. Test the workflows in `examples/`.
 
 ## Workflow routing
 

@@ -1,0 +1,66 @@
+name: Deploy Platform to winfodevops01
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/controller/**'
+      - 'runner/image/**'
+      - 'infra/docker/docker-compose.yml'
+      - 'infra/scripts/**'
+      - '.github/workflows/deploy.yml'
+concurrency: {group: deploy-platform, cancel-in-progress: false}
+jobs:
+  deploy:
+    # The existing static bootstrap runner already installed on winfodevops01.
+    # It is NOT a target of the Dynamic Runner Controller: start_runner() in
+    # backend/controller/app/runners.py only provisions a container for jobs
+    # carrying the REQUIRED_DYNAMIC_LABEL opt-in label, and this job's runs-on
+    # never includes it. See docs/adr/0001-bootstrap-runtime-architecture.md
+    # section G for why that's a generic mechanism, not a hardcoded exclusion.
+    runs-on: [self-hosted, linux, oci-bootstrap]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy files
+        run: |
+          sudo mkdir -p /opt/winfo-github-dynamic-runners
+          sudo chown -R "$(id -u):$(id -g)" /opt/winfo-github-dynamic-runners
+          rsync -a --delete --exclude .git \
+            --exclude /infra/docker/.env \
+            --exclude /infra/docker/logs \
+            --exclude /infra/docker/secrets \
+            ./ /opt/winfo-github-dynamic-runners/
+
+      - name: Provision runtime secrets
+        working-directory: /opt/winfo-github-dynamic-runners
+        env:
+          AUTH_MODE: github_app
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
+          GITHUB_APP_ID: ${{ secrets.CONTROLLER_GITHUB_APP_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ secrets.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
+          WEBHOOK_SECRET: ${{ secrets.CONTROLLER_WEBHOOK_SECRET }}
+        run: |
+          test -n "$GITHUB_APP_PRIVATE_KEY" || { echo "::error::CONTROLLER_GITHUB_APP_PRIVATE_KEY repository secret is not set"; exit 1; }
+          test -n "$WEBHOOK_SECRET" || { echo "::error::CONTROLLER_WEBHOOK_SECRET repository secret is not set"; exit 1; }
+
+          mkdir -p infra/docker/secrets
+          chmod 700 infra/docker/secrets
+          printf '%s' "$GITHUB_APP_PRIVATE_KEY" > infra/docker/secrets/github-app.pem
+          chmod 600 infra/docker/secrets/github-app.pem
+
+          test -f infra/docker/.env || cp infra/docker/.env.example infra/docker/.env
+          ./infra/scripts/render-env.sh infra/docker/.env \
+            AUTH_MODE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID WEBHOOK_SECRET
+          chmod 600 infra/docker/.env
+
+      - name: Build images
+        working-directory: /opt/winfo-github-dynamic-runners
+        run: ./infra/scripts/build-images.sh
+
+      - name: Start platform
+        working-directory: /opt/winfo-github-dynamic-runners
+        run: docker compose -f infra/docker/docker-compose.yml up -d --build
+
+      - name: Verify
+        run: curl -fsS http://127.0.0.1:8088/healthz | jq .
