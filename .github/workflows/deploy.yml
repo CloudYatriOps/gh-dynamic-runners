@@ -29,8 +29,8 @@ jobs:
       - name: Validate required secrets are present
         env:
           APP_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
-          APP_ID: ${{ secrets. }}
-          INSTALL_ID: ${{ secrets.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
+          APP_ID: ${{ vars.CONTROLLER_GITHUB_APP_ID }}
+          INSTALL_ID: ${{ vars.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
           WEBHOOK_SECRET: ${{ secrets.CONTROLLER_WEBHOOK_SECRET }}
           DB_PASSWORD: ${{ secrets.CONTROLLER_DATABASE_PASSWORD }}
         run: |
@@ -58,7 +58,7 @@ jobs:
           AUTH_MODE: github_app
           GITHUB_APP_PRIVATE_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
           GITHUB_APP_ID: ${{ vars.CONTROLLER_GITHUB_APP_ID }}
-          GITHUB_APP_INSTALLATION_ID: ${{ secrets.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
+          GITHUB_APP_INSTALLATION_ID: ${{ vars.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
           WEBHOOK_SECRET: ${{ secrets.CONTROLLER_WEBHOOK_SECRET }}
           DATABASE_PASSWORD: ${{ secrets.CONTROLLER_DATABASE_PASSWORD }}
           ADMIN_API_TOKEN: ${{ secrets.CONTROLLER_ADMIN_API_TOKEN }}
