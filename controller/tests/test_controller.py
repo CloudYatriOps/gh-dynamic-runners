@@ -7,6 +7,8 @@ os.environ.setdefault("GITHUB_ORG_URL", "https://github.com/test-org")
 os.environ.setdefault("WEBHOOK_SECRET", "secret")
 os.environ.setdefault("AUTH_MODE", "pat")
 os.environ.setdefault("GITHUB_PAT", "test")
+# Keep import side-effect free: no metrics port bound, no reaper thread, no Docker.
+os.environ.setdefault("CONTROLLER_START_BACKGROUND", "0")
 
 from app.main import csv_map, verify_signature
 

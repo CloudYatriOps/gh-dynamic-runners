@@ -1,4 +1,4 @@
-import hashlib
+﻿import hashlib
 import hmac
 import json
 import logging
@@ -14,7 +14,7 @@ import docker
 import jwt
 import requests
 from docker.errors import DockerException, ImageNotFound
-from flask import Flask, Response, abort, jsonify, request
+from flask import Flask, abort, jsonify, request
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 from pythonjsonlogger import jsonlogger
 
@@ -79,7 +79,26 @@ ACTIVE = Gauge("runner_controller_active_runners", "Active dynamic runners", ["g
 START_TIME = Histogram("runner_controller_runner_start_seconds", "Container create request duration", ["group"])
 
 app = Flask(__name__)
-client = docker.from_env()
+
+_docker_client = None
+_docker_lock = threading.Lock()
+
+
+def client_():
+    """Connect to Docker on first use, not at import.
+
+    Importing this module must stay side-effect free so the pure helpers can be
+    tested without a Docker daemon, and so a dead daemon surfaces as a 503 from
+    /healthz rather than a crash before the app object exists.
+    """
+    global _docker_client
+    if _docker_client is None:
+        with _docker_lock:
+            if _docker_client is None:
+                _docker_client = docker.from_env()
+    return _docker_client
+
+
 seen_deliveries: Dict[str, float] = {}
 seen_lock = threading.Lock()
 stop_event = threading.Event()
@@ -157,11 +176,11 @@ def select_image(labels: List[str]) -> str:
 
 
 def dynamic_containers(all_items: bool = False):
-    return client.containers.list(all=all_items, filters={"label": "winfo.dynamic-runner=true"})
+    return client_().containers.list(all=all_items, filters={"label": "winfo.dynamic-runner=true"})
 
 
 def group_count(group: str) -> int:
-    return len(client.containers.list(filters={"label": ["winfo.dynamic-runner=true", f"winfo.runner-group={group}"]}))
+    return len(client_().containers.list(filters={"label": ["winfo.dynamic-runner=true", f"winfo.runner-group={group}"]}))
 
 
 def refresh_metrics() -> None:
@@ -231,7 +250,7 @@ def start_runner(job: Dict, delivery: str) -> Dict:
         "KUBECONFIG": os.getenv("RUNNER_KUBECONFIG", "/home/oci/.kube/config"),
     }
     with START_TIME.labels(group=group).time():
-        container = client.containers.run(
+        container = client_().containers.run(
             image=image, name=name, detach=True, environment=environment, volumes=volumes,
             labels={
                 "winfo.dynamic-runner": "true", "winfo.runner-group": group,
@@ -281,7 +300,7 @@ def reaper() -> None:
 @app.get("/healthz")
 def healthz():
     try:
-        client.ping()
+        client_().ping()
         return jsonify({"status": "ok", "active": len(dynamic_containers()), "groups": sorted(SUPPORTED_GROUPS)})
     except DockerException:
         return jsonify({"status": "degraded", "reason": "docker_unavailable"}), 503
@@ -315,13 +334,35 @@ def webhook():
         return jsonify({"started": False, "reason": "internal_error"}), 500
 
 
-start_http_server(int(os.getenv("PROMETHEUS_PORT", "9090")))
-threading.Thread(target=reaper, name="runner-reaper", daemon=True).start()
-
-
 def shutdown(*_args):
     stop_event.set()
 
 
-signal.signal(signal.SIGTERM, shutdown)
-signal.signal(signal.SIGINT, shutdown)
+_background_started = False
+
+
+def start_background() -> None:
+    """Bind the metrics port and launch the reaper. Must run in exactly one process.
+
+    This used to execute at import. Under the shipped `gunicorn --workers 2` that
+    meant two reapers racing to remove the same containers, and worker two failing
+    to bind the metrics port. Serving it is now an explicit call, and the server
+    runs a single worker with threads instead.
+    """
+    global _background_started
+    if _background_started:
+        return
+    _background_started = True
+    start_http_server(int(os.getenv("PROMETHEUS_PORT", "9090")))
+    threading.Thread(target=reaper, name="runner-reaper", daemon=True).start()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, shutdown)
+        except ValueError:
+            # Not the main thread (some WSGI servers import off-thread); the
+            # daemon reaper still dies with the process.
+            logger.warning("signal_handler_not_installed", extra={"signal": sig})
+
+
+if env_bool("CONTROLLER_START_BACKGROUND", True):
+    start_background()

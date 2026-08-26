@@ -12,3 +12,4 @@ __pycache__/
 terraform.tfvars
 .claude-flow/
 graphify-out/
+.venv/
