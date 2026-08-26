@@ -1,27 +1,41 @@
-import os
+"""Ephemeral runner lifecycle: provision, reap, reconcile.
+
+Container labels use a configurable namespace so nothing here is tied to any
+particular organisation's naming.
+"""
 import threading
 import time
-from pathlib import Path
-from typing import Dict, List, Optional
+import uuid
+from datetime import datetime, timezone
+from typing import Dict, List
 
 import docker
 from docker.errors import DockerException
 
-from app.config import GROUP_LIMITS, GROUP_MAP, IMAGE_MAP, S, SUPPORTED_GROUPS, env_bool, logger
-from app.github_client import registration_token
+from app import database, execution_log
+from app.github_client import delete_org_runner, list_org_runners, registration_token
 from app.metrics import ACTIVE, RUNNERS_STARTED, START_TIME
+from app.platform_config import logger, platform, settings
+from app.routing import Rejection, labels_from_job, plan_credentials, resolve
+
+# Docker label namespace. Configurable, but the default is generic.
+NS = "gh-dynamic-runner"
+LABEL_MANAGED = f"{NS}.managed"
+LABEL_GROUP = f"{NS}.group"
+LABEL_PROFILE = f"{NS}.profile"
+LABEL_EXECUTION = f"{NS}.execution-id"
+LABEL_JOB = f"{NS}.job-id"
+LABEL_RUN = f"{NS}.run-id"
+LABEL_CREATED = f"{NS}.created-at"
 
 _docker_client = None
 _docker_lock = threading.Lock()
+stop_event = threading.Event()
 
 
 def client_():
-    """Connect to Docker on first use, not at import.
-
-    Importing this module must stay side-effect free so the pure helpers can be
-    tested without a Docker daemon, and so a dead daemon surfaces as a 503 from
-    /healthz rather than a crash before the app object exists.
-    """
+    """Connect to Docker on first use, not at import, so this module stays
+    importable (and unit-testable) without a daemon."""
     global _docker_client
     if _docker_client is None:
         with _docker_lock:
@@ -30,140 +44,324 @@ def client_():
     return _docker_client
 
 
-stop_event = threading.Event()
-
-
-def labels_from_job(job: Dict) -> List[str]:
-    raw = job.get("labels") or []
-    labels = []
-    for item in raw:
-        if isinstance(item, str):
-            labels.append(item)
-        elif isinstance(item, dict) and item.get("name"):
-            labels.append(item["name"])
-    return list(dict.fromkeys(labels))
-
-
-def select_group(labels: List[str]) -> Optional[str]:
-    for label in labels:
-        group = GROUP_MAP.get(label)
-        if group in SUPPORTED_GROUPS:
-            return group
-    return None
-
-
-def select_image(labels: List[str]) -> str:
-    for label in labels:
-        if label in IMAGE_MAP:
-            return IMAGE_MAP[label]
-    return S.default_image
-
-
-def dynamic_containers(all_items: bool = False):
-    return client_().containers.list(all=all_items, filters={"label": "winfo.dynamic-runner=true"})
+def managed_containers(all_items: bool = False):
+    return client_().containers.list(all=all_items, filters={"label": f"{LABEL_MANAGED}=true"})
 
 
 def group_count(group: str) -> int:
-    return len(client_().containers.list(filters={"label": ["winfo.dynamic-runner=true", f"winfo.runner-group={group}"]}))
+    return len(client_().containers.list(
+        filters={"label": [f"{LABEL_MANAGED}=true", f"{LABEL_GROUP}={group}"]}
+    ))
 
 
 def refresh_metrics() -> None:
-    for group in SUPPORTED_GROUPS:
-        ACTIVE.labels(group=group).set(group_count(group))
+    try:
+        counts: Dict[str, int] = {}
+        for container in managed_containers():
+            counts[container.labels.get(LABEL_GROUP, "unknown")] = \
+                counts.get(container.labels.get(LABEL_GROUP, "unknown"), 0) + 1
+        for group, count in counts.items():
+            ACTIVE.labels(group=group).set(count)
+    except DockerException:
+        logger.warning("metrics_refresh_skipped_docker_unavailable", extra={"component": "controller"})
 
 
-def host_auth_mounts() -> Dict[str, Dict[str, str]]:
-    source_root = S.host_home
-    options = {
-        ".oci": ("/home/oci/.oci", "ro", "MOUNT_OCI_AUTH"),
-        ".aws": ("/home/runner/.aws", "ro", "MOUNT_AWS_AUTH"),
-        ".azure": ("/home/runner/.azure", "rw", "MOUNT_AZURE_AUTH"),
-        ".kube": ("/home/oci/.kube", "ro", "MOUNT_KUBE_AUTH"),
-        ".docker": ("/home/runner/.docker", "ro", "MOUNT_DOCKER_AUTH"),
-        ".config/argocd": ("/home/runner/.config/argocd", "ro", "MOUNT_ARGOCD_AUTH"),
-        ".gitconfig": ("/home/runner/.gitconfig", "ro", "MOUNT_GIT_CONFIG"),
-    }
-    mounts = {}
-    for relative, (target, mode, toggle) in options.items():
-        source = f"{source_root}/{relative}"
-        if env_bool(toggle, True) and Path(source).exists():
-            mounts[source] = {"bind": target, "mode": mode}
-    return mounts
+def effective_max(group_name: str, configured_max: int) -> int:
+    """Database capacity override beats YAML, so the frontend can retune
+    capacity without a redeploy. Validation happens at the write side."""
+    overrides = database.get_capacity_overrides()
+    if group_name in overrides:
+        return overrides[group_name]["max_runners"]
+    if "global" in overrides and group_name not in overrides:
+        return min(configured_max, overrides["global"]["max_runners"])
+    return configured_max
 
 
-def start_runner(job: Dict, delivery: str) -> Dict:
+def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
+    """Provision one ephemeral runner for a queued job."""
+    cfg = platform()
+    s = settings()
     labels = labels_from_job(job)
-    if S.required_label not in labels:
-        return {"started": False, "reason": "missing_dynamic_label"}
-    group = select_group(labels)
-    if not group:
-        return {"started": False, "reason": "missing_or_unsupported_group_label", "labels": labels}
-    if len(dynamic_containers()) >= S.max_total:
-        return {"started": False, "reason": "total_capacity_reached"}
-    if group_count(group) >= GROUP_LIMITS.get(group, S.max_total):
-        return {"started": False, "reason": "group_capacity_reached", "group": group}
 
-    image = select_image(labels)
-    job_id, run_id = str(job.get("id", "unknown")), str(job.get("run_id", "unknown"))
-    name = f"winfo-gh-{group}-{job_id}-{int(time.time())}"
-    volumes = {os.getenv("DOCKER_SOCKET", "/var/run/docker.sock"): {"bind": "/var/run/docker.sock", "mode": "rw"}}
-    volumes.update(host_auth_mounts())
+    outcome = resolve(labels, cfg)
+    if isinstance(outcome, Rejection):
+        return {"started": False, "reason": outcome.reason, **(outcome.detail or {})}
+
+    group, profile = outcome.group, outcome.profile
+    execution_id = uuid.uuid4().hex
+    job_id = job.get("id")
+    run_id = job.get("run_id")
+
+    execution_log.append(
+        execution_id, "provisioning", "resolved routing",
+        group=group.name, profile=profile.name, image=profile.image, labels=labels,
+    )
+
+    # Capacity, total then per-group.
+    if len(managed_containers()) >= cfg.max_runners_total:
+        return {"started": False, "reason": "total_capacity_reached", "execution_id": execution_id}
+    max_for_group = effective_max(group.name, group.max_runners)
+    if group_count(group.name) >= max_for_group:
+        return {
+            "started": False, "reason": "group_capacity_reached",
+            "group": group.name, "max": max_for_group, "execution_id": execution_id,
+        }
+
+    # Credentials: required-but-missing fails this job only, never others.
+    mounts, cred_env, missing = plan_credentials(profile, cfg)
+    if missing:
+        execution_log.append(
+            execution_id, "provisioning", "required credentials unavailable", missing=missing,
+        )
+        database.record_execution(
+            execution_id=execution_id, delivery_id=delivery, repository=repository,
+            github_job_id=job_id, github_run_id=run_id, runner_group=group.name,
+            profile=profile.name, image=profile.image, labels=labels,
+            state="failed", failure_reason=f"missing_required_credentials: {','.join(missing)}",
+        )
+        return {
+            "started": False, "reason": "missing_required_credentials",
+            "missing": missing, "group": group.name, "execution_id": execution_id,
+        }
+
+    name = f"{NS}-{group.name}-{execution_id[:12]}"
+    volumes = {
+        cred.source: {"bind": cred.target, "mode": cred.mode}
+        for cred in mounts.values()
+    }
 
     environment = {
-        "GITHUB_URL": S.github_org_url,
+        "GITHUB_URL": s.github_org_url,
         "RUNNER_TOKEN": registration_token(),
         "RUNNER_NAME": name,
-        "RUNNER_GROUP": group,
+        "RUNNER_GROUP": group.name,
         "RUNNER_LABELS": ",".join(labels),
         "RUNNER_WORKDIR": "_work",
         "HOME": "/home/runner",
-        "AZURE_CONFIG_DIR": "/home/runner/.azure",
-        "OCI_CONFIG_FILE": "/home/oci/.oci/config",
-        "KUBECONFIG": os.getenv("RUNNER_KUBECONFIG", "/home/oci/.kube/config"),
+        "EXECUTION_ID": execution_id,
+        **cred_env,
     }
-    with START_TIME.labels(group=group).time():
-        container = client_().containers.run(
-            image=image, name=name, detach=True, environment=environment, volumes=volumes,
-            labels={
-                "winfo.dynamic-runner": "true", "winfo.runner-group": group,
-                "winfo.github-job-id": job_id, "winfo.github-run-id": run_id,
-                "winfo.webhook-delivery": delivery, "winfo.created-at": str(int(time.time())),
-            },
-            mem_limit=S.memory_limit, nano_cpus=int(S.cpu_limit * 1_000_000_000),
-            pids_limit=S.pids_limit, auto_remove=False,
-            security_opt=["no-new-privileges:true"],
+
+    database.record_execution(
+        execution_id=execution_id, delivery_id=delivery, repository=repository,
+        workflow_name=job.get("workflow_name"), job_name=job.get("name"),
+        github_job_id=job_id, github_run_id=run_id, runner_name=name,
+        runner_group=group.name, profile=profile.name, image=profile.image,
+        labels=labels, state="provisioning",
+    )
+
+    try:
+        with START_TIME.labels(group=group.name).time():
+            container = client_().containers.run(
+                image=profile.image, name=name, detach=True,
+                environment=environment, volumes=volumes,
+                labels={
+                    LABEL_MANAGED: "true",
+                    LABEL_GROUP: group.name,
+                    LABEL_PROFILE: profile.name,
+                    LABEL_EXECUTION: execution_id,
+                    LABEL_JOB: str(job_id or ""),
+                    LABEL_RUN: str(run_id or ""),
+                    LABEL_CREATED: str(int(time.time())),
+                },
+                mem_limit=profile.memory_limit,
+                nano_cpus=int(profile.cpu_limit * 1_000_000_000),
+                pids_limit=profile.pids_limit,
+                auto_remove=False,
+                # The Docker socket is deliberately NOT mounted. Handing it to a
+                # workload container is root-equivalent on the host. Jobs needing
+                # container builds should use a rootless in-container builder.
+                security_opt=["no-new-privileges:true"],
+                cap_drop=["ALL"],
+                read_only=False,
+            )
+    except Exception as exc:
+        database.update_execution(
+            execution_id, state="failed", failure_reason=type(exc).__name__,
+            completed_at=datetime.now(timezone.utc),
         )
-    RUNNERS_STARTED.labels(group=group, image=image).inc()
+        execution_log.append(execution_id, "provisioning", "container create failed",
+                             error=type(exc).__name__)
+        raise
+
+    database.update_execution(
+        execution_id, container_id=container.id, state="starting",
+        started_at=datetime.now(timezone.utc),
+    )
+    execution_log.write_metadata(execution_id, {
+        "execution_id": execution_id, "repository": repository,
+        "workflow": job.get("workflow_name"), "job": job.get("name"),
+        "github_job_id": job_id, "github_run_id": run_id,
+        "runner_name": name, "group": group.name, "profile": profile.name,
+        "image": profile.image, "labels": labels,
+        "credentials_mounted": sorted(mounts),
+        "container_id": container.id,
+    })
+    execution_log.append(execution_id, "provisioning", "container started",
+                         container_id=container.id, credentials_mounted=sorted(mounts))
+
+    RUNNERS_STARTED.labels(group=group.name, image=profile.image).inc()
     refresh_metrics()
-    logger.info("runner_started", extra={"runner": name, "group": group, "job_id": job_id, "image": image})
-    return {"started": True, "runner": name, "group": group, "container_id": container.id}
+    database.audit("controller", "runner_started", target=name,
+                   correlation_id=execution_id,
+                   detail={"group": group.name, "profile": profile.name})
+    logger.info("runner_started", extra={
+        "component": "provisioning", "execution_id": execution_id,
+        "runner": name, "group": group.name, "profile": profile.name,
+    })
+    return {
+        "started": True, "runner": name, "group": group.name,
+        "profile": profile.name, "container_id": container.id,
+        "execution_id": execution_id,
+    }
 
 
 def archive_and_remove(container, reason: str) -> None:
-    Path(S.log_dir).mkdir(parents=True, exist_ok=True)
+    execution_id = container.labels.get(LABEL_EXECUTION, "")
+    log_path = None
     try:
-        logs = container.logs(stdout=True, stderr=True, timestamps=True)
-        Path(S.log_dir, f"{container.name}.log").write_bytes(logs)
+        raw = container.logs(stdout=True, stderr=True, timestamps=True)
+        if execution_id:
+            log_path = execution_log.write_container_logs(execution_id, raw)
     except Exception:
-        logger.exception("log_archive_failed", extra={"runner": container.name})
+        logger.exception("log_archive_failed", extra={"component": "cleanup", "runner": container.name})
     try:
         container.remove(force=True)
-        logger.info("runner_removed", extra={"runner": container.name, "reason": reason})
+        if execution_id:
+            execution_log.append(execution_id, "cleanup", "container removed", reason=reason)
+            database.update_execution(
+                execution_id, state="completed" if reason == "exited" else reason,
+                completed_at=datetime.now(timezone.utc), log_path=log_path,
+            )
+        logger.info("runner_removed", extra={
+            "component": "cleanup", "execution_id": execution_id,
+            "runner": container.name, "reason": reason,
+        })
     except DockerException:
-        logger.exception("runner_remove_failed", extra={"runner": container.name})
+        logger.exception("runner_remove_failed", extra={"component": "cleanup", "runner": container.name})
+
+
+def reap_once() -> int:
+    """Remove exited and stale containers. Idempotent; never touches a running one."""
+    removed = 0
+    now = int(time.time())
+    stale_after = settings().stale_seconds
+    for container in managed_containers(all_items=True):
+        try:
+            container.reload()
+            created = int(container.labels.get(LABEL_CREATED, "0"))
+            if container.status in {"exited", "dead"}:
+                archive_and_remove(container, "exited")
+                removed += 1
+            elif created and now - created > stale_after:
+                archive_and_remove(container, "stale")
+                removed += 1
+        except Exception:
+            logger.exception("reaper_error", extra={
+                "component": "cleanup", "runner": getattr(container, "name", "unknown"),
+            })
+    return removed
+
+
+def reconcile_offline_runners() -> int:
+    """Delete GitHub runner registrations we manage that have no container.
+
+    Only touches runners whose name carries our namespace prefix and that
+    GitHub reports offline - never an active runner, never a foreign one
+    (the static bootstrap runner does not match the prefix).
+    """
+    removed = 0
+    try:
+        live_names = {c.name for c in managed_containers(all_items=True)}
+    except DockerException:
+        return 0
+    for runner in list_org_runners():
+        name = runner.get("name", "")
+        if not name.startswith(f"{NS}-"):
+            continue
+        if runner.get("status") != "offline" or runner.get("busy"):
+            continue
+        if name in live_names:
+            continue
+        try:
+            delete_org_runner(int(runner["id"]))
+            database.audit("controller", "orphan_runner_deleted", target=name)
+            removed += 1
+        except Exception:
+            logger.exception("orphan_runner_delete_failed", extra={"component": "cleanup", "runner": name})
+    return removed
+
+
+def idle_containers(idle_threshold_secs: int) -> List:
+    """Managed containers running longer than the threshold with no job assigned.
+
+    Conservative: a container is only 'idle' if its execution row never reached
+    a running state. Anything actually executing is left alone.
+    """
+    result = []
+    now = int(time.time())
+    for container in managed_containers():
+        created = int(container.labels.get(LABEL_CREATED, "0"))
+        if not created or now - created <= idle_threshold_secs:
+            continue
+        execution_id = container.labels.get(LABEL_EXECUTION, "")
+        record = database.get_execution(execution_id) if execution_id else None
+        if record and record.get("state") == "running":
+            continue
+        result.append(container)
+    return result
+
+
+def cleanup_idle(idle_threshold_secs: int) -> Dict[str, int]:
+    removed = 0
+    for container in idle_containers(idle_threshold_secs):
+        archive_and_remove(container, "idle")
+        removed += 1
+    orphans = reconcile_offline_runners()
+    exited = reap_once()
+    refresh_metrics()
+    return {"idle_removed": removed, "orphans_removed": orphans, "exited_removed": exited}
 
 
 def reaper() -> None:
-    while not stop_event.wait(S.cleanup_interval):
-        now = int(time.time())
-        for container in dynamic_containers(all_items=True):
-            try:
-                container.reload()
-                created = int(container.labels.get("winfo.created-at", "0"))
-                if container.status in {"exited", "dead"}:
-                    archive_and_remove(container, "exited")
-                elif created and now - created > S.stale_seconds:
-                    archive_and_remove(container, "stale")
-            except Exception:
-                logger.exception("reaper_error", extra={"runner": getattr(container, "name", "unknown")})
-        refresh_metrics()
+    """Background loop: reap containers, then run any due cleanup schedule."""
+    interval = settings().cleanup_interval
+    while not stop_event.wait(interval):
+        try:
+            reap_once()
+            refresh_metrics()
+        except Exception:
+            logger.exception("reaper_cycle_failed", extra={"component": "cleanup"})
+        try:
+            for schedule in database.due_schedules():
+                try:
+                    result = cleanup_idle(int(schedule["idle_threshold_secs"]))
+                    database.record_cleanup_run(
+                        schedule["name"], sum(result.values()), result,
+                    )
+                except Exception as exc:
+                    database.record_cleanup_run(schedule["name"], 0, {}, failure=type(exc).__name__)
+                    logger.exception("scheduled_cleanup_failed", extra={
+                        "component": "cleanup", "schedule": schedule.get("name"),
+                    })
+        except Exception:
+            logger.exception("scheduler_cycle_failed", extra={"component": "cleanup"})
+
+
+def active_summary() -> Dict:
+    """Live Docker view for the dashboard."""
+    try:
+        containers = managed_containers(all_items=True)
+    except DockerException:
+        return {"available": False, "runners": []}
+    runners = []
+    for c in containers:
+        runners.append({
+            "name": c.name,
+            "status": c.status,
+            "group": c.labels.get(LABEL_GROUP),
+            "profile": c.labels.get(LABEL_PROFILE),
+            "execution_id": c.labels.get(LABEL_EXECUTION),
+            "created_at": c.labels.get(LABEL_CREATED),
+        })
+    return {"available": True, "runners": runners}

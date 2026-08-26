@@ -1,0 +1,108 @@
+# Dynamic runner platform configuration.
+#
+# Copy to the path given by RUNNER_CONFIG_PATH (default: /app/config/runners.yml).
+# Nothing in this file is baked into the controller: adding a runner group, a
+# label, a profile or a credential is a change here, never a Python change.
+#
+# ${HOST_HOME} expands from the HOST_HOME environment variable.
+
+# The opt-in label a job must carry before the controller will provision for it.
+# Jobs without it are ignored entirely - this is what keeps the static bootstrap
+# runner (which never sets this label) from becoming a dynamic-runner target.
+dynamic_label: dynamic-runner
+
+# How group and profile are read off a job's labels. Purely mechanical string
+# prefixes, so a brand-new group needs no entry anywhere in this file.
+# A job asking for group "example-build" carries: runner-group-example-build
+label_prefixes:
+  group: runner-group-
+  profile: runner-profile-
+
+# Ceiling across every group combined.
+max_runners_total: 10
+
+# Applied to any group with no explicit entry under `groups:` below.
+defaults:
+  max_runners: 3
+  min_runners: 0
+  profile: base
+
+profiles:
+  base:
+    image: ghcr.io/winfosolutions/gh-runner-base:latest
+    # Job fails cleanly if any of these is unavailable.
+    required_credentials: []
+    # Mounted when present on the host, silently skipped when absent.
+    optional_credentials: [git]
+    cpu_limit: 1.0
+    memory_limit: 2g
+    pids_limit: 512
+
+  platform:
+    image: ghcr.io/winfosolutions/gh-runner-platform:latest
+    required_credentials: []
+    optional_credentials: [oci, aws, azure, kube, docker, argocd, git]
+    cpu_limit: 2.0
+    memory_limit: 4g
+    pids_limit: 1024
+
+  security:
+    image: ghcr.io/winfosolutions/gh-runner-security:latest
+    required_credentials: []
+    optional_credentials: [git]
+    cpu_limit: 1.0
+    memory_limit: 2g
+    pids_limit: 512
+
+# Per-group overrides. A group NOT listed here still works, using `defaults`.
+# This exists for capacity/profile tuning, not registration.
+groups:
+  example-build:
+    max_runners: 3
+    profile: base
+  example-security:
+    max_runners: 2
+    profile: security
+
+# Credential definitions. Availability is independent: a missing optional
+# source is skipped and the runner still starts.
+#
+# IMPORTANT - `target` must match any absolute paths baked into the credential
+# files themselves. An OCI config containing `key_file=/home/oci/.oci/k.pem`
+# only works if target is /home/oci/.oci, not /home/runner/.oci. That is why
+# target is configuration and not a hardcoded convention.
+credentials:
+  oci:
+    source: ${HOST_HOME}/.oci
+    target: /home/runner/.oci
+    mode: ro
+    env:
+      OCI_CONFIG_FILE: /home/runner/.oci/config
+  aws:
+    source: ${HOST_HOME}/.aws
+    target: /home/runner/.aws
+    mode: ro
+  azure:
+    source: ${HOST_HOME}/.azure
+    target: /home/runner/.azure
+    mode: rw
+    env:
+      AZURE_CONFIG_DIR: /home/runner/.azure
+  kube:
+    source: ${HOST_HOME}/.kube
+    target: /home/runner/.kube
+    mode: ro
+    env:
+      KUBECONFIG: /home/runner/.kube/config
+  docker:
+    source: ${HOST_HOME}/.docker
+    target: /home/runner/.docker
+    mode: ro
+  argocd:
+    source: ${HOST_HOME}/.config/argocd
+    target: /home/runner/.config/argocd
+    mode: ro
+  git:
+    source: ${HOST_HOME}/.gitconfig
+    target: /home/runner/.gitconfig
+    mode: ro

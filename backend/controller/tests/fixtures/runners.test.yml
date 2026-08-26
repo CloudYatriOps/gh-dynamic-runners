@@ -1,0 +1,51 @@
+# Test fixture. Names here are deliberately generic - no winfo/psai/oci -
+# so the tests prove the controller is not tied to any deployment's naming.
+dynamic_label: dynamic-runner
+
+label_prefixes:
+  group: runner-group-
+  profile: runner-profile-
+
+max_runners_total: 6
+
+defaults:
+  max_runners: 2
+  min_runners: 0
+  profile: base
+
+profiles:
+  base:
+    image: ghcr.io/example-org/gh-runner-base:latest
+    required_credentials: []
+    optional_credentials: [alpha]
+    cpu_limit: 1.0
+    memory_limit: 1g
+    pids_limit: 256
+  needs-alpha:
+    image: ghcr.io/example-org/gh-runner-alpha:latest
+    required_credentials: [alpha]
+    optional_credentials: []
+  needs-nothing:
+    image: ghcr.io/example-org/gh-runner-min:latest
+    required_credentials: []
+    optional_credentials: [alpha, beta]
+
+groups:
+  example-build:
+    max_runners: 3
+    profile: base
+  example-disabled:
+    max_runners: 0
+    profile: base
+
+credentials:
+  alpha:
+    source: ${HOST_HOME}/.alpha
+    target: /home/runner/.alpha
+    mode: ro
+    env:
+      ALPHA_CONFIG: /home/runner/.alpha/config
+  beta:
+    source: ${HOST_HOME}/.beta
+    target: /home/runner/.beta
+    mode: ro
