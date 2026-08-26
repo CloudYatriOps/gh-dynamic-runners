@@ -10,7 +10,8 @@ os.environ.setdefault("GITHUB_PAT", "test")
 # Keep import side-effect free: no metrics port bound, no reaper thread, no Docker.
 os.environ.setdefault("CONTROLLER_START_BACKGROUND", "0")
 
-from app.main import csv_map, verify_signature
+from app.config import csv_map
+from app.webhook import verify_signature
 
 
 def test_csv_map():
