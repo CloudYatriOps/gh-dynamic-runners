@@ -27,6 +27,14 @@ defaults:
   min_runners: 0
   profile: base
 
+# Only profiles whose image actually exists belong here. `base` is the one
+# image this repository builds (runner/image/base/, pushed by
+# .github/workflows/build-runner-images.yml).
+#
+# To add a profile: create runner/image/<name>/Dockerfile, add <name> to the
+# matrix in build-runner-images.yml, then add an entry here. Keep each image
+# narrow - a profile per toolchain beats one image carrying every CLI, because
+# every job pays the pull cost of whatever the image contains.
 profiles:
   base:
     image: ghcr.io/winfosolutions/gh-runner-base:latest
@@ -38,31 +46,13 @@ profiles:
     memory_limit: 2g
     pids_limit: 512
 
-  platform:
-    image: ghcr.io/winfosolutions/gh-runner-platform:latest
-    required_credentials: []
-    optional_credentials: [oci, aws, azure, kube, docker, argocd, git]
-    cpu_limit: 2.0
-    memory_limit: 4g
-    pids_limit: 1024
-
-  security:
-    image: ghcr.io/winfosolutions/gh-runner-security:latest
-    required_credentials: []
-    optional_credentials: [git]
-    cpu_limit: 1.0
-    memory_limit: 2g
-    pids_limit: 512
-
 # Per-group overrides. A group NOT listed here still works, using `defaults`.
-# This exists for capacity/profile tuning, not registration.
+# This exists for capacity/profile tuning, not registration - a brand-new
+# group needs no entry at all.
 groups:
   example-build:
     max_runners: 3
     profile: base
-  example-security:
-    max_runners: 2
-    profile: security
 
 # Credential definitions. Availability is independent: a missing optional
 # source is skipped and the runner still starts.

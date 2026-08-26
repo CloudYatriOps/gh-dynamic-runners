@@ -1,0 +1,34 @@
+name: E2E - Dynamic Runner (generic group)
+# MVP acceptance test 20. Deliberately generic names: no winfo/psai/oci
+# anywhere, so a pass proves the controller is not tied to any deployment's
+# naming. Requires a GitHub runner group named `example-build` that grants
+# this repository access.
+on:
+  workflow_dispatch:
+
+jobs:
+  dynamic:
+    runs-on:
+      group: example-build
+      labels: [dynamic-runner, runner-group-example-build]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report the runner that picked this job up
+        run: |
+          echo "runner name : ${RUNNER_NAME:-unknown}"
+          echo "execution id : ${EXECUTION_ID:-not-set}"
+          echo "os           : $(uname -srm)"
+      - name: Confirm the runner is ephemeral and minimal
+        run: |
+          # The base image intentionally ships no cloud CLIs; a job needing
+          # them should ask for a profile that has them.
+          for tool in aws az oci terraform kubectl helm; do
+            command -v "$tool" >/dev/null && echo "unexpected: $tool present" || echo "absent as expected: $tool"
+          done
+      - name: Confirm the Docker socket is NOT exposed to the workload
+        run: |
+          if [ -S /var/run/docker.sock ]; then
+            echo "::error::Docker socket is mounted into the runner - host root escape"
+            exit 1
+          fi
+          echo "Docker socket correctly absent from the runner container"

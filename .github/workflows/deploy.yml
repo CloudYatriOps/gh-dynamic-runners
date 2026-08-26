@@ -5,62 +5,134 @@ on:
     branches: [main]
     paths:
       - 'backend/controller/**'
+      - 'frontend/**'
       - 'runner/image/**'
-      - 'infra/docker/docker-compose.yml'
+      - 'config/**'
+      - 'infra/docker/**'
       - 'infra/scripts/**'
       - '.github/workflows/deploy.yml'
 concurrency: {group: deploy-platform, cancel-in-progress: false}
+
+env:
+  DEPLOY_ROOT: /opt/winfo-github-dynamic-runners
+
 jobs:
   deploy:
-    # The existing static bootstrap runner already installed on winfodevops01.
-    # It is NOT a target of the Dynamic Runner Controller: start_runner() in
-    # backend/controller/app/runners.py only provisions a container for jobs
-    # carrying the REQUIRED_DYNAMIC_LABEL opt-in label, and this job's runs-on
-    # never includes it. See docs/adr/0001-bootstrap-runtime-architecture.md
-    # section G for why that's a generic mechanism, not a hardcoded exclusion.
+    # The existing static bootstrap runner on winfodevops01. It is NOT a
+    # dynamic-runner target: start_runner() only provisions for jobs carrying
+    # the configured dynamic opt-in label, and this job never sets it.
+    # See docs/adr/0001-bootstrap-runtime-architecture.md section G.
     runs-on: [self-hosted, linux, oci-bootstrap]
     steps:
       - uses: actions/checkout@v4
 
+      - name: Validate required secrets are present
+        env:
+          APP_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
+          APP_ID: ${{ secrets.CONTROLLER_GITHUB_APP_ID }}
+          INSTALL_ID: ${{ secrets.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
+          WEBHOOK_SECRET: ${{ secrets.CONTROLLER_WEBHOOK_SECRET }}
+          DB_PASSWORD: ${{ secrets.CONTROLLER_DATABASE_PASSWORD }}
+        run: |
+          fail=0
+          for name in APP_KEY APP_ID INSTALL_ID WEBHOOK_SECRET DB_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::secret for $name is not set"; fail=1; fi
+          done
+          [ "$fail" -eq 0 ] || { echo "See docs/GITHUB_APP.md section 3."; exit 1; }
+
       - name: Deploy files
         run: |
-          sudo mkdir -p /opt/winfo-github-dynamic-runners
-          sudo chown -R "$(id -u):$(id -g)" /opt/winfo-github-dynamic-runners
+          sudo mkdir -p "$DEPLOY_ROOT"
+          sudo chown -R "$(id -u):$(id -g)" "$DEPLOY_ROOT"
+          # Never overwrite live secrets, live config, or persisted logs.
           rsync -a --delete --exclude .git \
             --exclude /infra/docker/.env \
             --exclude /infra/docker/logs \
             --exclude /infra/docker/secrets \
-            ./ /opt/winfo-github-dynamic-runners/
+            --exclude /config/runners.yml \
+            ./ "$DEPLOY_ROOT/"
 
-      - name: Provision runtime secrets
-        working-directory: /opt/winfo-github-dynamic-runners
+      - name: Provision runtime secrets and configuration
+        working-directory: ${{ env.DEPLOY_ROOT }}
         env:
           AUTH_MODE: github_app
           GITHUB_APP_PRIVATE_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
           GITHUB_APP_ID: ${{ secrets.CONTROLLER_GITHUB_APP_ID }}
           GITHUB_APP_INSTALLATION_ID: ${{ secrets.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
           WEBHOOK_SECRET: ${{ secrets.CONTROLLER_WEBHOOK_SECRET }}
+          DATABASE_PASSWORD: ${{ secrets.CONTROLLER_DATABASE_PASSWORD }}
+          ADMIN_API_TOKEN: ${{ secrets.CONTROLLER_ADMIN_API_TOKEN }}
+          GITHUB_ORG: ${{ github.repository_owner }}
+          CONTROLLER_GIT_SHA: ${{ github.sha }}
         run: |
-          test -n "$GITHUB_APP_PRIVATE_KEY" || { echo "::error::CONTROLLER_GITHUB_APP_PRIVATE_KEY repository secret is not set"; exit 1; }
-          test -n "$WEBHOOK_SECRET" || { echo "::error::CONTROLLER_WEBHOOK_SECRET repository secret is not set"; exit 1; }
-
-          mkdir -p infra/docker/secrets
+          mkdir -p infra/docker/secrets infra/docker/logs
           chmod 700 infra/docker/secrets
           printf '%s' "$GITHUB_APP_PRIVATE_KEY" > infra/docker/secrets/github-app.pem
           chmod 600 infra/docker/secrets/github-app.pem
 
+          export GITHUB_ORG_URL="${{ github.server_url }}/${{ github.repository_owner }}"
+          export CONTROLLER_VERSION="${{ github.ref_name }}-${GITHUB_SHA::12}"
+
           test -f infra/docker/.env || cp infra/docker/.env.example infra/docker/.env
           ./infra/scripts/render-env.sh infra/docker/.env \
-            AUTH_MODE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID WEBHOOK_SECRET
+            GITHUB_ORG GITHUB_ORG_URL GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
+            WEBHOOK_SECRET DATABASE_PASSWORD ADMIN_API_TOKEN \
+            CONTROLLER_VERSION CONTROLLER_GIT_SHA
           chmod 600 infra/docker/.env
 
-      - name: Build images
-        working-directory: /opt/winfo-github-dynamic-runners
-        run: ./infra/scripts/build-images.sh
+          # First deploy seeds the runner model; later deploys leave the
+          # operator's edited copy alone.
+          test -f config/runners.yml || cp config/runners.example.yml config/runners.yml
 
-      - name: Start platform
-        working-directory: /opt/winfo-github-dynamic-runners
-        run: docker compose -f infra/docker/docker-compose.yml up -d --build
+      - name: Validate compose and runner configuration
+        working-directory: ${{ env.DEPLOY_ROOT }}
+        run: |
+          docker compose -f infra/docker/docker-compose.yml config >/dev/null
+          python3 -c "import yaml,sys; yaml.safe_load(open('config/runners.yml')); print('runners.yml parses')"
 
-      - name: Verify
-        run: curl -fsS http://127.0.0.1:8088/healthz | jq .
+      - name: Start PostgreSQL and wait for health
+        working-directory: ${{ env.DEPLOY_ROOT }}
+        run: |
+          # Started on its own first so migrations have a live database. This
+          # never destroys data: the named volume is not touched, and nothing
+          # in this repository runs docker volume rm/prune or any DROP.
+          docker compose -f infra/docker/docker-compose.yml up -d postgres
+          for i in $(seq 1 30); do
+            state=$(docker inspect --format '{{.State.Health.Status}}' gh-dynamic-runners-postgres 2>/dev/null || echo starting)
+            [ "$state" = "healthy" ] && break
+            sleep 3
+          done
+          [ "$state" = "healthy" ] || { echo "::error::PostgreSQL did not become healthy"; exit 1; }
+
+      - name: Build and start controller and frontend
+        working-directory: ${{ env.DEPLOY_ROOT }}
+        run: docker compose -f infra/docker/docker-compose.yml up -d --build controller frontend
+
+      - name: Verify health and report deployment
+        working-directory: ${{ env.DEPLOY_ROOT }}
+        run: |
+          port=$(grep -E '^CONTROLLER_PORT=' infra/docker/.env | cut -d= -f2)
+          port=${port:-8088}
+          ok=0
+          for i in $(seq 1 20); do
+            if curl -fsS "http://127.0.0.1:${port}/healthz" >/tmp/health.json 2>/dev/null; then ok=1; break; fi
+            sleep 3
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::controller did not become healthy"
+            docker compose -f infra/docker/docker-compose.yml logs --tail 80 controller || true
+            exit 1
+          fi
+          jq . /tmp/health.json
+          # Migrations run at controller startup; surface the resulting version.
+          {
+            echo "### Deployment"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Commit | \`${{ github.sha }}\` |"
+            echo "| Version | \`${{ github.ref_name }}\` |"
+            echo "| Health | \`$(jq -r .status /tmp/health.json)\` |"
+            echo "| Schema version | \`$(jq -r '.database.schema_version // "n/a"' /tmp/health.json)\` |"
+            echo "| Docker | \`$(jq -r .docker.available /tmp/health.json)\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

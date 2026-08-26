@@ -9,37 +9,41 @@ access to `winfodevops01` for any of this.
 
 ## One-time setup
 
-1. Create the GitHub App per `docs/PREREQUISITES.md` and record its App ID,
-   installation ID, and private key.
-2. Generate a webhook secret: `./infra/scripts/create-webhook-secret.sh`.
-3. Add four repository secrets (Settings → Secrets and variables → Actions):
-
-   | Secret | Value |
-   |---|---|
-   | `CONTROLLER_GITHUB_APP_PRIVATE_KEY` | full contents of the App's `.pem` |
-   | `CONTROLLER_GITHUB_APP_ID` | the App ID |
-   | `CONTROLLER_GITHUB_APP_INSTALLATION_ID` | the installation ID |
-   | `CONTROLLER_WEBHOOK_SECRET` | output of step 2 |
-
+1. Create and install the GitHub App, and set the six repository secrets —
+   full instructions with exact permissions in **`docs/GITHUB_APP.md`**.
+2. Create the runner groups you intend to use in GitHub, granting the relevant
+   repositories access. Group *names* are a GitHub access-control concern; the
+   controller needs no knowledge of them.
+3. Build the runner image once: run `.github/workflows/build-runner-images.yml`.
+   It pushes to `ghcr.io/<org>/gh-runner-base` (private, inheriting this
+   repository's visibility) and reports the image size in the job summary.
 4. Confirm the existing bootstrap runner is online (`[self-hosted, linux,
-   oci-bootstrap]`) — it's what `deploy.yml` runs on.
+   oci-bootstrap]`) — it is what `deploy.yml` runs on.
 
 ## Deploying
 
-Push to `main` with changes under `backend/controller/`, `runner/image/`,
-`infra/docker/docker-compose.yml` or `infra/scripts/`, or trigger
-`.github/workflows/deploy.yml` manually via `workflow_dispatch`. The workflow:
+Push to `main` touching `backend/`, `frontend/`, `runner/image/`, `config/`, or
+`infra/`, or trigger `.github/workflows/deploy.yml` via `workflow_dispatch`.
+The workflow is idempotent — first run creates, later runs update:
 
-1. Syncs the repository to `/opt/winfo-github-dynamic-runners` on
-   `winfodevops01` (excluding the live `infra/docker/.env`,
-   `infra/docker/logs/`, and `infra/docker/secrets/` — a redeploy never
-   clobbers already-provisioned secrets or persisted logs).
-2. Writes `infra/docker/secrets/github-app.pem` and upserts
-   `infra/docker/.env` from the four repository secrets above, via
-   `infra/scripts/render-env.sh` (never printed to the workflow log).
-3. Builds the runner images (`infra/scripts/build-images.sh`).
-4. Runs `docker compose -f infra/docker/docker-compose.yml up -d --build`.
-5. Verifies `GET /healthz`.
+1. Verifies all six required secrets are set (fails early and names the
+   missing one rather than half-deploying).
+2. Syncs the repository to `/opt/winfo-github-dynamic-runners`, excluding the
+   live `infra/docker/.env`, `infra/docker/secrets/`, `infra/docker/logs/` and
+   `config/runners.yml` — a redeploy never clobbers provisioned secrets,
+   operator-edited runner config, or persisted logs.
+3. Writes `infra/docker/secrets/github-app.pem` (0600) and upserts
+   `infra/docker/.env` (0600) via `infra/scripts/render-env.sh`. Values are
+   passed through the environment, never argv, and never printed.
+4. Validates `docker compose config` and that `config/runners.yml` parses.
+5. Starts PostgreSQL alone and waits for its healthcheck.
+6. Builds and starts the controller and frontend. The controller runs
+   forward-only migrations at startup.
+7. Polls `/healthz` and writes a deployment summary (commit, health, schema
+   version, Docker availability).
+
+Nothing in the workflow deletes a volume, drops a schema, or prunes Docker
+resources.
 
 Install the NGINX server block from `infra/nginx/`, replace the hostname and
 configure TLS. Then create the GitHub App's webhook (see

@@ -1,0 +1,41 @@
+# Minimal GitHub Actions runner. Base profile: run a job, nothing more.
+#
+# Deliberately excluded: azure-cli, aws-cli, oci-cli, terraform, helm,
+# helmfile, helm-docs, argocd, kubectl, docker.io. Every one of those was in
+# the old single image, which is why it was multi-gigabyte. Tools belong in the
+# profile that needs them, not in the base every job pays to pull.
+#
+# The runner tarball itself plus installdependencies.sh is the irreducible
+# floor here (~250MB); the rest is kept as thin as the runner allows.
+FROM ubuntu:24.04
+
+ARG RUNNER_VERSION=2.328.0
+ARG TARGETARCH=x64
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ca-certificates+curl to fetch and to talk to GitHub over TLS; git is required
+# by actions/checkout; the rest is what installdependencies.sh needs.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl git jq \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
+
+RUN useradd --uid 10001 --create-home --shell /bin/bash runner
+WORKDIR /home/runner/actions-runner
+
+RUN curl -fsSL -o runner.tgz \
+      "https://github.com/actions/runner/releases/download/v${RUNNER_VERSION}/actions-runner-linux-${TARGETARCH}-${RUNNER_VERSION}.tar.gz" \
+ && tar -xzf runner.tgz \
+ && rm runner.tgz \
+ && ./bin/installdependencies.sh \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /tmp/*
+
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh && chown -R runner:runner /home/runner
+
+# No sudo, and not in the docker group. The old image gave the runner user
+# NOPASSWD:ALL plus docker group membership, which together with the socket
+# mount was host root for any job.
+USER runner
+ENV HOME=/home/runner
+ENTRYPOINT ["/entrypoint.sh"]

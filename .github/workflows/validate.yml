@@ -5,12 +5,45 @@ on:
     branches: [main]
 jobs:
   validate:
+    # Hosted runner: this job must never need the bootstrap runner, Docker,
+    # or a database. Everything here is static analysis and unit tests.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
+
       - run: pip install -r backend/controller/requirements-dev.txt
-      - run: ruff check backend/controller/app backend/controller/tests
-      - run: PYTHONPATH=backend/controller pytest -q backend/controller/tests
-      - run: docker compose -f infra/docker/docker-compose.yml config >/dev/null
+
+      - name: Lint
+        run: ruff check backend/controller/app backend/controller/tests
+
+      - name: Unit tests
+        run: PYTHONPATH=backend/controller pytest -q backend/controller/tests
+
+      - name: Shell script self-tests
+        run: |
+          bash -n infra/scripts/render-env.sh
+          bash -n infra/scripts/discover-runtime-host.sh
+          bash -n runner/image/base/entrypoint.sh
+          bash infra/scripts/test-render-env.sh
+
+      - name: Compose and runner config validate
+        run: |
+          docker compose -f infra/docker/docker-compose.yml config >/dev/null
+        env:
+          DATABASE_PASSWORD: validate-only-not-a-real-secret
+
+      - name: Example runner config must load under the real loader
+        run: |
+          PYTHONPATH=backend/controller python -c "
+          from app.platform_config import load_platform_config
+          cfg = load_platform_config('config/runners.example.yml', '/tmp/host')
+          assert cfg.profiles, 'no profiles defined'
+          # Every profile must reference an image we actually build.
+          import pathlib
+          for name in cfg.profiles:
+              assert pathlib.Path(f'runner/image/{name}/Dockerfile').is_file(), (
+                  f'profile {name!r} has no runner/image/{name}/Dockerfile')
+          print('example config OK:', sorted(cfg.profiles))
+          "

@@ -1,0 +1,23 @@
+name: E2E - Second Group (proves generic routing)
+# MVP acceptance test 21. This group and label appear NOWHERE in the
+# controller source and NOWHERE in config/runners.example.yml. If this job
+# runs, adding a runner group genuinely needs no Python change and no config
+# change - unconfigured groups inherit `defaults`.
+#
+# Requires a GitHub runner group named `another-test-group` granting this
+# repository access. That is a GitHub-side access-control step, not a code one.
+on:
+  workflow_dispatch:
+
+jobs:
+  another:
+    runs-on:
+      group: another-test-group
+      labels: [dynamic-runner, runner-group-another-test-group, another-label]
+    steps:
+      - name: Prove an unconfigured group routed successfully
+        run: |
+          echo "runner name : ${RUNNER_NAME:-unknown}"
+          echo "group        : ${RUNNER_GROUP:-unknown}"
+          echo "execution id : ${EXECUTION_ID:-not-set}"
+          echo "This group has no entry in config/runners.example.yml."
