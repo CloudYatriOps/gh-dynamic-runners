@@ -11,12 +11,32 @@
 # runner (which never sets this label) from becoming a dynamic-runner target.
 dynamic_label: dynamic-runner
 
-# How group and profile are read off a job's labels. Purely mechanical string
-# prefixes, so a brand-new group needs no entry anywhere in this file.
-# A job asking for group "example-build" carries: runner-group-example-build
+# --- Runner group routing: a documented platform contract, not a shortcut ---
+#
+# GitHub does not expose the requested runner group anywhere in the
+# workflow_job webhook, at queue time or ever (confirmed against GitHub's own
+# still-open feature request: github.com/orgs/community/discussions/158000).
+# Labels are the only routing signal available, so the workflow author states
+# the intended group via a label carrying this prefix, e.g. a job asking for
+# GitHub runner group "example-build" carries the label
+# "dynamic-group-example-build" IN ADDITION to `runs-on.group: example-build`
+# (the label drives OUR placement; runs-on.group drives GITHUB's own access
+# control and job-to-runner matching - both must name the same real group).
+#
+# The controller never trusts this label blindly: every requested group name
+# is checked against GitHub's own /orgs/{org}/actions/runner-groups before a
+# runner is created. An unknown name is rejected (reason:
+# unknown_runner_group), never silently used - runner groups are a GitHub
+# access-control boundary and this controller never creates one.
+# Full rationale: docs/adr/0002-runner-group-routing.md
 label_prefixes:
-  group: runner-group-
-  profile: runner-profile-
+  group: dynamic-group-
+
+# A job that carries the dynamic_label but no group-routing label (plain
+# `runs-on: [self-hosted, linux, x64]`, no group: key) falls back to this
+# name. Leave blank to use whichever GitHub runner group is marked as the
+# org's actual default (every org has exactly one) - works with zero config.
+default_group: ""
 
 # Ceiling across every group combined.
 max_runners_total: 10
@@ -46,9 +66,11 @@ profiles:
     memory_limit: 2g
     pids_limit: 512
 
-# Per-group overrides. A group NOT listed here still works, using `defaults`.
-# This exists for capacity/profile tuning, not registration - a brand-new
-# group needs no entry at all.
+# Per-group overrides, keyed by the REAL GitHub runner group name (as it
+# appears in GET /orgs/{org}/actions/runner-groups). A group not listed here
+# still works, using `defaults` - this section exists for capacity/profile
+# tuning, not for registering a group's existence. The controller never
+# creates a GitHub runner group; create it in GitHub first.
 groups:
   example-build:
     max_runners: 3

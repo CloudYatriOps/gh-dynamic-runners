@@ -25,7 +25,7 @@ Developer settings → GitHub Apps → New GitHub App.
 
 | Scope | Permission | Access | Why |
 |---|---|---|---|
-| Organisation | **Self-hosted runners** | Read and write | `POST /orgs/{org}/actions/runners/registration-token` to register a runner; `GET`/`DELETE /orgs/{org}/actions/runners` for orphan cleanup |
+| Organisation | **Self-hosted runners** | Read and write | every endpoint below |
 | Repository | **Actions** | Read-only | required to receive the `workflow_job` webhook |
 | Repository | **Metadata** | Read-only | mandatory for every App |
 
@@ -33,6 +33,19 @@ That is the complete set. In particular the App needs **no** Contents, Packages,
 Administration, or Members access. Fine-grained-token equivalents are
 "Self-hosted runners (org) = write"; classic PATs would need `admin:org`, which
 is one reason the controller uses an App and not a PAT.
+
+### Endpoints actually called (every permission above traced to a call)
+
+| Endpoint | Called by | Why |
+|---|---|---|
+| `GET /orgs/{org}/actions/runner-groups` | `app/routing.py` via `app/runners.py::known_runner_groups` | validates a workflow's requested group is real before anything is created |
+| `POST /orgs/{org}/actions/runners/generate-jitconfig` | `app/runners.py::start_runner` | provisions one ephemeral runner; requires a real `runner_group_id`, which is why the lookup above happens first |
+| `GET /orgs/{org}/actions/runners` | `app/runners.py::reconcile_offline_runners` | finds our offline registrations with no matching container |
+| `DELETE /orgs/{org}/actions/runners/{id}` | `app/runners.py::reconcile_offline_runners` | removes them |
+
+Group and label resolution is entirely label-based because GitHub does not
+expose the requested runner group in the `workflow_job` webhook at any point
+- see `docs/adr/0002-runner-group-routing.md`.
 
 Use the App's own webhook rather than a separate organisation webhook: an App
 has one webhook URL and secret that fires for every repository it is installed

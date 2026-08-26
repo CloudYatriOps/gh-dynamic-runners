@@ -20,7 +20,7 @@ direct host access is for emergencies.
 | Change runner capacity | Configuration tab in the console, or `PUT /api/capacity` |
 | Change idle cleanup | Cleanup tab, or `PUT /api/schedules` |
 | Run cleanup immediately | Cleanup tab "Run cleanup now", or `POST /api/cleanup/run` |
-| Add a runner group | create the group in GitHub, grant repo access, use `runner-group-<name>` in `runs-on.labels`. No code or config change needed. |
+| Add a runner group | create the group in GitHub, grant repo access, use both `runs-on.group: <name>` and the `dynamic-group-<name>` label. No code or config change needed - see `docs/adr/0002-runner-group-routing.md`. |
 | Tune a group's capacity/profile | add an entry under `groups:` in `config/runners.yml` on the host, then redeploy |
 
 ## Containers

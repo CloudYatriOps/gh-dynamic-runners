@@ -13,7 +13,7 @@ jobs:
   another:
     runs-on:
       group: another-test-group
-      labels: [dynamic-runner, runner-group-another-test-group, another-label]
+      labels: [dynamic-runner, dynamic-group-another-test-group, another-label]
     steps:
       - name: Prove an unconfigured group routed successfully
         run: |

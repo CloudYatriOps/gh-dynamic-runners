@@ -77,19 +77,43 @@ def gh_headers() -> Dict[str, str]:
     }
 
 
-def registration_token() -> str:
-    """Short-lived org runner registration token.
+def list_runner_groups() -> list:
+    """GET /orgs/{org}/actions/runner-groups.
 
-    POST /orgs/{org}/actions/runners/registration-token
-    Requires organization "Self-hosted runners" write.
+    Source of truth for which runner groups actually exist - app.routing
+    validates every requested group name against this before anything is
+    provisioned. Requires organization "Self-hosted runners" read/write, the
+    same permission runner management already needs (no extra permission).
+    """
+    s = settings()
+    response = requests.get(
+        f"{s.github_api_url}/orgs/{s.github_org}/actions/runner-groups",
+        headers=gh_headers(), params={"per_page": 100}, timeout=20,
+    )
+    response.raise_for_status()
+    return response.json().get("runner_groups", [])
+
+
+def generate_jit_config(name: str, runner_group_id: int, labels: list, work_folder: str = "_work") -> Dict:
+    """POST /orgs/{org}/actions/runners/generate-jitconfig.
+
+    Returns {"runner": {...}, "encoded_jit_config": "<base64>"}. The blob is
+    handed to `run.sh --jitconfig` in the container and is self-contained: no
+    separate registration token, no config.sh handshake, and the runner is
+    ephemeral by construction (GitHub enforces this for JIT-configured
+    runners; there is no separate --ephemeral flag to set).
+
+    Requires organization "Self-hosted runners" write - the same permission
+    the old registration-token endpoint needed.
     """
     s = settings()
     response = requests.post(
-        f"{s.github_api_url}/orgs/{s.github_org}/actions/runners/registration-token",
+        f"{s.github_api_url}/orgs/{s.github_org}/actions/runners/generate-jitconfig",
         headers=gh_headers(), timeout=20,
+        json={"name": name, "runner_group_id": runner_group_id, "labels": labels, "work_folder": work_folder},
     )
     response.raise_for_status()
-    return response.json()["token"]
+    return response.json()
 
 
 def list_org_runners() -> list:

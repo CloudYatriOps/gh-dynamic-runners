@@ -10,7 +10,7 @@ jobs:
   dynamic:
     runs-on:
       group: example-build
-      labels: [dynamic-runner, runner-group-example-build]
+      labels: [dynamic-runner, dynamic-group-example-build]
     steps:
       - uses: actions/checkout@v4
       - name: Report the runner that picked this job up

@@ -1,0 +1,22 @@
+name: E2E - Default Group (no group label)
+# Proves Case A: a job that opts into dynamic provisioning but names no
+# runner group at all still gets routed - to config's `default_group`, or
+# GitHub's own default group if that is left blank. No `runs-on.group:` key,
+# no dynamic-group-<name> label.
+#
+# This still requires runs-on.group to actually be the org's default group
+# (usually literally named "Default") for GitHub's own matching to succeed,
+# same as any other case - the difference is only that this workflow doesn't
+# say so explicitly, because it doesn't need to.
+on:
+  workflow_dispatch:
+
+jobs:
+  default-routed:
+    runs-on: [dynamic-runner]
+    steps:
+      - name: Prove default-group routing worked
+        run: |
+          echo "runner name  : ${RUNNER_NAME:-unknown}"
+          echo "execution id : ${EXECUTION_ID:-not-set}"
+          echo "No dynamic-group-<name> label was present on this job."

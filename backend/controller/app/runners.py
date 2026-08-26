@@ -13,7 +13,7 @@ import docker
 from docker.errors import DockerException
 
 from app import database, execution_log
-from app.github_client import delete_org_runner, list_org_runners, registration_token
+from app.github_client import delete_org_runner, generate_jit_config, list_org_runners, list_runner_groups
 from app.metrics import ACTIVE, RUNNERS_STARTED, START_TIME
 from app.platform_config import logger, platform, settings
 from app.routing import Rejection, labels_from_job, plan_credentials, resolve
@@ -31,6 +31,28 @@ LABEL_CREATED = f"{NS}.created-at"
 _docker_client = None
 _docker_lock = threading.Lock()
 stop_event = threading.Event()
+
+_group_cache: Dict[str, Dict] = {}
+_group_cache_at: float = 0.0
+_group_cache_lock = threading.Lock()
+_GROUP_CACHE_TTL_SECONDS = 60
+
+
+def known_runner_groups() -> Dict[str, Dict]:
+    """Cached {group_name: {"id": int, "default": bool}} from GitHub's own
+    /orgs/{org}/actions/runner-groups - the source of truth app.routing
+    validates every requested group against. Short TTL: a newly-created
+    GitHub group becomes usable within a minute with no controller restart,
+    without hitting the API on every webhook delivery."""
+    global _group_cache, _group_cache_at
+    now = time.time()
+    with _group_cache_lock:
+        if _group_cache and now - _group_cache_at < _GROUP_CACHE_TTL_SECONDS:
+            return _group_cache
+        groups = list_runner_groups()
+        _group_cache = {g["name"]: {"id": g["id"], "default": bool(g.get("default"))} for g in groups}
+        _group_cache_at = now
+        return _group_cache
 
 
 def client_():
@@ -80,14 +102,13 @@ def effective_max(group_name: str, configured_max: int) -> int:
 def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
     """Provision one ephemeral runner for a queued job."""
     cfg = platform()
-    s = settings()
     labels = labels_from_job(job)
 
-    outcome = resolve(labels, cfg)
+    outcome = resolve(labels, cfg, known_runner_groups())
     if isinstance(outcome, Rejection):
         return {"started": False, "reason": outcome.reason, **(outcome.detail or {})}
 
-    group, profile = outcome.group, outcome.profile
+    group, profile, github_group_id = outcome.group, outcome.profile, outcome.github_group_id
     execution_id = uuid.uuid4().hex
     job_id = job.get("id")
     run_id = job.get("run_id")
@@ -130,14 +151,16 @@ def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
         for cred in mounts.values()
     }
 
+    # JIT config, not a registration token + config.sh handshake: the blob
+    # already carries name/group/labels/credentials, is single-use, and the
+    # runner it configures is ephemeral by construction - GitHub enforces
+    # that for JIT runners, there is no separate flag for it. This also means
+    # the container never receives the org-wide, hour-long registration token
+    # the previous design put in a plain env var.
+    jit = generate_jit_config(name, github_group_id, labels)
+
     environment = {
-        "GITHUB_URL": s.github_org_url,
-        "RUNNER_TOKEN": registration_token(),
-        "RUNNER_NAME": name,
-        "RUNNER_GROUP": group.name,
-        "RUNNER_LABELS": ",".join(labels),
-        "RUNNER_WORKDIR": "_work",
-        "HOME": "/home/runner",
+        "JIT_CONFIG": jit["encoded_jit_config"],
         "EXECUTION_ID": execution_id,
         **cred_env,
     }

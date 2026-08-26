@@ -95,7 +95,8 @@ views.dashboard = async () => {
       ${dependency('Runner config', status.config.loaded, status.config.error)}
       ${dependency('Admin API', status.admin_api.enabled, status.admin_api.enabled ? '' : 'ADMIN_API_TOKEN unset')}
       <dt>Dynamic label</dt><dd>${esc(status.config.dynamic_label || '—')}</dd>
-      <dt>Group prefix</dt><dd>${esc(status.config.group_prefix || '—')}</dd>
+      <dt>Group routing label prefix</dt><dd>${esc(status.config.group_prefix || '—')}</dd>
+      <dt>Default group</dt><dd>${esc(status.config.default_group)}</dd>
     </dl>
     <h2>Live containers</h2>
     ${table([
@@ -158,11 +159,11 @@ views.config = async () => {
     </form>
     <h2>Current overrides</h2>
     <pre>${esc(JSON.stringify(cfg.capacity_overrides, null, 2))}</pre>
-    <h2>Routing</h2>
+    <h2>Routing <span class="muted">(GitHub hides the requested runner group at queue time, so this label is the documented platform contract — see docs/adr/0002-runner-group-routing.md)</span></h2>
     <dl class="kv">
       <dt>Dynamic label</dt><dd>${esc(cfg.dynamic_label)}</dd>
-      <dt>Group prefix</dt><dd>${esc(cfg.label_prefixes.group)}</dd>
-      <dt>Profile prefix</dt><dd>${esc(cfg.label_prefixes.profile)}</dd>
+      <dt>Group routing label prefix</dt><dd>${esc(cfg.label_prefixes.group)}</dd>
+      <dt>Default group</dt><dd>${esc(cfg.default_group || "(GitHub's default group)")}</dd>
       <dt>Total ceiling</dt><dd>${esc(cfg.max_runners_total)}</dd>
       <dt>Default profile</dt><dd>${esc(cfg.defaults.profile)}</dd>
       <dt>Default max</dt><dd>${esc(cfg.defaults.max_runners)}</dd>

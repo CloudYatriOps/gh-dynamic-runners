@@ -1,11 +1,38 @@
-"""Label -> (group, profile) resolution. Pure functions, no Docker, no network.
+"""Label -> (GitHub runner group, Docker profile) resolution.
 
-Routing has to work off labels alone: GitHub leaves runner_group_name null for
-as long as workflow_job.status is queued, so the group is only knowable from the
-labels the workflow asked for.
+Pure functions: no Docker, no network. The caller supplies `known_groups`
+(fetched from GitHub, cached - see app.runners.known_runner_groups) so this
+module stays fast and offline-testable while the actual existence check is
+real, not assumed.
+
+## Why this is label-based, and why that is not a shortcut
+
+GitHub does not expose the requested runner group anywhere in the
+workflow_job webhook, at any point in a job's lifecycle - `runner_group_name`/
+`runner_group_id` are null while queued, and the *requested* group (as
+opposed to whatever the job eventually lands on) is never included at all.
+This is a confirmed, currently-open GitHub limitation: see
+https://github.com/orgs/community/discussions/158000, a still-open feature
+request asking GitHub to add it. `labels` is the only field carrying the
+job's routing intent at queue time.
+
+Given that, the only GitHub-native way for a webhook-driven controller to
+place a new ephemeral runner into the *correct* GitHub-side group is for the
+workflow author to say so via a label, and for the controller to treat that
+value as untrusted input that must be validated against a real, existing
+runner group before anything is created - never invented, never silently
+mapped. That is exactly what `resolve()` below does. This is the documented
+platform contract from docs/adr/0002-runner-group-routing.md, not a hidden
+convention: it exists because GitHub gives us no alternative, and it fails
+closed (UnknownGroup) rather than guessing.
+
+Profile is a purely internal (Docker image, credentials, capacity) concept
+and is never read from a label - GitHub-side labels only ever carry GitHub-
+side intent (group routing, and the raw labels the new runner registers
+with). Profile comes from `PlatformConfig.group(name).profile`.
 """
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from app.platform_config import Credential, Group, PlatformConfig, Profile
 
@@ -13,6 +40,7 @@ from app.platform_config import Credential, Group, PlatformConfig, Profile
 @dataclass(frozen=True)
 class Resolution:
     group: Group
+    github_group_id: int
     profile: Profile
     labels: List[str]
 
@@ -35,7 +63,7 @@ def labels_from_job(job: Dict) -> List[str]:
     return list(dict.fromkeys(labels))
 
 
-def _strip_prefix(labels: List[str], prefix: str) -> Optional[str]:
+def _requested_group_name(labels: List[str], prefix: str) -> Optional[str]:
     for label in labels:
         if prefix and label.startswith(prefix):
             value = label[len(prefix):].strip()
@@ -44,30 +72,54 @@ def _strip_prefix(labels: List[str], prefix: str) -> Optional[str]:
     return None
 
 
-def resolve(labels: List[str], cfg: PlatformConfig):
-    """Resolve a job's labels to a group+profile, or explain the rejection.
+def resolve(
+    labels: List[str],
+    cfg: PlatformConfig,
+    known_groups: Dict[str, Dict[str, Union[int, bool]]],
+) -> Union[Resolution, Rejection]:
+    """Resolve a job's labels to a validated GitHub group + Docker profile.
 
-    Returns Resolution or Rejection. Never raises on unknown group names - an
-    unconfigured group is legal and inherits defaults.
+    known_groups: {group_name: {"id": int, "default": bool}}, from GitHub's
+    own /orgs/{org}/actions/runner-groups - the source of truth for which
+    groups actually exist. A group name found only in a label, never in this
+    dict, is rejected: runner groups are a GitHub access-control boundary and
+    this controller never creates one from workflow input (requirement: do
+    not auto-create arbitrary groups from untrusted input).
+
+    Case A (runs-on with no group at all, e.g. `[self-hosted, linux, x64]`):
+    falls back to cfg.default_group if set, else whichever known group has
+    default=True - every GitHub org has exactly one, so this works with zero
+    configuration.
     """
     if cfg.dynamic_label not in labels:
         return Rejection("missing_dynamic_label")
 
-    group_name = _strip_prefix(labels, cfg.group_prefix)
-    if not group_name:
-        return Rejection("missing_group_label", {"expected_prefix": cfg.group_prefix, "labels": labels})
+    requested = _requested_group_name(labels, cfg.group_prefix)
+    if requested:
+        group_name = requested
+    elif cfg.default_group:
+        group_name = cfg.default_group
+    else:
+        fallback = next((name for name, g in known_groups.items() if g.get("default")), None)
+        if not fallback:
+            return Rejection("missing_group_label", {"expected_prefix": cfg.group_prefix, "labels": labels})
+        group_name = fallback
+
+    known = known_groups.get(group_name)
+    if known is None:
+        return Rejection("unknown_runner_group", {"group": group_name, "known": sorted(known_groups)})
 
     group = cfg.group(group_name)
-
-    profile_name = _strip_prefix(labels, cfg.profile_prefix) or group.profile
-    profile = cfg.profiles.get(profile_name)
-    if profile is None:
-        return Rejection("unknown_profile", {"profile": profile_name, "known": sorted(cfg.profiles)})
-
     if group.max_runners <= 0:
         return Rejection("group_disabled", {"group": group_name})
 
-    return Resolution(group=group, profile=profile, labels=labels)
+    profile = cfg.profiles.get(group.profile)
+    if profile is None:
+        # Only reachable via a malformed config - load_platform_config already
+        # validates every group's profile reference exists.
+        return Rejection("unknown_profile", {"profile": group.profile, "known": sorted(cfg.profiles)})
+
+    return Resolution(group=group, github_group_id=int(known["id"]), profile=profile, labels=labels)
 
 
 def plan_credentials(profile: Profile, cfg: PlatformConfig):

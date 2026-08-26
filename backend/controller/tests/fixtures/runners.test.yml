@@ -3,8 +3,9 @@
 dynamic_label: dynamic-runner
 
 label_prefixes:
-  group: runner-group-
-  profile: runner-profile-
+  group: dynamic-group-
+
+default_group: ""
 
 max_runners_total: 6
 

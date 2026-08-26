@@ -1,11 +1,31 @@
-"""Routing must work for group names the controller has never heard of.
+"""Routing must work for group names the controller has never heard of, and
+must never trust a group name that GitHub doesn't actually have.
 
-These tests are the executable form of MVP acceptance criteria 20-22.
+These tests are the executable form of MVP acceptance criteria 20-22, and of
+docs/adr/0002-runner-group-routing.md.
 """
+import dataclasses
+from pathlib import Path
+
 from app.platform_config import ConfigError, load_platform_config
 from app.routing import Rejection, Resolution, labels_from_job, plan_credentials, resolve
 
 DYN = "dynamic-runner"
+
+# Stand-in for GitHub's GET /orgs/{org}/actions/runner-groups response, shaped
+# exactly as app.runners.known_runner_groups() caches it. Names here are
+# deliberately generic and cover every case the controller must route.
+KNOWN_GROUPS = {
+    "Default": {"id": 1, "default": True},
+    "example-build": {"id": 2, "default": False},
+    "example-disabled": {"id": 3, "default": False},
+    "another-test-group": {"id": 4, "default": False},
+    "foo": {"id": 5, "default": False},
+    "bar": {"id": 6, "default": False},
+    "build-runners": {"id": 7, "default": False},
+    "security-runners": {"id": 8, "default": False},
+    "Weird.Name_1": {"id": 9, "default": False},
+}
 
 
 def test_labels_from_job_handles_both_shapes():
@@ -16,61 +36,92 @@ def test_labels_from_job_handles_both_shapes():
 
 def test_missing_dynamic_label_is_rejected(cfg):
     # This is what keeps the static bootstrap runner from being a target.
-    outcome = resolve(["runner-group-example-build", "linux"], cfg)
+    outcome = resolve(["dynamic-group-example-build", "linux"], cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Rejection)
     assert outcome.reason == "missing_dynamic_label"
 
 
-def test_missing_group_label_is_rejected(cfg):
-    outcome = resolve([DYN, "linux"], cfg)
-    assert isinstance(outcome, Rejection)
-    assert outcome.reason == "missing_group_label"
-
-
 def test_configured_group_resolves(cfg):
-    outcome = resolve([DYN, "runner-group-example-build"], cfg)
+    outcome = resolve([DYN, "dynamic-group-example-build"], cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Resolution)
     assert outcome.group.name == "example-build"
     assert outcome.group.max_runners == 3
     assert outcome.profile.name == "base"
+    assert outcome.github_group_id == 2
+
+
+# --- the actual fix: group must be real, never trusted from the label ------
+
+
+def test_unknown_group_is_rejected_not_invented(cfg):
+    """The core defect this exists to close: a label is not proof a GitHub
+    runner group exists. Runner groups are a GitHub access-control boundary;
+    the controller must never create one from workflow input."""
+    outcome = resolve([DYN, "dynamic-group-totally-made-up"], cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "unknown_runner_group"
+    assert outcome.detail["group"] == "totally-made-up"
 
 
 def test_acceptance_21_brand_new_group_works_with_no_config_change(cfg):
-    """A group absent from configuration must still route, on defaults.
-
-    This is the generic requirement: no Python edit AND no config edit needed
-    to start using another-test-group / another-label.
-    """
-    outcome = resolve([DYN, "runner-group-another-test-group", "another-label"], cfg)
+    """A group absent from *our* configuration must still route on defaults,
+    provided it is a REAL GitHub group (present in known_groups) - that is
+    the generic requirement: no Python edit and no config edit, only a
+    GitHub-side group that already exists."""
+    outcome = resolve([DYN, "dynamic-group-another-test-group", "another-label"], cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Resolution)
     assert outcome.group.name == "another-test-group"
     assert outcome.group.max_runners == cfg.default_max_runners
     assert outcome.profile.name == cfg.default_profile
 
 
-def test_arbitrary_group_names_all_route(cfg):
+def test_arbitrary_group_names_all_route_when_known_to_github(cfg):
     for name in ("foo", "bar", "build-runners", "security-runners", "Weird.Name_1"):
-        outcome = resolve([DYN, f"runner-group-{name}"], cfg)
+        outcome = resolve([DYN, f"dynamic-group-{name}"], cfg, KNOWN_GROUPS)
         assert isinstance(outcome, Resolution), name
         assert outcome.group.name == name
 
 
-def test_profile_label_overrides_group_default(cfg):
-    outcome = resolve([DYN, "runner-group-example-build", "runner-profile-needs-nothing"], cfg)
-    assert isinstance(outcome, Resolution)
-    assert outcome.profile.name == "needs-nothing"
-
-
-def test_unknown_profile_is_rejected_not_defaulted(cfg):
-    outcome = resolve([DYN, "runner-group-x", "runner-profile-does-not-exist"], cfg)
-    assert isinstance(outcome, Rejection)
-    assert outcome.reason == "unknown_profile"
-
-
 def test_group_with_zero_capacity_is_disabled(cfg):
-    outcome = resolve([DYN, "runner-group-example-disabled"], cfg)
+    outcome = resolve([DYN, "dynamic-group-example-disabled"], cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Rejection)
     assert outcome.reason == "group_disabled"
+
+
+# --- Case A: no group stated at all -----------------------------------------
+
+
+def test_case_a_no_group_label_falls_back_to_github_default(cfg):
+    """runs-on with no `group:` key at all still routes - to whichever group
+    GitHub itself reports as default=True - with zero configuration."""
+    outcome = resolve([DYN, "linux"], cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "Default"
+    assert outcome.github_group_id == 1
+
+
+def test_case_a_falls_back_to_configured_default_group_when_set(cfg):
+    cfg2 = dataclasses.replace(cfg, default_group="example-build")
+    outcome = resolve([DYN], cfg2, KNOWN_GROUPS)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "example-build"
+
+
+def test_case_a_rejected_when_no_default_group_exists_anywhere(cfg):
+    outcome = resolve([DYN], cfg, {"example-build": {"id": 2, "default": False}})
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "missing_group_label"
+
+
+# --- profile is resolved from group config, never from a label -------------
+
+
+def test_profile_is_never_read_from_a_label(cfg):
+    """A `dynamic-profile-x`-shaped label has no meaning; profile only ever
+    comes from config/runners.yml's groups.<name>.profile."""
+    outcome = resolve([DYN, "dynamic-group-example-build", "dynamic-profile-needs-nothing"], cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Resolution)
+    assert outcome.profile.name == "base"  # example-build's configured profile, unaffected by the label
 
 
 # --- credential isolation: acceptance criterion 22 -------------------------
@@ -98,10 +149,7 @@ def test_absent_required_credential_fails_only_that_profile(cfg):
 def test_present_credential_is_mounted_with_env(cfg, tmp_path):
     """Rebuild config against a host home where alpha actually exists."""
     (tmp_path / ".alpha").mkdir()
-    live = load_platform_config(
-        str(__import__("pathlib").Path(__file__).parent / "fixtures" / "runners.test.yml"),
-        str(tmp_path),
-    )
+    live = load_platform_config(str(Path(__file__).parent / "fixtures" / "runners.test.yml"), str(tmp_path))
     mounts, env, missing = plan_credentials(live.profiles["needs-alpha"], live)
     assert missing == []
     assert "alpha" in mounts

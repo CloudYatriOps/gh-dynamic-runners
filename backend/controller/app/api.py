@@ -77,7 +77,7 @@ def status():
             "loaded": True,
             "dynamic_label": cfg.dynamic_label,
             "group_prefix": cfg.group_prefix,
-            "profile_prefix": cfg.profile_prefix,
+            "default_group": cfg.default_group or "(GitHub's default group)",
             "profiles": sorted(cfg.profiles),
             "configured_groups": sorted(cfg.groups),
             "max_runners_total": cfg.max_runners_total,
@@ -172,7 +172,8 @@ def get_config():
     overrides = database.get_capacity_overrides()
     return jsonify({
         "dynamic_label": cfg.dynamic_label,
-        "label_prefixes": {"group": cfg.group_prefix, "profile": cfg.profile_prefix},
+        "label_prefixes": {"group": cfg.group_prefix},
+        "default_group": cfg.default_group,
         "max_runners_total": cfg.max_runners_total,
         "defaults": {
             "max_runners": cfg.default_max_runners,

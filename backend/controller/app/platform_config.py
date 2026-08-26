@@ -109,7 +109,7 @@ class Group:
 class PlatformConfig:
     dynamic_label: str
     group_prefix: str
-    profile_prefix: str
+    default_group: str
     max_runners_total: int
     default_max_runners: int
     default_min_runners: int
@@ -120,7 +120,10 @@ class PlatformConfig:
 
     def group(self, name: str) -> Group:
         """Groups absent from config are legal and use defaults - that is what
-        makes a brand-new runner group work with no config change at all."""
+        makes a brand-new GitHub runner group work with no config change at
+        all, so long as it actually exists (validated separately, against
+        GitHub's runner-groups API, in app.routing.resolve - this method only
+        supplies the Docker-side policy, never GitHub-side existence)."""
         if name in self.groups:
             return self.groups[name]
         return Group(
@@ -204,8 +207,8 @@ def load_platform_config(path: str, host_home: str) -> PlatformConfig:
 
     return PlatformConfig(
         dynamic_label=str(raw.get("dynamic_label") or "dynamic-runner"),
-        group_prefix=str(prefixes.get("group") or "runner-group-"),
-        profile_prefix=str(prefixes.get("profile") or "runner-profile-"),
+        group_prefix=str(prefixes.get("group") or "dynamic-group-"),
+        default_group=str(raw.get("default_group") or ""),
         max_runners_total=int(raw.get("max_runners_total", 10)),
         default_max_runners=default_max,
         default_min_runners=default_min,
