@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['controller/**','runner-images/**','docker-compose.yml','.github/workflows/deploy-controller.yml','scripts/**']
+    paths: ['backend/controller/**','runner/image/**','infra/docker/docker-compose.yml','.github/workflows/deploy-controller.yml','infra/scripts/**']
 concurrency: {group: deploy-runner-controller, cancel-in-progress: false}
 jobs:
   deploy:
@@ -18,13 +18,13 @@ jobs:
       - name: Ensure configuration exists
         working-directory: /opt/winfo-github-dynamic-runners
         run: |
-          test -f .env || { cp .env.example .env; echo 'Edit /opt/winfo-github-dynamic-runners/.env before first start'; exit 1; }
-          test -f secrets/github-app.pem || { echo 'Missing secrets/github-app.pem'; exit 1; }
+          test -f infra/docker/.env || { cp infra/docker/.env.example infra/docker/.env; echo 'Edit /opt/winfo-github-dynamic-runners/infra/docker/.env before first start'; exit 1; }
+          test -f infra/docker/secrets/github-app.pem || { echo 'Missing infra/docker/secrets/github-app.pem'; exit 1; }
       - name: Build images
         working-directory: /opt/winfo-github-dynamic-runners
-        run: ./scripts/build-images.sh
+        run: ./infra/scripts/build-images.sh
       - name: Start controller
         working-directory: /opt/winfo-github-dynamic-runners
-        run: docker compose up -d --build
+        run: docker compose -f infra/docker/docker-compose.yml up -d --build
       - name: Verify
         run: curl -fsS http://127.0.0.1:8088/healthz | jq .

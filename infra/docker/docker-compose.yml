@@ -1,6 +1,6 @@
 services:
   runner-controller:
-    build: ./controller
+    build: ../../backend/controller
     image: winfo-runner-controller:latest
     container_name: winfo-runner-controller
     restart: unless-stopped

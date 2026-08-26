@@ -21,9 +21,9 @@ Production-oriented, Docker-based autoscaling for GitHub Actions on `winfodevops
 
 1. Read `docs/PREREQUISITES.md`.
 2. Create runner groups and GitHub App.
-3. Configure `.env` and `secrets/github-app.pem` on `winfodevops01`.
-4. Run `scripts/preflight.sh` and `scripts/build-images.sh`.
-5. Start with `docker compose up -d`.
+3. Configure `infra/docker/.env` and `infra/docker/secrets/github-app.pem` on `winfodevops01`.
+4. Run `infra/scripts/preflight.sh` and `infra/scripts/build-images.sh`.
+5. Start with `docker compose -f infra/docker/docker-compose.yml up -d`.
 6. Configure the organisation webhook.
 7. Test the workflows in `examples/`.
 

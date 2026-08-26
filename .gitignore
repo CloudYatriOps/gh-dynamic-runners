@@ -1,9 +1,9 @@
 .env
 *.pem
-secrets/*
-!secrets/.gitkeep
-logs/*
-!logs/.gitkeep
+infra/docker/secrets/*
+!infra/docker/secrets/.gitkeep
+infra/docker/logs/*
+!infra/docker/logs/.gitkeep
 __pycache__/
 .pytest_cache/
 .terraform/

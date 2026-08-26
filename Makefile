@@ -1,12 +1,13 @@
 .PHONY: validate build up down logs
+COMPOSE = docker compose -f infra/docker/docker-compose.yml
 validate:
-	python3 -m compileall -q controller/app controller/tests
-	docker compose config >/dev/null
+	python3 -m compileall -q backend/controller/app backend/controller/tests
+	$(COMPOSE) config >/dev/null
 build:
-	./scripts/build-images.sh
+	./infra/scripts/build-images.sh
 up:
-	docker compose up -d
+	$(COMPOSE) up -d
 down:
-	docker compose down
+	$(COMPOSE) down
 logs:
 	docker logs -f winfo-runner-controller
