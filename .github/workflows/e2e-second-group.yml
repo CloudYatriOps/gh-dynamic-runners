@@ -1,0 +1,26 @@
+name: E2E - Second Group (future multi-group proof, not required for MVP)
+# Proves the generic requirement from docs/adr/0002-runner-group-routing.md:
+# adding a runner group needs no Python change and no code change - only a
+# GitHub-side group plus one label using the existing dynamic-group- prefix.
+#
+# `another-group` is a placeholder for whatever group gets added after
+# winfo-rg (docs/CONFIGURATION.md's "tomorrow" example). It does NOT need to
+# exist for PR merge, for deploy.yml, or for the primary
+# e2e-dynamic-runner.yml workflow to pass - this file stays unrun until a
+# real second group is actually created, at which point rename the group
+# below to match and it proves the mechanism without touching controller code.
+on:
+  workflow_dispatch:
+
+jobs:
+  another:
+    runs-on:
+      group: another-group
+      labels: [winfo-runner, dynamic-group-another-group]
+    steps:
+      - name: Prove an unconfigured second group routed successfully
+        run: |
+          echo "runner name  : ${RUNNER_NAME:-unknown}"
+          echo "execution id : ${EXECUTION_ID:-not-set}"
+          echo "This group has no entry in config/runners.example.yml - it"
+          echo "inherits capacity/profile from 'defaults'."

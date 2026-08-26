@@ -1,0 +1,90 @@
+services:
+  postgres:
+    # Pinned major so a redeploy never silently upgrades the data directory.
+    image: postgres:17-alpine
+    container_name: gh-dynamic-runners-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:-runners}
+      POSTGRES_USER: ${DATABASE_USER:-runners}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set}
+      # Keep PGDATA in a subdirectory so the volume root staying non-empty
+      # never confuses initdb.
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      # Named volume, declared external:false but never pruned by deploy.yml.
+      # Nothing in this repository issues docker volume rm / prune.
+      - postgres-data:/var/lib/postgresql/data
+    # Not published to the host: only the controller needs it, over the
+    # compose network. Avoids colliding with any existing 5432 on the host.
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USER:-runners} -d ${DATABASE_NAME:-runners}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
+
+  controller:
+    build: ../../backend/controller
+    image: gh-dynamic-runners-controller:latest
+    container_name: gh-dynamic-runners-controller
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${DATABASE_USER:-runners}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME:-runners}
+      RUNNER_CONFIG_PATH: /app/config/runners.yml
+      LOG_DIR: /app/logs
+      CONTROLLER_VERSION: ${CONTROLLER_VERSION:-dev}
+      CONTROLLER_GIT_SHA: ${CONTROLLER_GIT_SHA:-unknown}
+    ports:
+      - "127.0.0.1:${CONTROLLER_PORT:-8088}:8080"
+      - "127.0.0.1:${METRICS_PORT:-9091}:9090"
+    volumes:
+      # The controller needs the Docker socket to create runner containers.
+      # This is the platform's core trust boundary: the controller is trusted,
+      # the runners it creates are not, and they do NOT receive this socket.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${LOG_HOST_PATH:-./logs}:/app/logs
+      - ./secrets:/run/secrets:ro
+      - ../../config:/app/config:ro
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
+
+  frontend:
+    build: ../../frontend
+    image: gh-dynamic-runners-frontend:latest
+    container_name: gh-dynamic-runners-frontend
+    restart: unless-stopped
+    depends_on:
+      - controller
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8089}:80"
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+volumes:
+  postgres-data:
+    name: gh-dynamic-runners-postgres-data

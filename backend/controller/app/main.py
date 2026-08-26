@@ -1,0 +1,85 @@
+"""Controller entrypoint: app wiring and process lifecycle.
+
+Startup order matters. Optional cloud credentials must never prevent the
+process becoming ready - a provider being absent is a per-job concern, decided
+in routing.plan_credentials(), not a startup failure.
+"""
+import os
+import signal
+import threading
+
+from flask import Flask
+from prometheus_client import start_http_server
+
+from app import database
+from app.api import bp as api_bp
+from app.platform_config import ConfigError, env_bool, logger, platform, settings
+from app.runners import reaper, stop_event
+from app.webhook import bp as webhook_bp
+
+
+def create_app() -> Flask:
+    app = Flask(__name__)
+    app.register_blueprint(webhook_bp)
+    app.register_blueprint(api_bp)
+
+    # Fail fast on genuinely fatal misconfiguration (no org, no webhook secret,
+    # unparseable runner config). Everything optional is checked lazily.
+    settings()
+    try:
+        cfg = platform()
+        logger.info("platform_config_loaded", extra={
+            "component": "controller",
+            "profiles": sorted(cfg.profiles),
+            "configured_groups": sorted(cfg.groups),
+            "dynamic_label": cfg.dynamic_label,
+        })
+    except ConfigError:
+        # Surfaced through /api/status and /healthz rather than crashing, so an
+        # operator can reach the API to see *why* it is broken.
+        logger.exception("platform_config_invalid", extra={"component": "controller"})
+
+    if database.available():
+        try:
+            result = database.migrate()
+            logger.info("database_ready", extra={"component": "database", **result})
+        except Exception:
+            logger.exception("database_migration_failed", extra={"component": "database"})
+    else:
+        logger.warning("database_not_configured", extra={"component": "database"})
+
+    return app
+
+
+app = create_app()
+
+
+def shutdown(*_args):
+    stop_event.set()
+
+
+_background_started = False
+
+
+def start_background() -> None:
+    """Bind the metrics port and launch the reaper. Exactly one process only.
+
+    This used to run at import; under `gunicorn --workers 2` that meant two
+    reapers racing on the same containers and a metrics-port collision. The
+    server now runs a single worker with threads.
+    """
+    global _background_started
+    if _background_started:
+        return
+    _background_started = True
+    start_http_server(int(os.getenv("PROMETHEUS_PORT", "9090")))
+    threading.Thread(target=reaper, name="runner-reaper", daemon=True).start()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, shutdown)
+        except ValueError:
+            logger.warning("signal_handler_not_installed", extra={"signal": str(sig)})
+
+
+if env_bool("CONTROLLER_START_BACKGROUND", True):
+    start_background()

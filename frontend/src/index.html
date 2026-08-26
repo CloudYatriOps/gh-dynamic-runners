@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dynamic Runners</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Dynamic Runners</h1>
+  <div class="header-right">
+    <span id="health" class="pill pill-unknown">checking&hellip;</span>
+    <button id="token-btn" type="button" class="ghost">Admin token</button>
+  </div>
+</header>
+
+<nav id="tabs" role="tablist">
+  <button role="tab" data-view="dashboard" class="active">Dashboard</button>
+  <button role="tab" data-view="runners">Runners</button>
+  <button role="tab" data-view="executions">Executions</button>
+  <button role="tab" data-view="config">Configuration</button>
+  <button role="tab" data-view="cleanup">Cleanup</button>
+  <button role="tab" data-view="audit">Audit</button>
+</nav>
+
+<main id="main" aria-live="polite">
+  <p class="muted">Loading&hellip;</p>
+</main>
+
+<div id="drawer" class="drawer" hidden>
+  <div class="drawer-head">
+    <strong id="drawer-title">Execution</strong>
+    <button id="drawer-close" type="button" class="ghost">Close</button>
+  </div>
+  <div id="drawer-body"></div>
+</div>
+
+<footer>
+  <span id="version" class="muted"></span>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
