@@ -1,10 +1,6 @@
 name: Build Runner Images (GHCR)
 on:
   workflow_dispatch:
-    inputs:
-      profiles:
-        description: 'Space-separated profiles to build (base platform security)'
-        default: 'base'
   push:
     branches: [main]
     paths:

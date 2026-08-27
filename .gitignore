@@ -11,5 +11,6 @@ __pycache__/
 *.tfstate.*
 terraform.tfvars
 .claude-flow/
+.tokensave/
 graphify-out/
 .venv/
