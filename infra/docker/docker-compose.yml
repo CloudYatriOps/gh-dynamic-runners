@@ -45,7 +45,7 @@ services:
       CONTROLLER_VERSION: ${CONTROLLER_VERSION:-dev}
       CONTROLLER_GIT_SHA: ${CONTROLLER_GIT_SHA:-unknown}
     ports:
-      - "127.0.0.1:${CONTROLLER_PORT:-8888}:8080"
+      - "127.0.0.1:${CONTROLLER_PORT:-8889}:8080"
       - "127.0.0.1:${METRICS_PORT:-9999}:9090"
     volumes:
       # The controller needs the Docker socket to create runner containers.
@@ -78,7 +78,7 @@ services:
     depends_on:
       - controller
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-8089}:80"
+      - "127.0.0.1:${FRONTEND_PORT:-8888}:80"
     security_opt:
       - no-new-privileges:true
     logging:
