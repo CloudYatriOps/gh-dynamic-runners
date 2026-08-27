@@ -5,10 +5,10 @@ direct host access is for emergencies.
 
 ## Endpoints
 
-- Health: `curl http://127.0.0.1:8088/healthz | jq .`
-- Platform status: `curl http://127.0.0.1:8088/api/status | jq .`
+- Health: `curl http://127.0.0.1:8888/healthz | jq .`
+- Platform status: `curl http://127.0.0.1:8888/api/status | jq .`
 - Frontend console: `http://127.0.0.1:8089`
-- Prometheus metrics: `http://127.0.0.1:9091/metrics`
+- Prometheus metrics: `http://127.0.0.1:9999/metrics`
 
 ## Routine tasks
 

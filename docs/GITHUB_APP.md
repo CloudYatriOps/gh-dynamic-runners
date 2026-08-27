@@ -133,8 +133,8 @@ API responses.
 After `deploy.yml` succeeds:
 
 ```bash
-curl -fsS http://127.0.0.1:8088/healthz | jq .
-curl -fsS http://127.0.0.1:8088/api/status | jq '.github_app, .database, .config.loaded'
+curl -fsS http://127.0.0.1:8888/healthz | jq .
+curl -fsS http://127.0.0.1:8888/api/status | jq '.github_app, .database, .config.loaded'
 ```
 
 `github_app.connected` must be `true`. If it is `false`, the reported error

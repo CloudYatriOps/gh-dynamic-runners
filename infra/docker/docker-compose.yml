@@ -45,8 +45,8 @@ services:
       CONTROLLER_VERSION: ${CONTROLLER_VERSION:-dev}
       CONTROLLER_GIT_SHA: ${CONTROLLER_GIT_SHA:-unknown}
     ports:
-      - "127.0.0.1:${CONTROLLER_PORT:-8088}:8080"
-      - "127.0.0.1:${METRICS_PORT:-9091}:9090"
+      - "127.0.0.1:${CONTROLLER_PORT:-8888}:8080"
+      - "127.0.0.1:${METRICS_PORT:-9999}:9090"
     volumes:
       # The controller needs the Docker socket to create runner containers.
       # This is the platform's core trust boundary: the controller is trusted,

@@ -112,7 +112,7 @@ jobs:
         working-directory: ${{ env.DEPLOY_ROOT }}
         run: |
           port=$(grep -E '^CONTROLLER_PORT=' infra/docker/.env | cut -d= -f2)
-          port=${port:-8088}
+          port=${port:-8888}
           ok=0
           for i in $(seq 1 20); do
             if curl -fsS "http://127.0.0.1:${port}/healthz" >/tmp/health.json 2>/dev/null; then ok=1; break; fi
