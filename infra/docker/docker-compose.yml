@@ -83,7 +83,8 @@ services:
     depends_on:
       - controller
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-8888}:80"
+      #- "127.0.0.1:${FRONTEND_PORT:-8888}:80"
+      - "${FRONTEND_PORT:-8888}:80"
     security_opt:
       - no-new-privileges:true
     logging:
