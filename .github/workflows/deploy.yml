@@ -22,7 +22,7 @@ jobs:
     # dynamic-runner target: start_runner() only provisions for jobs carrying
     # the configured dynamic opt-in label, and this job never sets it.
     # See docs/adr/0001-bootstrap-runtime-architecture.md section G.
-    runs-on: [self-hosted, linux, oci-bootstrap]
+    runs-on: OCI
     steps:
       - uses: actions/checkout@v4
 

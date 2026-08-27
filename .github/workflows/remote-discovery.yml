@@ -6,7 +6,7 @@ jobs:
     # Same static bootstrap runner deploy.yml uses. Read-only: see
     # infra/scripts/discover-runtime-host.sh - no destructive commands, and it
     # only checks credential-directory presence, never file contents.
-    runs-on: [self-hosted, linux, oci-bootstrap]
+    runs-on: OCI
     steps:
       - uses: actions/checkout@v4
 

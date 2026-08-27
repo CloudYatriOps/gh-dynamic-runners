@@ -9,7 +9,7 @@ This project spans two machines with different roles:
   PostgreSQL, the controller, runner images and ephemeral runner containers
   all run here, never on the development machine.
 
-1. Existing organisation runner on `winfodevops01`, labelled `oci-bootstrap`,
+1. Existing organisation runner on `winfodevops01`, labelled `OCI`,
    used only to deploy this controller (`.github/workflows/deploy.yml` /
    `remote-discovery.yml` / `build-runner-images.yml` all run on it). It is
    never a target of the Dynamic Runner Controller itself - see

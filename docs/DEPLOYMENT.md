@@ -2,8 +2,7 @@
 
 Deployment is a GitHub Actions workflow, not a manual SSH session. See
 `docs/adr/0001-bootstrap-runtime-architecture.md` for why: the existing
-static self-hosted runner on `winfodevops01` (`[self-hosted, linux,
-oci-bootstrap]`) is the deployment mechanism, triggered by
+static self-hosted runner on `winfodevops01` (`[self-hosted, OCI]`) is the deployment mechanism, triggered by
 `.github/workflows/deploy.yml`. Neither Claude nor a developer needs SSH
 access to `winfodevops01` for any of this.
 
@@ -17,8 +16,8 @@ access to `winfodevops01` for any of this.
 3. Build the runner image once: run `.github/workflows/build-runner-images.yml`.
    It pushes to `ghcr.io/<org>/gh-runner-base` (private, inheriting this
    repository's visibility) and reports the image size in the job summary.
-4. Confirm the existing bootstrap runner is online (`[self-hosted, linux,
-   oci-bootstrap]`) — it is what `deploy.yml` runs on.
+4. Confirm the existing bootstrap runner is online (`[self-hosted, OCI]`) —
+   it is what `deploy.yml` runs on.
 
 ## Deploying
 
