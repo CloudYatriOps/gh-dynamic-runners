@@ -47,6 +47,11 @@ services:
     ports:
       - "127.0.0.1:${CONTROLLER_PORT:-8889}:8080"
       - "127.0.0.1:${METRICS_PORT:-9999}:9090"
+    # The controller user is non-root (uid 10001, see backend/controller/Dockerfile);
+    # it needs the host's docker.sock group membership to use the socket below,
+    # and that GID varies per host so it's supplied at deploy time.
+    group_add:
+      - "${DOCKER_SOCK_GID:-999}"
     volumes:
       # The controller needs the Docker socket to create runner containers.
       # This is the platform's core trust boundary: the controller is trusted,
