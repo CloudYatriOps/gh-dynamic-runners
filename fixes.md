@@ -49,6 +49,18 @@ uid is fixed (baked into the image) rather than host-varying, so a static
 Fix: added `sudo chown 10001:10001 infra/docker/secrets/github-app.pem`
 immediately after the key is written and chmod'd.
 
+**Follow-up, found only after this actually deployed and `/api/status` still
+showed `PermissionError`:** the file-level chown alone was not enough. The
+containing directory, `chmod 700 infra/docker/secrets`, is owned by the
+deploy user - mode 700 gives *only that owner* execute (traverse)
+permission on the directory itself. Uid 10001 cannot even reach a
+correctly-owned, correctly-permissioned file one level down if it can't
+enter the directory holding it, independent of the file's own permissions.
+Changed to `chmod 711`: owner keeps read/write/traverse, everyone else gets
+traverse-only (`--x`, no directory listing) - enough for uid 10001 to open
+`github-app.pem` by its known exact name, without exposing directory
+contents to anything else that might run as another uid on the host.
+
 Once this deploys, `verify_app_credentials()` should reach
 `POST /app/installations/{installation_id}/access_tokens` successfully and
 report `{"connected": True}`, which the dashboard renders as
