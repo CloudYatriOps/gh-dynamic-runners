@@ -1,12 +1,14 @@
 # Troubleshooting
 
-- **Job stays queued forever, no error anywhere**: almost always `winfo-rg`
-  isn't marked as the organisation's default runner group. A group-less
-  `runs-on: [self-hosted, winfo-runner]` only matches GitHub's own default
-  group - the controller can place the runner in `winfo-rg` correctly and
-  GitHub will still never assign the job to it. Organisation settings →
-  Actions → Runner groups → confirm `winfo-rg` shows as default. See
-  `docs/GITHUB_APP.md` §3.
+- **Job stays queued forever, no error anywhere**: the controller resolves a
+  group-less `runs-on: [self-hosted, winfo-runner]` by asking GitHub which
+  group is `default: true` and placing the runner there, so this should no
+  longer happen from a group mismatch. If it does, check the execution log
+  for which `github_group_id` the runner was actually placed in
+  (`GET /orgs/{org}/actions/runner-groups` to cross-check) - a stale 60s
+  cache entry (`app.runners.known_runner_groups`) right after changing which
+  group is default is the only window where this can lag, and it clears
+  itself within a minute.
 - **`unknown_runner_group` in the execution/webhook log**: the job's
   `dynamic-group-<name>` label (or `default_group` in `config/runners.yml`)
   names a group that doesn't exist, or that this GitHub App installation
@@ -16,11 +18,12 @@
   `winfo-runner` (or whatever `dynamic_label` is set to in
   `config/runners.yml`). Working as intended - this is what keeps the
   bootstrap runner's own jobs from being treated as dynamic-runner targets.
-- **`missing_group_label`**: no group label present AND `default_group` is
-  unset AND GitHub reports no group with `default: true` for this org - the
-  last case shouldn't happen (every org has one), so this usually means
-  `default_group` was cleared without a replacement group being marked
-  default in GitHub.
+- **`missing_group_label`**: no group label present, `default_group` is
+  unset (the shipped default), and GitHub reports no group with
+  `default: true` for this org. This shouldn't happen - every org has
+  exactly one default group - so it points at a GitHub API/permission
+  problem in the `GET /orgs/{org}/actions/runner-groups` call itself, not a
+  config gap.
 - **Webhook 401**: `CONTROLLER_WEBHOOK_SECRET` differs from the secret
   configured on the GitHub App's own webhook settings (not an organisation
   webhook - see `docs/GITHUB_APP.md`).

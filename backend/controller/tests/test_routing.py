@@ -113,6 +113,27 @@ def test_case_a_rejected_when_no_default_group_exists_anywhere(cfg):
     assert outcome.reason == "missing_group_label"
 
 
+def test_case_a_follows_github_default_even_when_it_is_not_winfo_rg(cfg):
+    """The whole point of discovery: whichever group GitHub flags default
+    wins, even if that isn't the group this deployment's workflows usually
+    target - no config edit, no redeploy, needed when GitHub's default
+    changes."""
+    known = {"winfo-rg": {"id": 4, "default": False}, "Default": {"id": 1, "default": True}}
+    outcome = resolve([DYN], cfg, known)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "Default"
+    assert outcome.github_group_id == 1
+
+
+def test_shipped_example_config_does_not_hardcode_a_default_group():
+    """config/runners.example.yml must not pin default_group to any
+    deployment's real group name - the whole point of discovery is that no
+    file, Python or YAML, needs to name it."""
+    example = Path(__file__).parent.parent.parent.parent / "config" / "runners.example.yml"
+    cfg = load_platform_config(str(example), "/tmp/host")
+    assert cfg.default_group == ""
+
+
 # --- profile is resolved from group config, never from a label -------------
 
 

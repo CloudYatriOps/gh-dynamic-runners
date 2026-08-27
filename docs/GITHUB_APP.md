@@ -77,19 +77,21 @@ Install it on the organisation, scoped to the repositories that should be able
 to request dynamic runners. Note the **installation ID** — it is the numeric id
 in the URL after installing (`.../installations/<id>`).
 
-## 3. Create the runner group and mark it default
+## 3. Create the runner group
 
 Organisation settings → Actions → Runner groups → New runner group, name it
 `winfo-rg`, restrict it to the intended repositories.
 
-**Then mark it as the organisation's default runner group.** This is required,
-not optional: `config/runners.example.yml` sets `default_group: winfo-rg` so
-application workflows only need `runs-on: [self-hosted, winfo-runner]` - no
-`group:` key at all. GitHub itself only matches a group-less `runs-on`
-against whatever it considers the default group; if `winfo-rg` isn't it,
-the controller will correctly place runners in `winfo-rg`, but GitHub will
-never assign them a job - it stays queued forever, silently. See
-`docs/CONFIGURATION.md`.
+No further GitHub-side step is required. Application workflows only ever
+need `runs-on: [self-hosted, winfo-runner]` - no `group:` key at all -
+because the controller resolves the target group itself: it asks GitHub
+which group is `default: true` (`GET /orgs/{org}/actions/runner-groups`,
+cached 60s - `app.runners.known_runner_groups`) and places the runner there,
+matching exactly what GitHub's own group-less `runs-on` matching looks at.
+Whichever group is already the organisation's default (freshly created orgs
+default to a group literally named "Default") works with no config change;
+mark `winfo-rg` as default instead only if you specifically want *it* to be
+the implicit target. See `docs/CONFIGURATION.md`.
 
 The controller never creates this group itself - runner groups are a GitHub
 access-control boundary it only ever reads from

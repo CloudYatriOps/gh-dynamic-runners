@@ -11,7 +11,7 @@ a label, or a credential is always a change here, never in
 | Concept | Lives in | This deployment's value |
 |---|---|---|
 | **Dynamic-provisioning trigger** | `dynamic_label` | `winfo-runner` - a job without this label is never touched, regardless of anything else |
-| **GitHub runner group** | `default_group` (today), or `runs-on.group` + the `dynamic-group-<name>` label (once a second group exists) | `winfo-rg` - a real, GitHub-side access-control boundary |
+| **GitHub runner group** | auto-discovered (today - whichever group GitHub reports `default: true`), or `runs-on.group` + the `dynamic-group-<name>` label (once a second group exists) | `winfo-rg` - a real, GitHub-side access-control boundary |
 | **Runner labels** | `runs-on.labels`, passed straight through to the new runner's registration | whatever the job needs beyond `winfo-runner` itself |
 | **Docker profile** | `groups.<name>.profile`, never a label | `base` - image, credentials, CPU/memory |
 
@@ -25,12 +25,14 @@ runs-on: [self-hosted, winfo-runner]
 ```
 
 That's the entire contract application workflows need to know. No group,
-no profile, no internal Docker detail - `default_group: winfo-rg` in
-`config/runners.yml` handles the rest. This depends on one GitHub-side
-setting: **winfo-rg must be marked as the organisation's default runner
-group** (Organisation settings -> Actions -> Runner groups), because GitHub
-itself only matches a group-less `runs-on` against its own default group -
-see `docs/GITHUB_APP.md`.
+no profile, no internal Docker detail - the controller resolves the target
+group itself by asking GitHub which group is `default: true`
+(`GET /orgs/{org}/actions/runner-groups`, cached 60s -
+`app.runners.known_runner_groups`) and places the runner there. Nothing in
+`config/runners.yml` has to name that group: whichever group GitHub itself
+already treats as default (Organisation settings -> Actions -> Runner
+groups) is used automatically, with zero deploy-time coupling between the
+two. See `docs/GITHUB_APP.md`.
 
 ## Adding a second group (tomorrow)
 
@@ -51,7 +53,8 @@ dynamic_label: winfo-runner          # opt-in trigger
 label_prefixes:
   group: dynamic-group-              # prefix stripped to get the group name,
                                       # only consulted when this label is present
-default_group: winfo-rg              # used when no group label is present
+default_group: ""                    # optional override; blank = use whatever
+                                      # GitHub reports as its own default group
 max_runners_total: 10                # ceiling across every group combined
 
 defaults:                            # applied to any group with no entry below

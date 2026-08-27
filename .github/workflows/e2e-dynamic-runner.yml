@@ -1,15 +1,11 @@
 name: E2E - Dynamic Runner (winfo-rg)
 # MVP acceptance test: the real production workflow shape. No `group:` key,
 # no dynamic-group-<name> label - just the one label application workflows
-# are meant to need, per docs/CONFIGURATION.md. Resolves via
-# config/runners.yml's `default_group: winfo-rg`.
-#
-# Prerequisite this depends on: winfo-rg must be marked as the organisation's
-# DEFAULT runner group in GitHub (Organisation settings -> Actions -> Runner
-# groups). Without that, GitHub's own matching looks for a runner in
-# whatever ITS default group is, never finds our winfo-rg runner, and the
-# job stays queued forever - a confusing silent failure if this prerequisite
-# is missed. See docs/GITHUB_APP.md.
+# are meant to need, per docs/CONFIGURATION.md. The controller resolves the
+# target group itself at request time (GET /orgs/{org}/actions/runner-groups,
+# whichever group reports default: true) - no GitHub-side default-group
+# setting and no config/runners.yml value has to name winfo-rg for this to
+# work. See docs/GITHUB_APP.md §3.
 on:
   workflow_dispatch:
 

@@ -49,7 +49,13 @@ dynamic_label: winfo-runner
 label_prefixes:
   group: dynamic-group-
 
-default_group: winfo-rg
+# Deliberately unset. `app.routing.resolve`'s Case A already falls back to
+# whichever group GitHub itself reports as `default: true` (queried live via
+# GET /orgs/{org}/actions/runner-groups, cached 60s -
+# app.runners.known_runner_groups), so no group name has to be declared here
+# at all. Set this only if you want a group OTHER than GitHub's own default
+# to be the implicit target - not needed for the single-group case.
+default_group: ""
 
 # Ceiling across every group combined.
 max_runners_total: 10

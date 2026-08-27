@@ -15,9 +15,10 @@ This project spans two machines with different roles:
    never a target of the Dynamic Runner Controller itself - see
    `docs/adr/0001-bootstrap-runtime-architecture.md` §G.
 2. Organisation runner group **`winfo-rg`**, restricted to the intended
-   private repositories, and **marked as the organisation's default runner
-   group** (Organisation settings → Actions → Runner groups). The default
-   flag is required, not optional - `docs/GITHUB_APP.md` §3 explains why.
+   private repositories. It does **not** need to be marked as the
+   organisation's default runner group - the controller discovers whichever
+   group GitHub itself reports as `default: true` at request time and places
+   runners there. `docs/GITHUB_APP.md` §3 explains the mechanism.
 3. GitHub App installed on the organisation with organisation permission
    **Self-hosted runners: Read and write** (only that - no Contents,
    Packages, Administration or Members access). Full checklist including
