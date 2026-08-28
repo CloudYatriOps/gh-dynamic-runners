@@ -36,6 +36,12 @@ jobs:
           echo "=== is anything else on this host answering for gha.winfosolutions.com? ==="
           curl -s -o /dev/null -w "local curl to public hostname: %{http_code}\n" https://gha.winfosolutions.com/healthz -k
 
+          echo "=== controller full log, last 30 minutes (app-level errors/tracebacks) ==="
+          docker logs --since 30m gh-dynamic-runners-controller 2>&1 | grep -v -i "GitHub-Hookshot" | tail -100 || echo "no output"
+
+          echo "=== docker ps -a: dynamic runner containers ==="
+          docker ps -a --filter "name=gh-dynamic-runner-" --format "{{.Names}}\t{{.Status}}\t{{.Image}}" || echo "none found"
+
       - name: Collect read-only runtime inventory
         continue-on-error: true  # pre-existing exit-22 bug, unrelated to this debug run
         run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
