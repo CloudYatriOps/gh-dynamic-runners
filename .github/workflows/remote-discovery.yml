@@ -10,37 +10,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: DEBUG E2E provisioning-chain evidence (temporary)
-        env:
-          APP_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
-          APP_ID: ${{ vars.CONTROLLER_GITHUB_APP_ID }}
+      - name: DEBUG reverse-proxy layer in front of controller (temporary)
         run: |
           set +e
-          echo "=== JWT-authenticated: GET /app/hook/deliveries (workflow_job only, most recent 30) ==="
-          now=$(date +%s)
-          iat=$((now - 60))
-          exp=$((now + 300))
-          b64() { openssl base64 -e -A | tr '+/' '-_' | tr -d '='; }
-          header='{"alg":"RS256","typ":"JWT"}'
-          payload="{\"iat\":${iat},\"exp\":${exp},\"iss\":${APP_ID}}"
-          signed_content="$(printf '%s' "$header" | b64).$(printf '%s' "$payload" | b64)"
-          sig=$(printf '%s' "$signed_content" | openssl dgst -sha256 -sign <(printf '%s' "$APP_KEY") | b64)
-          jwt="${signed_content}.${sig}"
-          curl -fsS -H "Authorization: Bearer ${jwt}" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/app/hook/deliveries?per_page=30" 2>&1 \
-            | tee deliveries.json \
-            | python3 -c "import json,sys; data=json.load(sys.stdin); [print(d['id'], d['delivered_at'], d['action'], 'status=', d.get('status_code'), 'redelivery=', d.get('redelivery')) for d in data if d.get('event') == 'workflow_job']" 2>&1
+          echo "=== nginx: is it installed / running (host-level, not in docker-compose) ==="
+          command -v nginx 2>&1
+          sudo systemctl is-active nginx 2>&1
+          sudo systemctl status nginx --no-pager 2>&1 | head -20
+
+          echo "=== nginx: live config for the webhook location (all conf.d/sites-enabled) ==="
+          for f in /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
+            sudo test -f "$f" || continue
+            echo "--- $f ---"
+            sudo grep -n -A6 -E 'server_name|location.*webhook|proxy_pass' "$f" 2>&1
+          done
+
+          echo "=== nginx: config test ==="
+          sudo nginx -t 2>&1
 
           port=$(grep -E '^CONTROLLER_PORT=' /opt/winfo-github-dynamic-runners/infra/docker/.env 2>/dev/null | cut -d= -f2)
           port=${port:-8889}
-          base="http://127.0.0.1:${port}"
-          echo "=== /api/status ==="; curl -fsS "$base/api/status" 2>&1; echo
-          echo "=== /api/executions ==="; curl -fsS "$base/api/executions" 2>&1; echo
-          echo "=== /api/runners ==="; curl -fsS "$base/api/runners" 2>&1; echo
-          echo "=== /api/audit ==="; curl -fsS "$base/api/audit" 2>&1; echo
-          echo "=== docker ps -a ==="; docker ps -a 2>&1
-          echo "=== controller logs (tail 300) ==="
-          docker compose -f /opt/winfo-github-dynamic-runners/infra/docker/docker-compose.yml logs --tail 300 controller 2>&1
+          echo "=== direct to controller (bypassing nginx): http://127.0.0.1:${port}/healthz ==="
+          curl -fsS -o /dev/null -w 'http_code=%{http_code}\n' "http://127.0.0.1:${port}/healthz" 2>&1
+
+          echo "=== through nginx on localhost (https, self): /healthz ==="
+          curl -k -fsS -o /dev/null -w 'http_code=%{http_code}\n' "https://127.0.0.1/healthz" 2>&1
+
+          echo "=== nginx error log tail (last 60 lines) ==="
+          sudo tail -n 60 /var/log/nginx/error.log 2>&1
+
+          echo "=== what's actually listening on 443 ==="
+          sudo ss -ltnp 2>&1 | grep ':443' 2>&1
 
       - name: Collect read-only runtime inventory
         continue-on-error: true  # pre-existing exit-22 bug, unrelated to this debug run
