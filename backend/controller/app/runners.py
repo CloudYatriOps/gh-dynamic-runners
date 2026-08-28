@@ -173,6 +173,18 @@ def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
         labels=labels, state="provisioning",
     )
 
+    # containers.run() only pulls when the image is absent locally, so a
+    # mutable tag (":latest" or untagged) never picks up a newer push once
+    # cached. Pull explicitly for those; pinned tags/digests are immutable
+    # and don't need it. Registry hiccups fall back to whatever's cached.
+    if profile.image.endswith(":latest") or ":" not in profile.image.rsplit("/", 1)[-1]:
+        try:
+            client_().images.pull(profile.image)
+        except DockerException:
+            logger.warning("runner_image_pull_failed", extra={
+                "component": "provisioning", "execution_id": execution_id, "image": profile.image,
+            })
+
     try:
         with START_TIME.labels(group=group.name).time():
             container = client_().containers.run(
