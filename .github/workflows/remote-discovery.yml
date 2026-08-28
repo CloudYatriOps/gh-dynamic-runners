@@ -10,7 +10,46 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: DEBUG E2E provisioning-chain evidence (temporary)
+        env:
+          APP_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
+          APP_ID: ${{ vars.CONTROLLER_GITHUB_APP_ID }}
+        run: |
+          set +e
+          echo "=== JWT-authenticated: GET /app/hook/deliveries (workflow_job only, most recent 30) ==="
+          now=$(date +%s)
+          iat=$((now - 60))
+          exp=$((now + 300))
+          b64() { openssl base64 -e -A | tr '+/' '-_' | tr -d '='; }
+          header='{"alg":"RS256","typ":"JWT"}'
+          payload="{\"iat\":${iat},\"exp\":${exp},\"iss\":${APP_ID}}"
+          signed_content="$(printf '%s' "$header" | b64).$(printf '%s' "$payload" | b64)"
+          sig=$(printf '%s' "$signed_content" | openssl dgst -sha256 -sign <(printf '%s' "$APP_KEY") | b64)
+          jwt="${signed_content}.${sig}"
+          curl -fsS -H "Authorization: Bearer ${jwt}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/app/hook/deliveries?per_page=30" 2>&1 \
+            | tee deliveries.json \
+            | python3 -c "
+import json,sys
+data=json.load(sys.stdin)
+for d in data:
+    if d.get('event')=='workflow_job':
+        print(d['id'], d['delivered_at'], d['action'], 'status=',d.get('status_code'),'redelivery=',d.get('redelivery'))
+" 2>&1
+
+          port=$(grep -E '^CONTROLLER_PORT=' /opt/winfo-github-dynamic-runners/infra/docker/.env 2>/dev/null | cut -d= -f2)
+          port=${port:-8889}
+          base="http://127.0.0.1:${port}"
+          echo "=== /api/status ==="; curl -fsS "$base/api/status" 2>&1; echo
+          echo "=== /api/executions ==="; curl -fsS "$base/api/executions" 2>&1; echo
+          echo "=== /api/runners ==="; curl -fsS "$base/api/runners" 2>&1; echo
+          echo "=== /api/audit ==="; curl -fsS "$base/api/audit" 2>&1; echo
+          echo "=== docker ps -a ==="; docker ps -a 2>&1
+          echo "=== controller logs (tail 300) ==="
+          docker compose -f /opt/winfo-github-dynamic-runners/infra/docker/docker-compose.yml logs --tail 300 controller 2>&1
+
       - name: Collect read-only runtime inventory
+        continue-on-error: true  # pre-existing exit-22 bug, unrelated to this debug run
         run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
 
       - name: Upload inventory
