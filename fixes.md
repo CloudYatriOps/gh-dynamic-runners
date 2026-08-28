@@ -238,6 +238,47 @@ left running indefinitely. Final `orgs/WinfoSolutions/actions/runners` check
 the same 3 pre-existing runners (`winfodevops01`, `winfodevops01-runner02`,
 `winfo-rnd-runner`), none carrying `winfo-runner`.
 
+## 7. Ingress-fix investigation (2026-08-28 06:38 UTC) — `gha.winfosolutions.com` does not point at `winfodevops01`, blocking any on-host proxy fix
+
+Read-only investigation on `winfodevops01` (via temporary DEBUG step in
+`remote-discovery.yml`, run `33148383087`, reverted immediately after):
+
+- `getent hosts gha.winfosolutions.com` → `10.210.2.124`.
+- This host's own addresses: public `152.67.151.141` (via `ifconfig.me`),
+  private `10.210.2.112` (via `hostname -I`), plus Docker bridge IPs
+  (`172.17.0.1`, etc.). **`10.210.2.124` is none of these.** The webhook's
+  public hostname resolves to a different machine entirely.
+- Confirmed (again) AWX (`awx_web`) owns `0.0.0.0:443` and `0.0.0.0:80` via
+  `docker-proxy`, network `awxcompose_default`; controller container
+  (`gh-dynamic-runners-controller`) is bound `127.0.0.1:8889->8080/tcp` on
+  network `docker_default` — loopback-only, unreachable from any other host
+  or container without host networking.
+- No nginx/traefik/caddy/haproxy anywhere: no matching Docker container, no
+  matching systemd unit, `nginx` binary absent. No `cloudflared`/`ngrok`/
+  tunnel process running either.
+- Candidate proxy ports: `8443` is already bound by an unrelated `java`
+  process (pid 3294117) — not free. `9443` and `8090` are free (no listener
+  found by `ss -ltn`).
+
+**Implication:** even a "smallest possible change" reverse-proxy container
+on `winfodevops01`, bound to a genuinely free port (e.g. `9443`) and
+proxying to `127.0.0.1:8889`, would be unreachable from the internet at that
+hostname, because DNS for `gha.winfosolutions.com` never routes traffic to
+this host at all — it goes to `10.210.2.124` first. That other host (likely
+a load balancer or a different app server) is outside this session's access
+scope (bootstrap runner only runs on `winfodevops01`'s `OCI` label); its
+config is unknown and unverified. Standing safety constraints (no touching
+AWX, no new port collisions, investigate before implementing) are satisfied
+by this being purely read-only — but the task's own precondition ("First
+perform a read-only investigation... determine the safest way to expose
+`/github/webhook`... Do not implement anything until you can demonstrate
+the proposed change cannot break AWX") cannot be completed on this host
+alone: whatever fix is made here will not receive real GitHub deliveries
+unless `10.210.2.124` (or whatever intercepts traffic for
+`gha.winfosolutions.com` before it reaches `winfodevops01`) is also
+configured to forward `/github/webhook` onward — and that is out of this
+session's reach.
+
 ## Config-driven check (no code change)
 
 `winfo-rg` and `winfo-runner` are already only referenced in
