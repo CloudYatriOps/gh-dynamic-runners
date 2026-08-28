@@ -10,38 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: DEBUG reverse-proxy layer in front of controller (temporary)
-        run: |
-          set +e
-          echo "=== nginx: is it installed / running (host-level, not in docker-compose) ==="
-          command -v nginx 2>&1
-          sudo systemctl is-active nginx 2>&1
-          sudo systemctl status nginx --no-pager 2>&1 | head -20
-
-          echo "=== nginx: live config for the webhook location (all conf.d/sites-enabled) ==="
-          for f in /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
-            sudo test -f "$f" || continue
-            echo "--- $f ---"
-            sudo grep -n -A6 -E 'server_name|location.*webhook|proxy_pass' "$f" 2>&1
-          done
-
-          echo "=== nginx: config test ==="
-          sudo nginx -t 2>&1
-
-          port=$(grep -E '^CONTROLLER_PORT=' /opt/winfo-github-dynamic-runners/infra/docker/.env 2>/dev/null | cut -d= -f2)
-          port=${port:-8889}
-          echo "=== direct to controller (bypassing nginx): http://127.0.0.1:${port}/healthz ==="
-          curl -fsS -o /dev/null -w 'http_code=%{http_code}\n' "http://127.0.0.1:${port}/healthz" 2>&1
-
-          echo "=== through nginx on localhost (https, self): /healthz ==="
-          curl -k -fsS -o /dev/null -w 'http_code=%{http_code}\n' "https://127.0.0.1/healthz" 2>&1
-
-          echo "=== nginx error log tail (last 60 lines) ==="
-          sudo tail -n 60 /var/log/nginx/error.log 2>&1
-
-          echo "=== what's actually listening on 443 ==="
-          sudo ss -ltnp 2>&1 | grep ':443' 2>&1
-
       - name: Collect read-only runtime inventory
         continue-on-error: true  # pre-existing exit-22 bug, unrelated to this debug run
         run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
