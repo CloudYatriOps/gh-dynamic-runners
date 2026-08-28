@@ -29,13 +29,7 @@ jobs:
           curl -fsS -H "Authorization: Bearer ${jwt}" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/app/hook/deliveries?per_page=30" 2>&1 \
             | tee deliveries.json \
-            | python3 -c "
-import json,sys
-data=json.load(sys.stdin)
-for d in data:
-    if d.get('event')=='workflow_job':
-        print(d['id'], d['delivered_at'], d['action'], 'status=',d.get('status_code'),'redelivery=',d.get('redelivery'))
-" 2>&1
+            | python3 -c "import json,sys; data=json.load(sys.stdin); [print(d['id'], d['delivered_at'], d['action'], 'status=', d.get('status_code'), 'redelivery=', d.get('redelivery')) for d in data if d.get('event') == 'workflow_job']" 2>&1
 
           port=$(grep -E '^CONTROLLER_PORT=' /opt/winfo-github-dynamic-runners/infra/docker/.env 2>/dev/null | cut -d= -f2)
           port=${port:-8889}
