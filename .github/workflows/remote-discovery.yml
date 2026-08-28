@@ -31,6 +31,41 @@ jobs:
           echo "=== controller container recent logs (last 50 lines, read-only) ==="
           docker logs --tail 50 gh-dynamic-runners-controller 2>&1
 
+      - name: DEBUG GitHub App recent deliveries (temporary, key never printed)
+        run: |
+          set +e
+          KEY=/opt/winfo-github-dynamic-runners/infra/docker/secrets/github-app.pem
+          if [ ! -f "$KEY" ]; then
+            echo "key not found at $KEY"; exit 0
+          fi
+          APP_ID=$(grep -oP '(?<=GITHUB_APP_ID=).*' /opt/winfo-github-dynamic-runners/infra/docker/.env 2>/dev/null)
+          python3 - "$KEY" "$APP_ID" <<'PYEOF'
+          import sys, time, json, urllib.request
+          try:
+              import jwt
+          except ImportError:
+              print("PyJWT not available on this runner; skipping deliveries check")
+              sys.exit(0)
+          key_path, app_id = sys.argv[1], sys.argv[2]
+          with open(key_path) as f:
+              key = f.read()
+          now = int(time.time())
+          token = jwt.encode({"iat": now - 60, "exp": now + 540, "iss": app_id}, key, algorithm="RS256")
+          req = urllib.request.Request(
+              "https://api.github.com/app/hook/deliveries?per_page=20",
+              headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  data = json.loads(resp.read())
+          except Exception as e:
+              print(f"deliveries fetch failed: {e}")
+              sys.exit(0)
+          for d in data:
+              if d.get("event") == "workflow_job":
+                  print(json.dumps({k: d.get(k) for k in ("id","event","action","status_code","delivered_at","redelivery")}))
+          PYEOF
+
       - name: Collect read-only runtime inventory
         continue-on-error: true  # pre-existing exit-22 bug, unrelated to this debug run
         run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
