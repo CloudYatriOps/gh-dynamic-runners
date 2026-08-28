@@ -284,3 +284,63 @@ session's reach.
 `winfo-rg` and `winfo-runner` are already only referenced in
 `config/runners.yml` (`default_group`, `dynamic_label`) — nothing in
 `backend/controller/app/*.py` hardcodes either value. Confirmed, not touched.
+
+## 8. UI login gate + frontend/webhook routing in `infra/nginx/runner-controller.conf` (2026-08-28)
+
+**Problem**: the human-facing UI (`/`, `/dashboard`, `/runners`, etc.) has no
+authentication at all, and this file — the only nginx config in the repo
+that's meant to front the app — had no location block for `/` or static
+assets, only `/github/webhook` and `/healthz`. It was also never deployed
+anywhere (`deploy.yml` has no step that installs/templates/reloads it; see
+item 6/`nginx not installed on host`), so it can't be the live root cause of
+the unstyled UI today, but it's the config that must be correct before this
+goes behind the new public LB.
+
+**Root cause check on the "unstyled UI" symptom**: inspected
+`frontend/Dockerfile`, `frontend/nginx.conf`, and `frontend/src/*` — the
+build (`COPY src /usr/share/nginx/html`) and asset references (relative
+`style.css`/`app.js` next to `index.html`) are correct, no `.dockerignore`
+excludes them, and `docker compose ... up -d --build controller frontend` in
+`deploy.yml` does build and run this image on every deploy. No in-repo bug
+found. Given nginx isn't installed on the host and this file was never
+applied, the live symptom is most likely the browser hitting something other
+than this frontend container (or a stale response) — **not verifiable
+without host/browser access**, so not claiming it fixed, only that no
+code-level defect exists in the frontend build itself.
+
+**Fix**: added `location /` (proxy to `frontend:8888`, gated with nginx
+`auth_basic`) and `location /api/` (proxy to the controller, deliberately
+**not** gated at nginx) to the file.
+
+**Why `/api/` is not gated with `auth_basic`**: mutating routes already
+enforce `Authorization: Bearer <ADMIN_API_TOKEN>` server-side
+(`backend/controller/app/api.py` `require_admin`). `auth_basic` also
+consumes the `Authorization` header (expects `Basic base64(user:pass)`), so
+gating `/api/` too would collide with the existing bearer-token scheme on
+the same header and break admin mutations (capacity/schedule
+updates/cleanup-run) — the frontend's `fetch()` calls set
+`Authorization: Bearer <token>` explicitly, which nginx would reject as an
+invalid Basic credential before it ever reached the controller. Left as-is:
+zero risk to existing admin API behavior.
+
+**Why `auth_basic` and not a new login page/session system**: the app has no
+session/cookie infrastructure today (`ADMIN_API_TOKEN` is a bearer token
+pasted via a JS `prompt()`, stored in `sessionStorage`). Building real
+server-side sessions would be a new auth architecture, explicitly out of
+scope. `auth_basic` is nginx's native, zero-new-code login gate and is
+fully reversible (delete two directives).
+
+**Not done / needs an operator step**: the htpasswd file
+(`/etc/nginx/secrets/dynamic-runners.htpasswd`) does not exist anywhere —
+nothing in this repo's automation creates it, matching the fact nothing
+deploys this nginx config at all. Whoever wires up the new public LB must
+create it (`htpasswd -c ... <username>`) and choose credentials; not
+generated automatically to avoid inventing new deploy-time secret handling
+outside this task's scope.
+
+**Not verified**: no local Docker daemon available to run `nginx -t`
+end-to-end (checked brace/statement balance manually instead); no host
+access to confirm the file, once applied, actually fixes the live rendering
+issue. `/github/webhook` and `/healthz` blocks are untouched byte-for-byte
+except comments — signature validation and webhook routing behavior are
+unchanged.
