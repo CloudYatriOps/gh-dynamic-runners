@@ -15,9 +15,12 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # ca-certificates+curl to fetch and to talk to GitHub over TLS; git is required
 # by actions/checkout; the rest is what installdependencies.sh needs.
+# libicu74: not pulled in by installdependencies.sh on 24.04, but required
+# by the .NET runner binary's globalization support - without it the runner
+# process crashes on startup (FailFast, exit 134).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq \
+      ca-certificates curl git jq libicu74 \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 RUN useradd --uid 10001 --create-home --shell /bin/bash runner
