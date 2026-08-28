@@ -9,7 +9,7 @@
 # floor here (~250MB); the rest is kept as thin as the runner allows.
 FROM ubuntu:24.04
 
-ARG RUNNER_VERSION=2.328.0
+ARG RUNNER_VERSION=2.337.0
 ARG TARGETARCH=x64
 ENV DEBIAN_FRONTEND=noninteractive
 
