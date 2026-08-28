@@ -110,6 +110,42 @@ already treats as default (freshly created orgs default to a group literally
 named "Default") is used automatically, and changing GitHub's default group
 later needs zero redeploy - the 60s cache is the only lag.
 
+## 4. Job `98742180195` (run `33137969013`) stuck queued — root cause found
+
+Diagnosed via a temporary `DEBUG` step on the `OCI` bootstrap runner (curled
+the controller's own `/api/status`, `/api/executions`, `/api/runners`,
+`/api/audit`, plus `docker ps` and `docker compose logs controller`; removed
+immediately after). Findings, ~40 minutes into the queue wait:
+
+- `/api/executions`: `[]`, `/api/audit`: `[]`, `/api/runners`: `{"runners": []}`.
+- `docker ps` on `winfodevops01`: only `frontend`/`controller`/`postgres`
+  containers for this project - no dynamic runner container was ever created,
+  and no leftover/orphaned one either.
+- Controller access log for the full window: nothing but periodic
+  `GET /healthz`, `GET /api/status`, `GET /api/dashboard` (Docker healthcheck
+  + dashboard polling). **Zero `POST` requests of any kind** - in particular,
+  no `POST /github/webhook`.
+
+Conclusion: the controller never received the `workflow_job` webhook event
+for this run at all. This is not a provisioning bug (nothing in
+`app/routing.py` or `app/runners.py` ever ran - there's no execution record
+to have failed) and not a runner-group/label mismatch - it's a webhook
+delivery problem between GitHub and the controller (delivery failure, wrong
+payload URL, or the App's webhook pointed elsewhere). Next step is to check
+the GitHub App's own "Recent Deliveries" for the `Workflow job` event on this
+run, which needs org-admin GitHub UI access this session's `gh` token
+doesn't have (`admin:org` scope missing) - can't be verified further from
+inside a workflow run.
+
+Separately, re: "the existing Idle self-hosted runner isn't picking up the
+job" - `docker ps` confirms there is no second, idle dynamic runner; the only
+self-hosted runner on `winfodevops01` is the static bootstrap runner itself
+(`Runner name: winfodevops01`, group `default`, label `OCI` only). It
+correctly never picks up `winfo-runner`-labeled jobs - see
+`docs/TROUBLESHOOTING.md`'s `missing_dynamic_label` entry and
+`docs/adr/0001-bootstrap-runtime-architecture.md` §G. Its idleness is
+unrelated to this job; there is no second runner anywhere to have taken it.
+
 ## Config-driven check (no code change)
 
 `winfo-rg` and `winfo-runner` are already only referenced in
