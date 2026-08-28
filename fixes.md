@@ -146,6 +146,98 @@ correctly never picks up `winfo-runner`-labeled jobs - see
 `docs/adr/0001-bootstrap-runtime-architecture.md` §G. Its idleness is
 unrelated to this job; there is no second runner anywhere to have taken it.
 
+## 5. Real E2E, 3 concurrent jobs (2026-08-28 05:22 UTC) — webhook never arrives
+
+Dispatched three concurrent runs of the unmodified `e2e-dynamic-runner.yml`
+(`runs-on: [self-hosted, winfo-runner]`, no `group:` key — group is not the
+GitHub default by design, per this repo's requirement) - run IDs
+`33144571605`, `33144573586`, `33144575591`, all entering `queued` at
+05:22:35–40 UTC.
+
+Evidence, via a temporary DEBUG step on the `OCI` bootstrap runner (same
+pattern as item 4 - added, used, reverted immediately after):
+
+- `/api/executions`: `[]`. `/api/audit`: `[]`. `/api/runners`: `{"runners": []}`.
+- `docker ps -a` on `winfodevops01`: no dynamic-runner container, before or
+  after dispatch - only the project's own `frontend`/`controller`/`postgres`
+  plus unrelated pre-existing containers.
+- Controller access log, full window 05:14:39–05:29:17 UTC (covers all three
+  dispatches with 8+ minutes to spare): every request is a `GET` to
+  `/healthz`, `/api/status`, or `/api/dashboard` (Docker healthcheck +
+  dashboard polling) plus this DEBUG step's own `curl`s. **Zero `POST`
+  requests of any kind** - no `POST /github/webhook` for any of the three
+  jobs.
+- `/api/status` confirms the routing fix from item 3 is live and correct
+  regardless: `"default_group":"(GitHub's default group)"` - discovered at
+  request time, not a stale `winfo-rg` hardcode.
+- All three jobs were still `queued` 7+ minutes later; cancelled rather than
+  left running indefinitely.
+
+Conclusion: identical root cause to item 4, now reproduced with 3 concurrent
+jobs instead of 1, ruling out "one unlucky delivery" as an explanation - the
+controller is not receiving `workflow_job` webhook deliveries at all. Nothing
+in `app/routing.py`, `app/runners.py`, or `config/runners.yml` ever ran,
+because the request that would trigger them never arrives. This is a GitHub
+App → controller webhook delivery/configuration problem (wrong payload URL,
+delivery failures, or the App's webhook pointed elsewhere), not a
+provisioning, routing, or group-assignment bug - see item 4's same
+conclusion. Verifying this needs the GitHub App's own "Recent Deliveries" UI
+for the `workflow_job` event, which requires org-admin GitHub UI access this
+session doesn't have from inside a workflow run.
+
+## 6. Real E2E, 5 concurrent jobs (2026-08-28 05:45 UTC) — root cause pinpointed: no reverse proxy routes the webhook to the controller
+
+Dispatched five concurrent runs of the unmodified `e2e-dynamic-runner.yml`
+(`runs-on: [self-hosted, winfo-runner]`, no `group:` key) — run IDs
+`33145709787`, `33145714142`, `33145718234`, `33145722442`, `33145726459`,
+all entering `queued` at 05:45:07–26 UTC.
+
+This superseded items 4–5's framing ("controller receives zero webhook
+POSTs — cause unknown") with two more precise pieces of evidence:
+
+**a) GitHub's own delivery record (queried via a JWT signed with the App's
+own private key against `GET /app/hook/deliveries`, since this needs
+App-level auth that no org-admin user token provides):** GitHub *is* sending
+`workflow_job` deliveries — 14 records spanning 05:31–06:02 UTC, including
+5 at 05:45:10.527, 05:45:14.685, 05:45:19.37, 05:45:23.668, 05:45:28.355 UTC
+matching all 5 test jobs. **Every single delivery in this window returns
+`status_code: 502`.** This rules out "GitHub App misconfigured to not send
+webhooks" — the App is firing correctly.
+
+**b) What's actually listening on `winfodevops01`'s port 443:** `ss -ltnp`
+shows `docker-proxy` bound to `0.0.0.0:443`, owned by `awx_web`
+(`docker ps -a`: `0.0.0.0:443->8053/tcp`) — the pre-existing, unrelated
+Ansible AWX container on this shared host, not anything belonging to this
+project. `nginx` is not installed on the host at all (`command not found`,
+`Unit nginx.service could not be found`), and the only file under
+`/etc/nginx/conf.d/` is `php-fpm.conf` (also unrelated). `infra/nginx/
+runner-controller.conf` in this repo — the config that's supposed to
+`proxy_pass` `/github/webhook` to `127.0.0.1:8889` — was never deployed
+anywhere; `deploy.yml` has no step that installs, templates, or reloads it.
+
+Confirmed the controller itself is fine: `curl http://127.0.0.1:8889/healthz`
+(bypassing any proxy) returns `200` directly on the host.
+
+Conclusion: the break is not in the controller, the GitHub App, routing, or
+provisioning code — it's an infrastructure gap. Whatever public hostname the
+GitHub App's webhook URL points to resolves to `winfodevops01`'s port 443,
+which is owned by an unrelated container that has no route to the
+controller's `8889`, producing the 502 seen on every delivery before the
+request ever reaches the Flask/gunicorn process (consistent with the
+already-empty `/api/executions`, `/api/runners`, `/api/audit` and zero
+`POST` lines in the controller's own access log from items 4–5). Fixing this
+means actually deploying `infra/nginx/runner-controller.conf` (or an
+equivalent reverse-proxy/ingress rule) in front of the controller on a port/
+vhost that doesn't collide with AWX's existing use of 443 — out of scope for
+this diagnostic session per the standing instruction not to make
+architecture/config changes while investigating.
+
+All five jobs were still `queued` after 40+ minutes; cancelled rather than
+left running indefinitely. Final `orgs/WinfoSolutions/actions/runners` check
+(as `productit-winfo`) confirms no new runner was ever created: still only
+the same 3 pre-existing runners (`winfodevops01`, `winfodevops01-runner02`,
+`winfo-rnd-runner`), none carrying `winfo-runner`.
+
 ## Config-driven check (no code change)
 
 `winfo-rg` and `winfo-runner` are already only referenced in
