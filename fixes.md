@@ -61,10 +61,9 @@ traverse-only (`--x`, no directory listing) - enough for uid 10001 to open
 `github-app.pem` by its known exact name, without exposing directory
 contents to anything else that might run as another uid on the host.
 
-Once this deploys, `verify_app_credentials()` should reach
-`POST /app/installations/{installation_id}/access_tokens` successfully and
-report `{"connected": True}`, which the dashboard renders as
-`GitHub App: OK`.
+Confirmed on deploy `67ebd79`: `/api/status` now reports
+`"github_app": {"connected": true}`, `"webhook": {"configured": true}`. The
+dashboard renders `GitHub App: OK`.
 
 ## 3. Default runner group is now discovered, not declared
 
