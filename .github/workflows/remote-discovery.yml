@@ -19,3 +19,17 @@ jobs:
           name: winfodevops01-inventory-${{ github.run_id }}
           path: runtime-inventory.txt
           retention-days: 14
+
+      - name: DEBUG queued-job E2E evidence (temporary)
+        run: |
+          set +e
+          port=$(grep -E '^CONTROLLER_PORT=' /opt/winfo-github-dynamic-runners/infra/docker/.env 2>/dev/null | cut -d= -f2)
+          port=${port:-8889}
+          base="http://127.0.0.1:${port}"
+          echo "=== /api/status ==="; curl -fsS "$base/api/status" 2>&1; echo
+          echo "=== /api/executions ==="; curl -fsS "$base/api/executions" 2>&1; echo
+          echo "=== /api/runners ==="; curl -fsS "$base/api/runners" 2>&1; echo
+          echo "=== /api/audit ==="; curl -fsS "$base/api/audit" 2>&1; echo
+          echo "=== docker ps -a ==="; docker ps -a 2>&1
+          echo "=== controller logs (tail 200) ==="
+          docker compose -f /opt/winfo-github-dynamic-runners/infra/docker/docker-compose.yml logs --tail 200 controller 2>&1
