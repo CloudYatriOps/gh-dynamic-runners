@@ -1,3 +1,21 @@
-[INFO] Recording command outcome: git
+name: Remote Discovery (winfodevops01)
+on:
+  workflow_dispatch:
+jobs:
+  discover:
+    # Same static bootstrap runner deploy.yml uses. Read-only: see
+    # infra/scripts/discover-runtime-host.sh - no destructive commands, and it
+    # only checks credential-directory presence, never file contents.
+    runs-on: OCI
+    steps:
+      - uses: actions/checkout@v4
 
-[OK] Command outcome recorded
+      - name: Collect read-only runtime inventory
+        run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
+
+      - name: Upload inventory
+        uses: actions/upload-artifact@v4
+        with:
+          name: winfodevops01-inventory-${{ github.run_id }}
+          path: runtime-inventory.txt
+          retention-days: 14
