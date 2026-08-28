@@ -10,6 +10,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: DEBUG - webhook delivery + connectivity evidence
+        env:
+          APP_ID: ${{ vars.CONTROLLER_GITHUB_APP_ID }}
+          APP_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
+        run: |
+          set -uo pipefail
+          echo "=== JWT-authenticated: GET /app/hook/deliveries (last 10) ==="
+          now=$(date +%s)
+          header=$(printf '{"alg":"RS256","typ":"JWT"}' | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+          payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now-60))" "$((now+300))" "$APP_ID" | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+          unsigned="${header}.${payload}"
+          echo "$APP_KEY" > /tmp/app.pem
+          sig=$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign /tmp/app.pem | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+          jwt="${unsigned}.${sig}"
+          rm -f /tmp/app.pem
+          curl -s -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/app/hook/deliveries?per_page=10" \
+            | python3 -c "import json,sys; d=json.load(sys.stdin); [print(x['id'], x['delivered_at'], x['event'], x.get('action'), x['status_code'], x['status']) for x in d]" \
+            || echo "FAILED to fetch/parse deliveries"
+
+          echo "=== controller access log, last 30 minutes, for POST /github/webhook ==="
+          docker logs --since 30m gh-dynamic-runners-controller 2>&1 | grep -i "POST /github/webhook" | tail -20 || echo "no matching lines"
+
+          echo "=== is anything else on this host answering for gha.winfosolutions.com? ==="
+          curl -s -o /dev/null -w "local curl to public hostname: %{http_code}\n" https://gha.winfosolutions.com/healthz -k
+
       - name: Collect read-only runtime inventory
         continue-on-error: true  # pre-existing exit-22 bug, unrelated to this debug run
         run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
