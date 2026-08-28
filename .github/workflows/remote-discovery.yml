@@ -10,6 +10,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: DEBUG read-only ingress investigation (temporary)
+        run: |
+          set +e
+          echo "=== DNS for gha.winfosolutions.com ==="
+          getent hosts gha.winfosolutions.com 2>&1
+          echo "=== host public IPs ==="
+          curl -fsS ifconfig.me 2>&1; echo
+          hostname -I 2>&1
+
+          echo "=== all host port bindings (ss -ltnp) ==="
+          sudo ss -ltnp 2>&1
+
+          echo "=== docker ps -a (full port mappings) ==="
+          docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Ports}}' 2>&1
+
+          echo "=== awx_web inspect: network mode, port bindings, env hints ==="
+          docker inspect awx_web --format '{{json .NetworkSettings.Ports}}' 2>&1; echo
+          docker inspect awx_web --format '{{.HostConfig.NetworkMode}}' 2>&1
+
+          echo "=== is there any other reverse proxy / lb container already ==="
+          docker ps -a --format '{{.Names}} {{.Image}}' 2>&1 | grep -Ei 'nginx|proxy|traefik|caddy|haproxy|lb' 2>&1
+
+          echo "=== controller container: network + exposed ports ==="
+          docker inspect gh-dynamic-runners-controller --format '{{json .NetworkSettings.Ports}}' 2>&1; echo
+          docker inspect gh-dynamic-runners-controller --format '{{.HostConfig.NetworkMode}}' 2>&1
+
+          echo "=== free/available high ports check (8443, 9443, 8090 as candidates) ==="
+          for p in 8443 9443 8090 8888; do
+            sudo ss -ltn "( sport = :$p )" 2>&1 | tail -n +2
+          done
+
+          echo "=== systemd-level proxies / caddy / traefik services ==="
+          systemctl list-units --type=service --all 2>&1 | grep -Ei 'nginx|proxy|caddy|traefik|haproxy' 2>&1
+
+          echo "=== crontab / any cloudflared or tunnel agent ==="
+          command -v cloudflared 2>&1
+          ps aux 2>&1 | grep -Ei 'cloudflared|ngrok|tunnel' | grep -v grep 2>&1
+
       - name: Collect read-only runtime inventory
         continue-on-error: true  # pre-existing exit-22 bug, unrelated to this debug run
         run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
