@@ -115,18 +115,17 @@ jobs:
           done
           [ "$state" = "healthy" ] || { echo "::error::PostgreSQL did not become healthy"; exit 1; }
 
-      - name: DEBUG - inspect github-app.pem access chain (no secret content)
-        working-directory: ${{ env.DEPLOY_ROOT }}
-        run: |
-          namei -om infra/docker/secrets/github-app.pem || true
-          docker compose -f infra/docker/docker-compose.yml exec -T controller id || true
-          docker compose -f infra/docker/docker-compose.yml exec -T controller stat /run/secrets /run/secrets/github-app.pem || true
-
       - name: Build and start controller and frontend
         working-directory: ${{ env.DEPLOY_ROOT }}
         run: |
           export DOCKER_SOCK_GID="$(stat -c '%g' /var/run/docker.sock)"
           docker compose -f infra/docker/docker-compose.yml up -d --build controller frontend
+
+      - name: DEBUG - check GitHub App connectivity (no secret content)
+        working-directory: ${{ env.DEPLOY_ROOT }}
+        run: |
+          port=$(grep -E '^CONTROLLER_PORT=' infra/docker/.env | cut -d= -f2)
+          curl -fsS "http://127.0.0.1:${port:-8889}/api/status" | jq . || true
 
       - name: Verify health and report deployment
         working-directory: ${{ env.DEPLOY_ROOT }}
