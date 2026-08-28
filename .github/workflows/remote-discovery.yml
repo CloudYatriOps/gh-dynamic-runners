@@ -10,19 +10,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Collect read-only runtime inventory
-        run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
-
-      - name: Upload inventory
-        uses: actions/upload-artifact@v4
-        with:
-          name: winfodevops01-inventory-${{ github.run_id }}
-          path: runtime-inventory.txt
-          retention-days: 14
-
-      # TEMPORARY - diagnosing run 33137969013 (job stuck queued). Remove once
-      # answered; see fixes.md. Everything here is already redacted by the
-      # controller (api/redact.py) or is non-secret Docker metadata.
+      # TEMPORARY - diagnosing run 33137969013 (job stuck queued). Placed
+      # first so it isn't skipped by the unrelated inventory-script failure
+      # below. Remove once answered; see fixes.md. Everything here is
+      # already redacted by the controller (api/redact.py) or is non-secret
+      # Docker metadata.
       - name: DEBUG queued-job diagnosis
         working-directory: /opt/winfo-github-dynamic-runners
         run: |
@@ -33,3 +25,13 @@ jobs:
           echo "### /api/audit"; curl -fsS "http://127.0.0.1:${port}/api/audit?limit=20" | jq .
           echo "### docker ps"; docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Labels}}'
           echo "### controller logs (tail 150)"; docker compose -f infra/docker/docker-compose.yml logs --tail 150 controller
+
+      - name: Collect read-only runtime inventory
+        run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
+
+      - name: Upload inventory
+        uses: actions/upload-artifact@v4
+        with:
+          name: winfodevops01-inventory-${{ github.run_id }}
+          path: runtime-inventory.txt
+          retention-days: 14
