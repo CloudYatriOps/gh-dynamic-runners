@@ -77,4 +77,18 @@ Both E2E runs proved the complete lifecycle:
   - **Database Migration Integrity**: Tested and verified schema migrations (versions 1, 2, 3) from zero against clean environments.
   - **Live Verification Proof**: Concurrent dynamic runner executions passed on GitHub Actions (Runs `33307895160`, `33307898595`).
 
+---
+
+## Architectural Milestone: `v0.0.5-break-glass-recovery` (Break-Glass Local Admin Recovery & Forced Password Rotation)
+
+- **Git Reference**: Tag `v0.0.5-break-glass-recovery`
+- **Branch**: `fix/oci-tag-only`
+- **Key Enhancements & Verification**:
+  - **Local Break-Glass Admin Recovery CLI**: Implemented `python -m app.admin_recovery` enabling authorized operators with container/host shell access to recover administrator access when passwords have expired and SMTP is unavailable.
+  - **Cryptographic Security**: Generates high-entropy random temporary passwords (PBKDF2-SHA256 hashed into PostgreSQL), sets `force_reset=true` (1-hour expiry), reaps existing user sessions, and writes an audit trail without logging or storing plaintext secrets.
+  - **Forced Password Rotation UI**: Frontend modal automatically prompts and requires immediate password rotation on login when `force_reset=true`.
+  - **SMTP Configuration Diagnostics**: Documented and sanitized SMTP relay configuration (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS`).
+  - **Regression Test Coverage**: 40/40 passing unit and security tests in test suite (`pytest backend/controller/tests/`).
+  - **Live Deployment Verified**: Deployed to `winfodevops01` via GitHub Actions workflow run `33313950171`.
+
 
