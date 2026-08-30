@@ -11,9 +11,7 @@ on:
 
 jobs:
   dynamic:
-    runs-on:
-      group: winfo-rg
-      labels: [winfo-runner, dynamic-group-winfo-rg]
+    runs-on: [self-hosted, winfo-runner]
     steps:
       - uses: actions/checkout@v4
       - name: Report the runner that picked this job up
