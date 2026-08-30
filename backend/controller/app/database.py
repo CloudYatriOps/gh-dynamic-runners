@@ -704,10 +704,11 @@ def verify_user_credentials(identifier: str, password: str) -> Tuple[bool, Optio
     if not verify_password(password, user["password_hash"]):
         return False, None, "invalid_credentials"
 
-    if user.get("password_expires_at"):
-        now = datetime.now(timezone.utc)
-        if now > user["password_expires_at"]:
-            return False, user, "password_expired"
+    # Password expiry check paused per Priority 50
+    # if user.get("password_expires_at"):
+    #     now = datetime.now(timezone.utc)
+    #     if now > user["password_expires_at"]:
+    #         return False, user, "password_expired"
 
     record_user_login(user["username"])
     return True, user, None

@@ -214,7 +214,15 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
             "missing": missing, "group": group.name, "execution_id": execution_id,
         }
 
-    name = f"{NS}-{group.name}-{execution_id[:12]}"
+    # Priority 54: Meaningful, sanitized runner naming
+    # Format: <github-user>-<runner-group>-<runner-tags>-<timestamp>
+    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor or "runner")[:16].lower()
+    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group.name)[:16].lower()
+    tag_str = "-".join(sorted(re.sub(r"[^a-zA-Z0-9_\-]", "", l) for l in labels if l not in (cfg.dynamic_label, f"{cfg.group_prefix}{group.name}")))
+    sanitized_tags = (tag_str[:20] if tag_str else "default").lower()
+    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+
     volumes = {
         cred.source: {"bind": cred.target, "mode": cred.mode}
         for cred in mounts.values()
