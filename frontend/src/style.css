@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --bg: #0f141c;
   --surface: #181f2b;
   --surface-hover: #1e2736;
@@ -30,6 +30,8 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);
@@ -615,3 +617,18 @@ pre {
   .health-cluster { display: none; }
   main { padding: 1rem; }
 }
+
+.user-role-badge {
+  display: inline-block;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 0.1rem 0.35rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--accent);
+  text-transform: uppercase;
+  border: 1px solid var(--border);
+}
+.role-badge-admin { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+.role-badge-audit { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+.role-badge-read { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }

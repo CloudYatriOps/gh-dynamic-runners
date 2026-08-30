@@ -143,6 +143,22 @@ MIGRATIONS: List[tuple] = [
     ALTER TABLE executions ADD COLUMN IF NOT EXISTS head_sha TEXT;
     ALTER TABLE executions ADD COLUMN IF NOT EXISTS queued_at TIMESTAMPTZ;
     """),
+    (3, "rbac user management, force password reset, and reset tokens", """
+    ALTER TABLE ui_users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'admin';
+    ALTER TABLE ui_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true;
+    ALTER TABLE ui_users ADD COLUMN IF NOT EXISTS force_reset BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE ui_users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
+
+    CREATE TABLE IF NOT EXISTS password_reset_tokens (
+        token_hash  TEXT PRIMARY KEY,
+        username    TEXT NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+        expires_at  TIMESTAMPTZ NOT NULL,
+        used_at     TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS password_reset_tokens_username_idx ON password_reset_tokens (username);
+    CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_idx ON password_reset_tokens (expires_at);
+    """),
 ]
 
 
@@ -517,7 +533,8 @@ def get_user_by_username_or_email(identifier: str) -> Optional[Dict]:
     try:
         with cursor() as cur:
             cur.execute(
-                "SELECT * FROM ui_users WHERE LOWER(username) = LOWER(%s) OR LOWER(email) = LOWER(%s) LIMIT 1",
+                "SELECT id, username, email, password_hash, role, is_active, force_reset, password_expires_at, last_login_at, created_at, updated_at "
+                "FROM ui_users WHERE LOWER(username) = LOWER(%s) OR LOWER(email) = LOWER(%s) LIMIT 1",
                 (identifier, identifier),
             )
             return cur.fetchone()
@@ -526,7 +543,24 @@ def get_user_by_username_or_email(identifier: str) -> Optional[Dict]:
         return None
 
 
+def list_users() -> List[Dict]:
+    """List all UI users (passwords omitted)."""
+    if not available():
+        return []
+    try:
+        with cursor() as cur:
+            cur.execute(
+                "SELECT id, username, email, role, is_active, force_reset, password_expires_at, last_login_at, created_at, updated_at "
+                "FROM ui_users ORDER BY created_at ASC"
+            )
+            return list(cur.fetchall())
+    except Exception:
+        logger.exception("list_users_failed", extra={"component": "database"})
+        return []
+
+
 def upsert_user(username: str, password: str, email: Optional[str] = None,
+                role: str = "admin", is_active: bool = True, force_reset: bool = False,
                 expires_in_seconds: Optional[int] = None) -> None:
     if not available():
         return
@@ -535,44 +569,124 @@ def upsert_user(username: str, password: str, email: Optional[str] = None,
         if expires_in_seconds:
             cur.execute(
                 """
-                INSERT INTO ui_users (username, email, password_hash, password_expires_at, updated_at)
-                VALUES (%s, %s, %s, now() + make_interval(secs => %s), now())
+                INSERT INTO ui_users (username, email, password_hash, role, is_active, force_reset, password_expires_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s), now())
                 ON CONFLICT (username) DO UPDATE SET
                     email = COALESCE(EXCLUDED.email, ui_users.email),
                     password_hash = EXCLUDED.password_hash,
+                    role = EXCLUDED.role,
+                    is_active = EXCLUDED.is_active,
+                    force_reset = EXCLUDED.force_reset,
                     password_expires_at = EXCLUDED.password_expires_at,
                     updated_at = now()
                 """,
-                (username, email, pwd_hash, expires_in_seconds),
+                (username, email, pwd_hash, role, is_active, force_reset, expires_in_seconds),
             )
         else:
             cur.execute(
                 """
-                INSERT INTO ui_users (username, email, password_hash, password_expires_at, updated_at)
-                VALUES (%s, %s, %s, NULL, now())
+                INSERT INTO ui_users (username, email, password_hash, role, is_active, force_reset, password_expires_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, NULL, now())
                 ON CONFLICT (username) DO UPDATE SET
                     email = COALESCE(EXCLUDED.email, ui_users.email),
                     password_hash = EXCLUDED.password_hash,
+                    role = EXCLUDED.role,
+                    is_active = EXCLUDED.is_active,
+                    force_reset = EXCLUDED.force_reset,
                     password_expires_at = NULL,
                     updated_at = now()
                 """,
-                (username, email, pwd_hash),
+                (username, email, pwd_hash, role, is_active, force_reset),
             )
 
 
-def verify_user_credentials(identifier: str, password: str) -> Tuple[bool, Optional[str], Optional[str]]:
-    """Returns (valid, username, error_reason)."""
+def update_user_profile(username: str, email: Optional[str] = None, role: Optional[str] = None,
+                        is_active: Optional[bool] = None, force_reset: Optional[bool] = None) -> bool:
+    if not available() or not username:
+        return False
+    updates = []
+    params = []
+    if email is not None:
+        updates.append("email = %s")
+        params.append(email)
+    if role is not None:
+        updates.append("role = %s")
+        params.append(role)
+    if is_active is not None:
+        updates.append("is_active = %s")
+        params.append(is_active)
+    if force_reset is not None:
+        updates.append("force_reset = %s")
+        params.append(force_reset)
+    if not updates:
+        return False
+    updates.append("updated_at = now()")
+    params.append(username)
+    with cursor(commit=True) as cur:
+        cur.execute(f"UPDATE ui_users SET {', '.join(updates)} WHERE LOWER(username) = LOWER(%s)", tuple(params))
+        return (cur.rowcount or 0) > 0
+
+
+def delete_user(username: str) -> bool:
+    if not available() or not username:
+        return False
+    with cursor(commit=True) as cur:
+        cur.execute("DELETE FROM ui_users WHERE LOWER(username) = LOWER(%s)", (username,))
+        return (cur.rowcount or 0) > 0
+
+
+def set_user_password(username: str, new_password: str, force_reset: bool = False,
+                      expires_in_seconds: Optional[int] = None) -> bool:
+    if not available() or not username:
+        return False
+    pwd_hash = hash_password(new_password)
+    with cursor(commit=True) as cur:
+        if expires_in_seconds:
+            cur.execute(
+                """
+                UPDATE ui_users
+                SET password_hash = %s, force_reset = %s, password_expires_at = now() + make_interval(secs => %s), updated_at = now()
+                WHERE LOWER(username) = LOWER(%s)
+                """,
+                (pwd_hash, force_reset, expires_in_seconds, username),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE ui_users
+                SET password_hash = %s, force_reset = %s, password_expires_at = NULL, updated_at = now()
+                WHERE LOWER(username) = LOWER(%s)
+                """,
+                (pwd_hash, force_reset, username),
+            )
+        return (cur.rowcount or 0) > 0
+
+
+def record_user_login(username: str) -> None:
+    if not available() or not username:
+        return
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute("UPDATE ui_users SET last_login_at = now() WHERE LOWER(username) = LOWER(%s)", (username,))
+    except Exception:
+        pass
+
+
+def verify_user_credentials(identifier: str, password: str) -> Tuple[bool, Optional[Dict], Optional[str]]:
+    """Returns (valid: bool, user_dict: Optional[Dict], error_reason: Optional[str])."""
     admin_tok = os.getenv("ADMIN_API_TOKEN", "")
-    # Allow authentication directly against ADMIN_API_TOKEN as 'admin' fallback
+    # Fallback: authentication directly against ADMIN_API_TOKEN as 'admin'
     if identifier.lower() == "admin" and admin_tok and hmac.compare_digest(password, admin_tok):
-        return True, "admin", None
+        return True, {"username": "admin", "role": "admin", "force_reset": False}, None
 
     user = get_user_by_username_or_email(identifier)
     if not user:
-        # Fallback: if username is something else but password matches admin token
         if admin_tok and hmac.compare_digest(password, admin_tok):
-            return True, identifier, None
+            return True, {"username": identifier, "role": "admin", "force_reset": False}, None
         return False, None, "invalid_credentials"
+
+    if not user.get("is_active", True):
+        return False, user, "account_inactive"
 
     if not verify_password(password, user["password_hash"]):
         return False, None, "invalid_credentials"
@@ -580,9 +694,73 @@ def verify_user_credentials(identifier: str, password: str) -> Tuple[bool, Optio
     if user.get("password_expires_at"):
         now = datetime.now(timezone.utc)
         if now > user["password_expires_at"]:
-            return False, user["username"], "password_expired"
+            return False, user, "password_expired"
 
-    return True, user["username"], None
+    record_user_login(user["username"])
+    return True, user, None
+
+
+# --------------------------------------------------------------------------
+# Password Reset Tokens (One-time, hash-stored tokens)
+# --------------------------------------------------------------------------
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_password_reset_token(username: str, ttl_seconds: int = 3600) -> Optional[str]:
+    """Generates a secure random reset token, stores only its SHA-256 hash, and returns the raw token."""
+    if not available():
+        return None
+    raw_token = secrets.token_urlsafe(32)
+    tok_hash = hash_token(raw_token)
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute(
+                """
+                INSERT INTO password_reset_tokens (token_hash, username, created_at, expires_at)
+                VALUES (%s, %s, now(), now() + make_interval(secs => %s))
+                """,
+                (tok_hash, username, ttl_seconds),
+            )
+            return raw_token
+    except Exception:
+        logger.exception("create_reset_token_failed", extra={"component": "database"})
+        return None
+
+
+def verify_and_consume_reset_token(raw_token: str) -> Optional[str]:
+    """Validates a reset token, marks it used, and returns the associated username if valid."""
+    if not available() or not raw_token:
+        return None
+    tok_hash = hash_token(raw_token)
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute(
+                """
+                SELECT username, expires_at, used_at
+                FROM password_reset_tokens
+                WHERE token_hash = %s
+                """,
+                (tok_hash,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            if row["used_at"] is not None:
+                return None
+            now = datetime.now(timezone.utc)
+            if row["expires_at"] <= now:
+                return None
+            cur.execute(
+                "UPDATE password_reset_tokens SET used_at = now() WHERE token_hash = %s",
+                (tok_hash,),
+            )
+            return row["username"]
+    except Exception:
+        logger.exception("verify_reset_token_failed", extra={"component": "database"})
+        return None
 
 
 # --------------------------------------------------------------------------

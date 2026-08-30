@@ -1,4 +1,4 @@
-﻿"""Operator API consumed by the frontend.
+"""Operator API consumed by the frontend.
 
 Every mutating route and data access requires authorization. Authorization is
 enforced here, server-side - the frontend hiding a control is not authorization.
@@ -31,12 +31,13 @@ def admin_token() -> str:
 
 
 def get_authenticated_user() -> Optional[Dict]:
-    """Resolves caller from Authorization header or cookie.
+    """Resolves caller from Authorization header or cookie with full RBAC role details.
     
     Supports:
-    - Authorization: Bearer <ADMIN_API_TOKEN> (automation / cli)
-    - Authorization: Bearer <session_token> (UI session)
+    - Authorization: Bearer <ADMIN_API_TOKEN> (automation / cli -> admin role)
+    - Authorization: Bearer <session_token> (UI session -> role from db)
     - Authorization: Session <session_token>
+    - Cookie: ui_session=<session_token>
     """
     auth_header = request.headers.get("Authorization", "").strip()
     token = ""
@@ -53,14 +54,35 @@ def get_authenticated_user() -> Optional[Dict]:
     # Check ADMIN_API_TOKEN first
     expected_admin = admin_token()
     if expected_admin and hmac.compare_digest(token, expected_admin):
-        return {"username": "admin", "is_admin": True, "auth_type": "token"}
+        return {
+            "username": "admin",
+            "role": "admin",
+            "is_admin": True,
+            "can_audit": True,
+            "can_read": True,
+            "auth_type": "token",
+        }
 
     # Check server-side UI session
     session = database.get_session(token)
     if session:
+        username = session["username"]
+        # Lookup user role and status in database
+        user_record = database.get_user_by_username_or_email(username)
+        if user_record and not user_record.get("is_active", True):
+            database.delete_session(token)
+            return None
+
+        role = (user_record.get("role") if user_record else "admin") or "admin"
+        force_reset = bool(user_record.get("force_reset", False)) if user_record else False
+
         return {
-            "username": session["username"],
-            "is_admin": True,
+            "username": username,
+            "role": role,
+            "is_admin": role == "admin",
+            "can_audit": role in ("admin", "audit"),
+            "can_read": True,
+            "force_reset": force_reset,
             "auth_type": "session",
             "expires_at": session.get("expires_at"),
             "token": token,
@@ -70,6 +92,7 @@ def get_authenticated_user() -> Optional[Dict]:
 
 
 def require_auth(func: Callable) -> Callable:
+    """Requires any authenticated user (read, audit, or admin)."""
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         user = get_authenticated_user()
@@ -80,13 +103,29 @@ def require_auth(func: Callable) -> Callable:
     return wrapper
 
 
-def require_admin(func: Callable) -> Callable:
+def require_audit(func: Callable) -> Callable:
+    """Requires AUDIT or ADMIN role."""
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         user = get_authenticated_user()
         if not user:
-            # If neither session nor admin token, fail
-            return jsonify({"error": "unauthorized", "detail": "Admin authorization required."}), 401
+            return jsonify({"error": "unauthorized", "detail": "Authentication required. Please sign in."}), 401
+        if not user.get("can_audit"):
+            return jsonify({"error": "forbidden", "detail": "Audit or Administrator privilege required."}), 403
+        request.user = user
+        return func(*args, **kwargs)
+    return wrapper
+
+
+def require_admin(func: Callable) -> Callable:
+    """Requires ADMIN role."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        user = get_authenticated_user()
+        if not user:
+            return jsonify({"error": "unauthorized", "detail": "Authentication required. Please sign in."}), 401
+        if not user.get("is_admin"):
+            return jsonify({"error": "forbidden", "detail": "Administrator privilege required."}), 403
         request.user = user
         return func(*args, **kwargs)
     return wrapper
@@ -106,17 +145,25 @@ def login():
     if not username or not password:
         return jsonify({"error": "invalid_request", "detail": "Username and password are required"}), 400
 
-    valid, auth_user, reason = database.verify_user_credentials(username, password)
+    valid, user_data, reason = database.verify_user_credentials(username, password)
     if not valid:
+        if reason == "account_inactive":
+            return jsonify({"error": "account_inactive", "detail": "Account is disabled. Contact an administrator."}), 403
         if reason == "password_expired":
-            return jsonify({"error": "password_expired", "detail": "Password has expired. Please reset your password."}), 401
+            return jsonify({"error": "password_expired", "detail": "Password has expired (1-hour limit). Please reset your password."}), 401
         return jsonify({"error": "invalid_credentials", "detail": "Invalid username or password"}), 401
 
-    session = database.create_session(auth_user or username, ttl_seconds=3600)
-    database.audit(auth_user or username, "ui_login_success", detail={"auth_type": "session", "ttl_seconds": 3600})
+    auth_username = user_data["username"] if isinstance(user_data, dict) else (user_data or username)
+    user_role = user_data.get("role", "admin") if isinstance(user_data, dict) else "admin"
+    force_reset = user_data.get("force_reset", False) if isinstance(user_data, dict) else False
+
+    session = database.create_session(auth_username, ttl_seconds=3600)
+    database.audit(auth_username, "ui_login_success", detail={"role": user_role, "auth_type": "session", "ttl_seconds": 3600})
     return jsonify({
         "status": "ok",
-        "username": auth_user or username,
+        "username": auth_username,
+        "role": user_role,
+        "force_reset": force_reset,
         "token": session["session_token"],
         "expires_at": str(session.get("expires_at", "")),
     })
@@ -139,53 +186,240 @@ def session_check():
     return jsonify({
         "authenticated": True,
         "username": user["username"],
+        "role": user["role"],
+        "is_admin": user["is_admin"],
+        "can_audit": user["can_audit"],
+        "force_reset": user.get("force_reset", False),
         "auth_type": user["auth_type"],
         "expires_at": str(user.get("expires_at", "")),
     })
 
 
+@bp.post("/api/auth/change-password")
+@require_auth
+def change_password():
+    body = request.get_json(silent=True) or {}
+    current_password = str(body.get("current_password", "")).strip()
+    new_password = str(body.get("new_password", "")).strip()
+
+    if not new_password or len(new_password) < 8:
+        return jsonify({"error": "invalid_password", "detail": "New password must be at least 8 characters long."}), 400
+
+    caller = request.user["username"]
+    # If caller has an existing password in DB, verify current password unless admin token
+    user_record = database.get_user_by_username_or_email(caller)
+    if user_record:
+        if not database.verify_password(current_password, user_record["password_hash"]):
+            return jsonify({"error": "invalid_current_password", "detail": "Current password is incorrect."}), 400
+
+    database.set_user_password(caller, new_password, force_reset=False, expires_in_seconds=3600)
+    database.audit(caller, "user_password_changed", target=caller)
+    return jsonify({"status": "ok", "message": "Password changed successfully. Active for 1 hour."})
+
+
 @bp.post("/api/auth/forgot-password")
 def forgot_password():
+    from app.mailer import send_email, smtp_configured
     body = request.get_json(silent=True) or {}
     email = str(body.get("email", "")).strip().lower()
     if not email or "@" not in email:
         return jsonify({"error": "invalid_email", "detail": "A valid email address is required"}), 400
 
-    smtp_host = os.getenv("SMTP_HOST", "").strip()
-    if not smtp_host:
+    user_record = database.get_user_by_username_or_email(email)
+    if not user_record:
+        # Don't leak user existence; return generic message
+        return jsonify({"status": "sent", "message": "If an account with that email exists, password reset instructions have been dispatched."})
+
+    username = user_record["username"]
+    reset_token = database.create_password_reset_token(username, ttl_seconds=3600)
+    if not reset_token:
+        return jsonify({"error": "database_error", "detail": "Could not generate reset token"}), 500
+
+    if not smtp_configured():
+        database.audit("auth", "password_reset_failed_no_smtp", target=username, detail={"email": email})
         return jsonify({
             "error": "smtp_not_configured",
             "message": "External email provider is not configured on this controller.",
             "required_configuration": ["SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM"],
-            "workflow_alternative": "Trigger the 'Regenerate UI Password' GitHub Actions workflow (.github/workflows/regenerate-password.yml) to securely regenerate and deliver a new password.",
-        }), 501
+            "detail": "Please contact your system administrator to reset your password or configure SMTP secrets on the server.",
+        }), 503
 
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
-    smtp_user = os.getenv("SMTP_USERNAME") or os.getenv("SMTP_USER", "")
-    smtp_pass = os.getenv("SMTP_PASSWORD") or os.getenv("SMTP_PASS", "")
-    smtp_from = os.getenv("SMTP_FROM") or os.getenv("SMTP_SENDER", "noreply@winfosolutions.com")
+    reset_subject = "Dynamic Runners - Password Reset Request"
+    reset_body = (
+        f"Hello {username},\n\n"
+        f"A password reset was requested for your Dynamic Runners account.\n\n"
+        f"Your single-use password reset code is:\n{reset_token}\n\n"
+        f"This code will expire in 1 hour.\n\n"
+        f"If you did not request this reset, please notify your administrator immediately."
+    )
 
-    new_password = secrets.token_urlsafe(16)
-    database.upsert_user(username=email.split("@")[0], password=new_password, email=email, expires_in_seconds=3600)
-    database.audit("auth", "password_regenerated", target=email, detail={"email": email, "expires_in_seconds": 3600})
+    success, err_msg = send_email(user_record["email"] or email, reset_subject, reset_body)
+    if not success:
+        database.audit("auth", "password_reset_email_failed", target=username, detail={"email": email, "error": err_msg})
+        return jsonify({"error": "email_delivery_failed", "detail": "Failed to send reset email. Please contact administrator."}), 500
 
-    try:
-        import smtplib
-        from email.mime.text import MIMEText
-        msg = MIMEText(f"Your temporary Dynamic Runners UI password is: {new_password}\n\nThis password will expire in 1 hour.")
-        msg["Subject"] = "Your Dynamic Runners UI Password"
-        msg["From"] = smtp_from
-        msg["To"] = email
+    database.audit("auth", "password_reset_dispatched", target=username, detail={"email": email})
+    return jsonify({"status": "sent", "message": "If an account with that email exists, password reset instructions have been dispatched."})
 
-        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
-            server.starttls()
-            if smtp_user and smtp_pass:
-                server.login(smtp_user, smtp_pass)
-            server.send_message(msg)
-        return jsonify({"status": "sent", "message": f"A new temporary password has been sent to {email}."})
-    except Exception as exc:
-        logger.exception("password_reset_email_failed", extra={"component": "auth"})
-        return jsonify({"error": "email_delivery_failed", "detail": type(exc).__name__}), 500
+
+@bp.post("/api/auth/reset-password-confirm")
+def reset_password_confirm():
+    body = request.get_json(silent=True) or {}
+    token = str(body.get("token", "")).strip()
+    new_password = str(body.get("new_password", "")).strip()
+
+    if not token or not new_password:
+        return jsonify({"error": "invalid_request", "detail": "Token and new password are required."}), 400
+    if len(new_password) < 8:
+        return jsonify({"error": "invalid_password", "detail": "New password must be at least 8 characters long."}), 400
+
+    username = database.verify_and_consume_reset_token(token)
+    if not username:
+        return jsonify({"error": "invalid_token", "detail": "Reset token is invalid or has expired."}), 400
+
+    database.set_user_password(username, new_password, force_reset=False, expires_in_seconds=3600)
+    database.audit("auth", "password_reset_confirmed", target=username)
+    return jsonify({"status": "ok", "message": "Password reset successfully. You may now sign in."})
+
+
+# --------------------------------------------------------------------------
+# User Management (Admin only)
+# --------------------------------------------------------------------------
+
+
+@bp.get("/api/users")
+@require_admin
+def get_users():
+    return jsonify({"users": database.list_users()})
+
+
+@bp.post("/api/users")
+@require_admin
+def create_user():
+    from app.mailer import send_email, smtp_configured
+    body = request.get_json(silent=True) or {}
+    username = str(body.get("username", "")).strip()
+    email = str(body.get("email", "")).strip().lower()
+    role = str(body.get("role", "read")).strip().lower()
+
+    if not username or not re.match(r"^[a-zA-Z0-9_\-\.]{3,32}$", username):
+        return jsonify({"error": "invalid_username", "detail": "Username must be 3-32 alphanumeric characters."}), 400
+    if not email or "@" not in email:
+        return jsonify({"error": "invalid_email", "detail": "A valid email address is required."}), 400
+    if role not in ("read", "audit", "admin"):
+        return jsonify({"error": "invalid_role", "detail": "Role must be 'read', 'audit', or 'admin'."}), 400
+
+    existing = database.get_user_by_username_or_email(username)
+    if existing:
+        return jsonify({"error": "user_exists", "detail": f"User '{username}' already exists."}), 409
+
+    # Generate secure temporary password
+    temp_password = secrets.token_urlsafe(16)
+    database.upsert_user(
+        username=username,
+        password=temp_password,
+        email=email,
+        role=role,
+        is_active=True,
+        force_reset=True,
+        expires_in_seconds=3600,
+    )
+
+    caller = request.user["username"]
+    database.audit(caller, "user_created", target=username, detail={"email": email, "role": role, "force_reset": True})
+
+    email_sent = False
+    if smtp_configured():
+        subject = "Your New Dynamic Runners Account"
+        text = (
+            f"Hello {username},\n\n"
+            f"An account has been created for you on the Dynamic Runners platform with role: {role}.\n\n"
+            f"Your temporary password is:\n{temp_password}\n\n"
+            f"This password expires in 1 hour. You will be prompted to choose a new password upon first login."
+        )
+        email_sent, _ = send_email(email, subject, text)
+
+    return jsonify({
+        "status": "ok",
+        "username": username,
+        "email": email,
+        "role": role,
+        "email_sent": email_sent,
+    })
+
+
+@bp.put("/api/users/<username>")
+@require_admin
+def update_user(username):
+    body = request.get_json(silent=True) or {}
+    email = body.get("email")
+    role = body.get("role")
+    is_active = body.get("is_active")
+    force_reset = body.get("force_reset")
+
+    if role and role not in ("read", "audit", "admin"):
+        return jsonify({"error": "invalid_role"}), 400
+
+    success = database.update_user_profile(
+        username=username,
+        email=email,
+        role=role,
+        is_active=is_active,
+        force_reset=force_reset,
+    )
+    if not success:
+        return jsonify({"error": "user_not_found"}), 404
+
+    caller = request.user["username"]
+    database.audit(caller, "user_updated", target=username, detail={"email": email, "role": role, "is_active": is_active, "force_reset": force_reset})
+    return jsonify({"status": "ok", "username": username})
+
+
+@bp.delete("/api/users/<username>")
+@require_admin
+def remove_user(username):
+    caller = request.user["username"]
+    if username.lower() == caller.lower():
+        return jsonify({"error": "cannot_delete_self", "detail": "You cannot delete your own account."}), 400
+
+    success = database.delete_user(username)
+    if not success:
+        return jsonify({"error": "user_not_found"}), 404
+
+    database.audit(caller, "user_deleted", target=username)
+    return jsonify({"status": "ok", "deleted": username})
+
+
+@bp.post("/api/users/<username>/reset-password")
+@require_admin
+def admin_reset_user_password(username):
+    from app.mailer import send_email, smtp_configured
+    user_record = database.get_user_by_username_or_email(username)
+    if not user_record:
+        return jsonify({"error": "user_not_found"}), 404
+
+    temp_password = secrets.token_urlsafe(16)
+    database.set_user_password(username, temp_password, force_reset=True, expires_in_seconds=3600)
+
+    caller = request.user["username"]
+    database.audit(caller, "admin_reset_user_password", target=username)
+
+    email_sent = False
+    if smtp_configured() and user_record.get("email"):
+        subject = "Dynamic Runners - Password Reset"
+        text = (
+            f"Hello {username},\n\n"
+            f"An administrator ({caller}) has reset your Dynamic Runners account password.\n\n"
+            f"Your temporary password is:\n{temp_password}\n\n"
+            f"This password expires in 1 hour. You will be prompted to change it when you log in."
+        )
+        email_sent, _ = send_email(user_record["email"], subject, text)
+
+    return jsonify({
+        "status": "ok",
+        "username": username,
+        "email_sent": email_sent,
+    })
 
 
 # --------------------------------------------------------------------------
@@ -565,7 +799,7 @@ def run_cleanup():
 
 
 @bp.get("/api/audit")
-@require_auth
+@require_audit
 def get_audit():
     limit = request.args.get("limit", default=100, type=int)
     return jsonify({"events": redact(database.list_audit(limit=limit))})

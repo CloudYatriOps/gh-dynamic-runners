@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 // Operator console. Zero external npm dependencies.
 // Admin session token is held in sessionStorage only (never in localStorage).
@@ -429,33 +429,138 @@ function openAuditDetail(eventObj) {
   `;
 }
 
+// --- Users View (Admin Only) --------------------------------------------
+
+views.users = async () => {
+  const data = await api('/api/users');
+  return `
+    <h2>User Management & Access Control</h2>
+    <p class="muted small">Create and manage operator accounts with role-based access control (READ, AUDIT, ADMIN). All passwords expire automatically after 1 hour.</p>
+
+    <form id="create-user-form" class="styled-box">
+      <h3>Create New Operator Account</h3>
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="new-user-username">Username</label>
+          <input id="new-user-username" name="username" placeholder="operator_karan" required pattern="^[a-zA-Z0-9_.-]{3,32}$">
+        </div>
+        <div class="field-group">
+          <label for="new-user-email">Email Address</label>
+          <input id="new-user-email" name="email" type="email" placeholder="karan@winfosolutions.com" required>
+        </div>
+      </div>
+      <div class="field-group">
+        <label for="new-user-role">Assigned Role</label>
+        <select id="new-user-role" name="role">
+          <option value="read">READ (View Dashboard, Runners, Executions)</option>
+          <option value="audit">AUDIT (READ + View Security Audit Trail)</option>
+          <option value="admin" selected>ADMIN (Full Control: Users, Capacity, Credentials, Schedules)</option>
+        </select>
+      </div>
+      <div class="form-actions">
+        <button class="primary" type="submit">Create User Account</button>
+        <span id="create-user-msg" class="msg"></span>
+      </div>
+    </form>
+
+    <h2>Configured User Accounts</h2>
+    ${table([
+      { label: 'Username', key: 'username', render: (u) => `<strong>${esc(u.username)}</strong>` },
+      { label: 'Email', key: 'email', render: (u) => u.email ? esc(u.email) : '<span class="muted">—</span>' },
+      { label: 'Role', key: 'role', render: (u) => `<span class="user-role-badge role-badge-${esc(u.role)}">${esc(u.role)}</span>` },
+      { label: 'Status', key: 'is_active', render: (u) => `<span class="pill ${u.is_active ? 'pill-ok' : 'pill-err'}">${u.is_active ? 'active' : 'disabled'}</span>` },
+      { label: 'Password Expiry', key: 'password_expires_at', render: (u) => u.password_expires_at ? when(u.password_expires_at) : '<span class="muted">1h default</span>' },
+      { label: 'Last Login', key: 'last_login_at', render: (u) => when(u.last_login_at) },
+      { label: 'Actions', key: 'actions', render: (u) => `
+        <div style="display:flex; gap:0.4rem;">
+          <button class="ghost small admin-reset-pwd-btn" data-username="${esc(u.username)}" type="button" title="Send password reset email">Reset Pwd</button>
+          <button class="ghost small admin-toggle-user-btn" data-username="${esc(u.username)}" data-active="${u.is_active}" type="button">${u.is_active ? 'Disable' : 'Enable'}</button>
+          <button class="ghost small admin-delete-user-btn" data-username="${esc(u.username)}" type="button" style="color:var(--err);" title="Delete user">Delete</button>
+        </div>
+      ` },
+    ], data.users || [])}
+  `;
+};
+
 // --- Application Shell & Navigation --------------------------------------
 
 let currentView = 'dashboard';
+let currentUserRole = 'admin';
 
 function showLoginView(message = '') {
-  $('#app-view').hidden = true;
-  $('#login-view').hidden = false;
+  // Completely hide and remove app view contents
+  const appView = $('#app-view');
+  if (appView) {
+    appView.hidden = true;
+    appView.style.display = 'none';
+  }
+  const loginView = $('#login-view');
+  if (loginView) {
+    loginView.hidden = false;
+    loginView.style.display = 'flex';
+  }
   const msgEl = $('#login-msg');
-  if (message) {
-    msgEl.textContent = message;
-    msgEl.className = 'msg err';
-    msgEl.style.display = 'block';
-  } else {
-    msgEl.textContent = '';
-    msgEl.style.display = 'none';
+  if (msgEl) {
+    if (message) {
+      msgEl.textContent = message;
+      msgEl.className = 'msg err';
+      msgEl.style.display = 'block';
+    } else {
+      msgEl.textContent = '';
+      msgEl.style.display = 'none';
+    }
   }
 }
 
-function showAppView() {
-  $('#login-view').hidden = true;
-  $('#app-view').hidden = false;
-  $('#current-user-name').textContent = getStoredUser();
+function updateNavForRole(role) {
+  currentUserRole = role || 'read';
+  const roleBadge = $('#current-user-role');
+  if (roleBadge) {
+    roleBadge.textContent = currentUserRole.toUpperCase();
+    roleBadge.className = `user-role-badge role-badge-${currentUserRole}`;
+  }
+
+  // Filter tabs by RBAC
+  const tabConfig = $('button[data-view="config"]');
+  const tabUsers = $('button[data-view="users"]');
+  const tabCleanup = $('button[data-view="cleanup"]');
+  const tabAudit = $('button[data-view="audit"]');
+
+  if (tabConfig) tabConfig.hidden = currentUserRole !== 'admin';
+  if (tabUsers) tabUsers.hidden = currentUserRole !== 'admin';
+  if (tabCleanup) tabCleanup.hidden = currentUserRole !== 'admin';
+  if (tabAudit) tabAudit.hidden = currentUserRole !== 'admin' && currentUserRole !== 'audit';
+}
+
+function showAppView(userRecord = null) {
+  const loginView = $('#login-view');
+  if (loginView) {
+    loginView.hidden = true;
+    loginView.style.display = 'none';
+  }
+  const appView = $('#app-view');
+  if (appView) {
+    appView.hidden = false;
+    appView.style.display = 'flex';
+  }
+
+  const username = (userRecord && userRecord.username) || getStoredUser();
+  const role = (userRecord && userRecord.role) || 'admin';
+  $('#current-user-name').textContent = username;
+  updateNavForRole(role);
+
   render(currentView);
   refreshHealth();
 }
 
 async function render(view) {
+  // Prevent unauthorized view navigation on frontend
+  if (currentUserRole === 'read' && ['config', 'users', 'cleanup', 'audit'].includes(view)) {
+    view = 'dashboard';
+  } else if (currentUserRole === 'audit' && ['config', 'users', 'cleanup'].includes(view)) {
+    view = 'dashboard';
+  }
+
   currentView = view;
   document.querySelectorAll('#tabs button').forEach((b) =>
     b.classList.toggle('active', b.dataset.view === view));
@@ -467,25 +572,38 @@ async function render(view) {
       $('#main').innerHTML = await views[view]();
     }
   } catch (err) {
+    if (err.status === 401) {
+      showLoginView('Your session has expired. Please sign in again.');
+      return;
+    }
     $('#main').innerHTML = `<p class="msg err">Could not load view: ${esc(err.message)}</p>`;
   }
 }
 
 async function refreshHealth() {
+  if (!getToken()) return;
   try {
     const health = await api('/healthz');
     const chipCtrl = $('#health-controller');
-    chipCtrl.textContent = `Controller: ${health.status}`;
-    chipCtrl.className = `status-chip ${health.status === 'ok' ? 'ok' : 'err'}`;
+    if (chipCtrl) {
+      chipCtrl.textContent = `Controller: ${health.status}`;
+      chipCtrl.className = `status-chip ${health.status === 'ok' ? 'ok' : 'err'}`;
+    }
 
     const chipDocker = $('#health-docker');
-    const dockerOk = health.docker && health.docker.available;
-    chipDocker.textContent = `Docker: ${dockerOk ? 'ok' : 'offline'}`;
-    chipDocker.className = `status-chip ${dockerOk ? 'ok' : 'err'}`;
+    if (chipDocker) {
+      const dockerOk = health.docker && health.docker.available;
+      chipDocker.textContent = `Docker: ${dockerOk ? 'ok' : 'offline'}`;
+      chipDocker.className = `status-chip ${dockerOk ? 'ok' : 'err'}`;
+    }
 
-    $('#version').textContent = `v${health.version || 'dev'} · ${(health.git_sha || '').slice(0, 8)}`;
-  } catch (err) {
-    $('#health-controller').className = 'status-chip err';
+    const versionEl = $('#version');
+    if (versionEl) {
+      versionEl.textContent = `v${health.version || 'dev'} · ${(health.git_sha || '').slice(0, 8)}`;
+    }
+  } catch {
+    const chipCtrl = $('#health-controller');
+    if (chipCtrl) chipCtrl.className = 'status-chip err';
   }
 }
 
@@ -496,12 +614,14 @@ async function checkAuthSession() {
   }
   try {
     const res = await api('/api/auth/session');
-    if (res.authenticated) {
-      showAppView();
+    if (res && res.authenticated) {
+      showAppView(res);
     } else {
+      setToken('');
       showLoginView();
     }
   } catch {
+    setToken('');
     showLoginView();
   }
 }
@@ -616,6 +736,52 @@ document.addEventListener('click', async (event) => {
     }
     return;
   }
+
+  // Admin user action buttons
+  const resetUserBtn = event.target.closest('.admin-reset-pwd-btn');
+  if (resetUserBtn) {
+    const username = resetUserBtn.dataset.username;
+    if (confirm(`Send a temporary password reset email to user "${username}"?`)) {
+      try {
+        const res = await api(`/api/users/${encodeURIComponent(username)}/reset-password`, { method: 'POST' });
+        alert(res.email_sent ? `Password reset email dispatched to ${username}.` : `Password reset generated for ${username} (SMTP not configured).`);
+        render('users');
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+    return;
+  }
+
+  const toggleUserBtn = event.target.closest('.admin-toggle-user-btn');
+  if (toggleUserBtn) {
+    const username = toggleUserBtn.dataset.username;
+    const currentlyActive = toggleUserBtn.dataset.active === 'true';
+    try {
+      await api(`/api/users/${encodeURIComponent(username)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ is_active: !currentlyActive }),
+      });
+      render('users');
+    } catch (err) {
+      alert(err.message);
+    }
+    return;
+  }
+
+  const deleteUserBtn = event.target.closest('.admin-delete-user-btn');
+  if (deleteUserBtn) {
+    const username = deleteUserBtn.dataset.username;
+    if (confirm(`Permanently delete operator account "${username}"?`)) {
+      try {
+        await api(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+        render('users');
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+    return;
+  }
 });
 
 document.addEventListener('submit', async (event) => {
@@ -637,10 +803,36 @@ document.addEventListener('submit', async (event) => {
         body: JSON.stringify({ username, password }),
       });
       setToken(res.token, res.username);
-      showAppView();
+      showAppView(res);
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message || 'Invalid username or password.';
+    }
+    return;
+  }
+
+  // Create user form submit
+  if (event.target.id === 'create-user-form') {
+    const msg = $('#create-user-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Creating user account…';
+    msg.style.display = 'block';
+
+    const username = $('#new-user-username').value.trim();
+    const email = $('#new-user-email').value.trim();
+    const role = $('#new-user-role').value;
+
+    try {
+      const res = await api('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({ username, email, role }),
+      });
+      msg.className = 'msg ok';
+      msg.textContent = res.email_sent ? `User "${username}" created and credentials emailed.` : `User "${username}" created.`;
+      setTimeout(() => render('users'), 1000);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
     }
     return;
   }

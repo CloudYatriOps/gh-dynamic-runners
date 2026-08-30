@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -99,6 +99,10 @@
         <span class="nav-icon">⚙️</span>
         <span>Configuration</span>
       </button>
+      <button role="tab" data-view="users">
+        <span class="nav-icon">👥</span>
+        <span>Users</span>
+      </button>
       <button role="tab" data-view="cleanup">
         <span class="nav-icon">🧹</span>
         <span>Cleanup</span>
@@ -114,6 +118,7 @@
         <span class="user-avatar">👤</span>
         <div class="user-meta">
           <span id="current-user-name" class="user-name">admin</span>
+          <span id="current-user-role" class="user-role-badge">ADMIN</span>
           <span id="session-expiry-text" class="user-session">Session: 1h</span>
         </div>
         <button id="logout-btn" class="icon-btn-logout" title="Sign out" aria-label="Sign out">⎋</button>
