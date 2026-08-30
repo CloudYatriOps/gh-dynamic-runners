@@ -260,15 +260,20 @@ def change_password():
         return jsonify({"error": "invalid_password", "detail": "New password must be at least 8 characters long."}), 400
 
     caller = request.user["username"]
-    # If caller has an existing password in DB, verify current password unless admin token
     user_record = database.get_user_by_username_or_email(caller)
     if user_record:
         if not database.verify_password(current_password, user_record["password_hash"]):
             return jsonify({"error": "invalid_current_password", "detail": "Current password is incorrect."}), 400
+        user_role = user_record.get("role", "read")
+    else:
+        user_role = request.user.get("role", "admin")
 
-    database.set_user_password(caller, new_password, force_reset=False, expires_in_seconds=3600)
-    database.audit(caller, "user_password_changed", target=caller)
-    return jsonify({"status": "ok", "message": "Password changed successfully. Active for 1 hour."})
+    # ADMIN passwords expire after 1 hour (3600s); READ and AUDIT passwords do not expire (NULL).
+    expiry_secs = 3600 if user_role == "admin" else None
+    database.set_user_password(caller, new_password, force_reset=False, expires_in_seconds=expiry_secs)
+    database.audit(caller, "user_password_changed", target=caller, detail={"role": user_role, "expires_in_seconds": expiry_secs})
+    msg = "Password changed successfully. Admin passwords remain valid for 1 hour." if user_role == "admin" else "Password changed successfully."
+    return jsonify({"status": "ok", "message": msg})
 
 
 @bp.post("/api/auth/forgot-password")
@@ -331,8 +336,12 @@ def reset_password_confirm():
     if not username:
         return jsonify({"error": "invalid_token", "detail": "Reset token is invalid or has expired."}), 400
 
-    database.set_user_password(username, new_password, force_reset=False, expires_in_seconds=3600)
-    database.audit("auth", "password_reset_confirmed", target=username)
+    user_record = database.get_user_by_username_or_email(username)
+    user_role = user_record.get("role", "read") if user_record else "read"
+    expiry_secs = 3600 if user_role == "admin" else None
+
+    database.set_user_password(username, new_password, force_reset=False, expires_in_seconds=expiry_secs)
+    database.audit("auth", "password_reset_confirmed", target=username, detail={"role": user_role, "expires_in_seconds": expiry_secs})
     return jsonify({"status": "ok", "message": "Password reset successfully. You may now sign in."})
 
 

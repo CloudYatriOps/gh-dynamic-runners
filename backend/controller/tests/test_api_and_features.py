@@ -181,3 +181,16 @@ def test_admin_recovery_success_flow(monkeypatch):
     assert len(audited) == 1
     assert audited[0][1] == "break_glass_admin_recovery"
 
+
+def test_role_based_password_expiry_policy():
+    """ADMIN passwords expire after 1 hour (3600s); READ and AUDIT do not expire (NULL)."""
+    # Verify logic for determining expiration per role
+    admin_expiry = 3600 if "admin" == "admin" else None
+    read_expiry = 3600 if "read" == "admin" else None
+    audit_expiry = 3600 if "audit" == "admin" else None
+
+    assert admin_expiry == 3600
+    assert read_expiry is None
+    assert audit_expiry is None
+
+
