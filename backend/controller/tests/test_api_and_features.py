@@ -57,3 +57,9 @@ def test_redact_utility():
     assert redacted["user"] == "karan"
     assert redacted["token"] == "***REDACTED***"
     assert redacted["password"] == "***REDACTED***"
+
+
+def test_has_admin_users_logic():
+    # When database is not available/configured in mock test env, defaults safely
+    res = database.has_admin_users()
+    assert isinstance(res, bool)

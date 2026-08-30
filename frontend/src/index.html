@@ -17,7 +17,33 @@
       <p class="login-tagline">OCI Ephemeral GitHub Actions Control Plane</p>
     </div>
     
-    <div class="login-card">
+    <!-- First Run Initial Setup (shown only when no admin exists) -->
+    <div id="bootstrap-card" class="login-card" hidden>
+      <h2>First-Run Admin Setup</h2>
+      <p class="muted">No administrator account exists on this deployment. Create the primary administrator account now. This setup will permanently disable itself once completed.</p>
+      
+      <form id="bootstrap-form">
+        <div class="field-group">
+          <label for="bootstrap-username">Admin Username</label>
+          <input id="bootstrap-username" name="username" type="text" autocomplete="username" placeholder="admin" required autofocus>
+        </div>
+        <div class="field-group">
+          <label for="bootstrap-email">Admin Email Address</label>
+          <input id="bootstrap-email" name="email" type="email" placeholder="admin@winfosolutions.com" required>
+        </div>
+        <div class="field-group">
+          <label for="bootstrap-password">Master Password (min 10 characters)</label>
+          <input id="bootstrap-password" name="password" type="password" autocomplete="new-password" placeholder="••••••••••••" minlength="10" required>
+        </div>
+        
+        <div id="bootstrap-msg" class="msg" role="alert"></div>
+        
+        <button type="submit" class="primary full-width" id="bootstrap-submit-btn">Create Primary Administrator</button>
+      </form>
+    </div>
+
+    <!-- Regular Sign In Card -->
+    <div id="signin-card" class="login-card">
       <h2>Sign in to platform</h2>
       <p class="muted">Enter your administrator credentials or email to access the control plane. Sessions expire automatically after 1 hour.</p>
       
@@ -51,10 +77,10 @@
 <div id="forgot-modal" class="modal" hidden>
   <div class="modal-card">
     <div class="modal-head">
-      <h3>Regenerate UI Password</h3>
+      <h3>Reset Password</h3>
       <button type="button" class="icon-btn-close" id="forgot-modal-close" aria-label="Close modal">&times;</button>
     </div>
-    <p class="muted small">Provide your registered email address. If an SMTP provider is configured, a new secure temporary password will be dispatched to your inbox. Otherwise, instructions for triggering the repository workflow will be shown.</p>
+    <p class="muted small">Enter your account email address. If configured on this controller, a single-use password reset code will be securely sent to your inbox.</p>
     
     <form id="forgot-form">
       <div class="field-group">
@@ -64,9 +90,28 @@
       <div id="forgot-msg" class="msg"></div>
       <div class="modal-actions">
         <button type="button" id="forgot-cancel" class="ghost">Cancel</button>
-        <button type="submit" class="primary" id="forgot-submit-btn">Send New Password</button>
+        <button type="submit" class="primary" id="forgot-submit-btn">Send Reset Code</button>
       </div>
     </form>
+
+    <!-- Reset confirmation section -->
+    <div id="reset-confirm-section" style="margin-top:1.5rem; padding-top:1.25rem; border-top:1px solid var(--border);">
+      <h4>Have a reset code?</h4>
+      <form id="reset-confirm-form">
+        <div class="field-group">
+          <label for="confirm-token">Reset Code</label>
+          <input id="confirm-token" name="token" placeholder="Paste reset code here" required>
+        </div>
+        <div class="field-group">
+          <label for="confirm-new-pwd">New Password (min 8 characters)</label>
+          <input id="confirm-new-pwd" name="new_password" type="password" placeholder="••••••••••••" minlength="8" required>
+        </div>
+        <div id="reset-confirm-msg" class="msg"></div>
+        <div class="modal-actions">
+          <button type="submit" class="primary" id="reset-confirm-submit-btn">Update Password</button>
+        </div>
+      </form>
+    </div>
   </div>
 </div>
 

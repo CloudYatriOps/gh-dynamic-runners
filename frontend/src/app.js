@@ -487,6 +487,27 @@ views.users = async () => {
 let currentView = 'dashboard';
 let currentUserRole = 'admin';
 
+async function checkBootstrapState() {
+  try {
+    const status = await api('/api/auth/bootstrap-status');
+    const bootstrapCard = $('#bootstrap-card');
+    const signinCard = $('#signin-card');
+    if (status && status.needs_bootstrap) {
+      if (bootstrapCard) { bootstrapCard.hidden = false; bootstrapCard.style.display = 'block'; }
+      if (signinCard) { signinCard.hidden = true; signinCard.style.display = 'none'; }
+    } else {
+      if (bootstrapCard) { bootstrapCard.hidden = true; bootstrapCard.style.display = 'none'; }
+      if (signinCard) { signinCard.hidden = false; signinCard.style.display = 'block'; }
+    }
+  } catch {
+    // If endpoint fails, default to standard sign-in card
+    const bootstrapCard = $('#bootstrap-card');
+    const signinCard = $('#signin-card');
+    if (bootstrapCard) { bootstrapCard.hidden = true; bootstrapCard.style.display = 'none'; }
+    if (signinCard) { signinCard.hidden = false; signinCard.style.display = 'block'; }
+  }
+}
+
 function showLoginView(message = '') {
   // Completely hide and remove app view contents
   const appView = $('#app-view');
@@ -510,6 +531,7 @@ function showLoginView(message = '') {
       msgEl.style.display = 'none';
     }
   }
+  checkBootstrapState();
 }
 
 function updateNavForRole(role) {
@@ -787,6 +809,31 @@ document.addEventListener('click', async (event) => {
 document.addEventListener('submit', async (event) => {
   event.preventDefault();
 
+  // Bootstrap initial admin form submit
+  if (event.target.id === 'bootstrap-form') {
+    const msg = $('#bootstrap-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Creating administrator account…';
+    msg.style.display = 'block';
+
+    const username = $('#bootstrap-username').value.trim();
+    const email = $('#bootstrap-email').value.trim();
+    const password = $('#bootstrap-password').value.trim();
+
+    try {
+      const res = await api('/api/auth/bootstrap', {
+        method: 'POST',
+        body: JSON.stringify({ username, email, password }),
+      });
+      setToken(res.token, res.username);
+      showAppView(res);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message || 'Failed to bootstrap admin account.';
+    }
+    return;
+  }
+
   // Login form submit
   if (event.target.id === 'login-form') {
     const msg = $('#login-msg');
@@ -841,7 +888,7 @@ document.addEventListener('submit', async (event) => {
   if (event.target.id === 'forgot-form') {
     const msg = $('#forgot-msg');
     msg.className = 'msg';
-    msg.textContent = 'Requesting password regeneration…';
+    msg.textContent = 'Requesting reset code…';
     msg.style.display = 'block';
 
     const email = $('#forgot-email').value.trim();
@@ -851,14 +898,37 @@ document.addEventListener('submit', async (event) => {
         body: JSON.stringify({ email }),
       });
       msg.className = 'msg ok';
-      msg.textContent = res.message || 'New password dispatched.';
+      msg.textContent = res.message || 'Reset code dispatched.';
     } catch (err) {
       msg.className = 'msg err';
-      if (err.body && err.body.workflow_alternative) {
-        msg.innerHTML = `<strong>${esc(err.message)}</strong><br>${esc(err.body.workflow_alternative)}`;
-      } else {
-        msg.textContent = err.message;
-      }
+      msg.textContent = err.message;
+    }
+    return;
+  }
+
+  // Reset confirmation form submit
+  if (event.target.id === 'reset-confirm-form') {
+    const msg = $('#reset-confirm-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Validating and updating password…';
+    msg.style.display = 'block';
+
+    const token = $('#confirm-token').value.trim();
+    const new_password = $('#confirm-new-pwd').value.trim();
+    try {
+      const res = await api('/api/auth/reset-password-confirm', {
+        method: 'POST',
+        body: JSON.stringify({ token, new_password }),
+      });
+      msg.className = 'msg ok';
+      msg.textContent = res.message || 'Password updated successfully. You may now sign in.';
+      setTimeout(() => {
+        $('#forgot-modal').hidden = true;
+        showLoginView('Password updated successfully. Please sign in with your new password.');
+      }, 1200);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
     }
     return;
   }

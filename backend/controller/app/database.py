@@ -559,6 +559,19 @@ def list_users() -> List[Dict]:
         return []
 
 
+def has_admin_users() -> bool:
+    """Returns True if at least one active ADMIN account exists in the database."""
+    if not available():
+        return True  # If DB unavailable, don't allow bootstrap
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS c FROM ui_users WHERE role = 'admin' AND is_active = true")
+            row = cur.fetchone()
+            return int(row["c"]) > 0 if row else False
+    except Exception:
+        return True
+
+
 def upsert_user(username: str, password: str, email: Optional[str] = None,
                 role: str = "admin", is_active: bool = True, force_reset: bool = False,
                 expires_in_seconds: Optional[int] = None) -> None:

@@ -132,8 +132,62 @@ def require_admin(func: Callable) -> Callable:
 
 
 # --------------------------------------------------------------------------
-# Auth routes
+# Auth & First-Run Setup routes
 # --------------------------------------------------------------------------
+
+
+@bp.get("/api/auth/bootstrap-status")
+def bootstrap_status():
+    """Checks if the system is in first-run state (no admin accounts exist)."""
+    has_admin = database.has_admin_users()
+    return jsonify({"needs_bootstrap": not has_admin})
+
+
+@bp.post("/api/auth/bootstrap")
+def bootstrap_first_admin():
+    """Creates the initial primary ADMIN account on a fresh deployment.
+    
+    Permanently disabled once an active administrator account exists.
+    """
+    if database.has_admin_users():
+        return jsonify({
+            "error": "bootstrap_disabled",
+            "detail": "An administrator account already exists. Bootstrap is permanently disabled.",
+        }), 403
+
+    body = request.get_json(silent=True) or {}
+    username = str(body.get("username", "")).strip()
+    email = str(body.get("email", "")).strip().lower()
+    password = str(body.get("password", "")).strip()
+
+    if not username or not re.match(r"^[a-zA-Z0-9_.-]{3,32}$", username):
+        return jsonify({"error": "invalid_username", "detail": "Username must be 3-32 alphanumeric characters."}), 400
+    if not email or "@" not in email:
+        return jsonify({"error": "invalid_email", "detail": "A valid email address is required."}), 400
+    if not password or len(password) < 10:
+        return jsonify({"error": "invalid_password", "detail": "Password must be at least 10 characters long."}), 400
+
+    # Create first admin user
+    database.upsert_user(
+        username=username,
+        password=password,
+        email=email,
+        role="admin",
+        is_active=True,
+        force_reset=False,
+        expires_in_seconds=3600,
+    )
+    database.audit("system", "initial_admin_bootstrapped", target=username, detail={"email": email, "role": "admin"})
+
+    session = database.create_session(username, ttl_seconds=3600)
+    return jsonify({
+        "status": "ok",
+        "message": "Initial administrator account created successfully.",
+        "username": username,
+        "role": "admin",
+        "token": session["session_token"],
+        "expires_at": str(session.get("expires_at", "")),
+    })
 
 
 @bp.post("/api/auth/login")
