@@ -49,6 +49,32 @@ come from `groups:`, and a group with no entry uses `defaults`. Database
 overrides written through the API take precedence over YAML, so capacity can be
 retuned without a redeploy. Jobs beyond capacity stay queued in GitHub.
 
+## Break-Glass Emergency Admin Recovery
+
+If all administrator passwords have expired and SMTP is unavailable or not yet configured:
+
+1. Connect to the controller container shell (or execute on host via Docker):
+   ```bash
+   docker exec -it gh-dynamic-runners-controller python -m app.admin_recovery --username admin --yes
+   ```
+2. The recovery utility:
+   - Generates a high-entropy temporary password (PBKDF2-SHA256 hashed into database).
+   - Sets `force_reset=true` with a 1-hour expiration.
+   - Invalidates all existing active sessions for that user.
+   - Records an immutable audit log event (`break_glass_admin_recovery`).
+   - Displays the temporary password once to the operator terminal.
+3. Sign in immediately at `https://gha.winfosolutions.com` and set your new password when prompted.
+
+## SMTP Configuration for Password Resets
+
+To enable self-service password reset emails, supply the standard SMTP environment variables in `infra/docker/.env`:
+- `SMTP_HOST`: Mail relay hostname (e.g. `smtp.office365.com` or internal relay)
+- `SMTP_PORT`: Port (default `587`)
+- `SMTP_USERNAME`: SMTP user
+- `SMTP_PASSWORD`: SMTP password
+- `SMTP_FROM`: Sender address (default `noreply@winfosolutions.com`)
+- `SMTP_USE_TLS`: `true` (enables STARTTLS)
+
 ## What NOT to run
 
 Never run these against this deployment — they destroy persistent state:
@@ -63,3 +89,4 @@ DROP DATABASE / DROP SCHEMA CASCADE
 
 Migrations are forward-only and additive; there is no destructive path in
 `backend/controller/app/database.py`.
+

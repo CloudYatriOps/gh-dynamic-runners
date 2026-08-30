@@ -115,6 +115,33 @@
   </div>
 </div>
 
+<!-- Change Password Modal (Mandatory on force_reset or voluntary) -->
+<div id="change-pwd-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="change-pwd-title">Update Password</h3>
+      <button type="button" class="icon-btn-close" id="change-pwd-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p id="change-pwd-desc" class="muted small">Your password must be changed to continue using the control plane.</p>
+    
+    <form id="change-pwd-form">
+      <div class="field-group" id="current-pwd-group">
+        <label for="change-current-pwd">Current Password</label>
+        <input id="change-current-pwd" name="current_password" type="password" placeholder="••••••••••••" required>
+      </div>
+      <div class="field-group">
+        <label for="change-new-pwd">New Password (min 8 characters)</label>
+        <input id="change-new-pwd" name="new_password" type="password" placeholder="••••••••••••" minlength="8" required>
+      </div>
+      <div id="change-pwd-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="change-pwd-cancel" class="ghost" hidden>Cancel</button>
+        <button type="submit" class="primary" id="change-pwd-submit-btn">Change Password</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Main Application (Shown when authenticated) -->
 <div id="app-view" class="app" hidden>
   <aside class="sidebar">

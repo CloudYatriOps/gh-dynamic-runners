@@ -571,8 +571,27 @@ function showAppView(userRecord = null) {
   $('#current-user-name').textContent = username;
   updateNavForRole(role);
 
+  // If force_reset is true, immediately require user to change password
+  if (userRecord && userRecord.force_reset) {
+    showChangePasswordModal(true, 'Temporary password in use. Please set a new password to continue.');
+  }
+
   render(currentView);
   refreshHealth();
+}
+
+function showChangePasswordModal(isForced = false, message = '') {
+  const modal = $('#change-pwd-modal');
+  if (!modal) return;
+  modal.hidden = false;
+  const desc = $('#change-pwd-desc');
+  if (desc && message) desc.textContent = message;
+  const closeBtn = $('#change-pwd-close');
+  const cancelBtn = $('#change-pwd-cancel');
+  if (closeBtn) closeBtn.hidden = isForced;
+  if (cancelBtn) cancelBtn.hidden = isForced;
+  const msgEl = $('#change-pwd-msg');
+  if (msgEl) { msgEl.textContent = ''; msgEl.style.display = 'none'; }
 }
 
 async function render(view) {
@@ -1020,12 +1039,54 @@ document.addEventListener('submit', async (event) => {
     }
     return;
   }
+
+  // Change password form submit
+  if (event.target.id === 'change-pwd-form') {
+    const msg = $('#change-pwd-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Updating password…';
+    msg.style.display = 'block';
+
+    const current_password = $('#change-current-pwd').value.trim();
+    const new_password = $('#change-new-pwd').value.trim();
+
+    try {
+      const res = await api('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password, new_password }),
+      });
+      msg.className = 'msg ok';
+      msg.textContent = res.message || 'Password changed successfully.';
+      setTimeout(() => {
+        $('#change-pwd-modal').hidden = true;
+      }, 1000);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message || 'Failed to update password.';
+    }
+    return;
+  }
+});
+
+document.addEventListener('click', (event) => {
+  if (event.target.id === 'change-pwd-close' || event.target.id === 'change-pwd-cancel') {
+    $('#change-pwd-modal').hidden = true;
+  }
+  if (event.target.id === 'forgot-password-trigger') {
+    $('#forgot-modal').hidden = false;
+  }
+  if (event.target.id === 'forgot-modal-close' || event.target.id === 'forgot-cancel') {
+    $('#forgot-modal').hidden = true;
+  }
 });
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     $('#drawer').hidden = true;
     $('#forgot-modal').hidden = true;
+    if ($('#change-pwd-close') && !$('#change-pwd-close').hidden) {
+      $('#change-pwd-modal').hidden = true;
+    }
   }
 });
 

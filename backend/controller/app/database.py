@@ -832,6 +832,19 @@ def delete_session(session_token: str) -> None:
         logger.exception("session_delete_failed", extra={"component": "database"})
 
 
+def delete_sessions_for_user(username: str) -> int:
+    """Invalidates all active sessions for a given user."""
+    if not available() or not username:
+        return 0
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute("DELETE FROM ui_sessions WHERE LOWER(username) = LOWER(%s)", (username,))
+            return cur.rowcount or 0
+    except Exception:
+        logger.exception("delete_sessions_for_user_failed", extra={"component": "database"})
+        return 0
+
+
 def cleanup_expired_sessions() -> int:
     if not available():
         return 0

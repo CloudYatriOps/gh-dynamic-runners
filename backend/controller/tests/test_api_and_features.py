@@ -115,3 +115,69 @@ def test_multi_group_isolation_and_routing():
     res_unknown = resolve(["dynamic-runner", "dynamic-group-nonexistent"], cfg, known)
     assert isinstance(res_unknown, Rejection)
     assert res_unknown.reason == "unknown_runner_group"
+
+
+def test_admin_recovery_password_generator():
+    from app.admin_recovery import generate_temp_password
+    pwd1 = generate_temp_password(20)
+    pwd2 = generate_temp_password(20)
+    assert len(pwd1) == 20
+    assert len(pwd2) == 20
+    assert pwd1 != pwd2
+    # Verify mix of uppercase, lowercase, digits, symbols
+    assert any(c.isupper() for c in pwd1)
+    assert any(c.islower() for c in pwd1)
+    assert any(c.isdigit() for c in pwd1)
+
+
+def test_admin_recovery_rejects_when_db_unavailable(monkeypatch):
+    from app.admin_recovery import recover_admin_account
+    monkeypatch.setattr(database, "available", lambda: False)
+    res = recover_admin_account("admin")
+    assert res["success"] is False
+    assert "Database is unavailable" in res["error"]
+
+
+def test_admin_recovery_rejects_nonexistent_or_non_admin_user(monkeypatch):
+    from app.admin_recovery import recover_admin_account
+    monkeypatch.setattr(database, "available", lambda: True)
+    monkeypatch.setattr(database, "get_user_by_username_or_email", lambda u: None)
+    res = recover_admin_account("ghost_user")
+    assert res["success"] is False
+    assert "does not exist" in res["error"]
+
+    # Non-admin user
+    monkeypatch.setattr(database, "get_user_by_username_or_email", lambda u: {"username": "read_user", "role": "read"})
+    res2 = recover_admin_account("read_user")
+    assert res2["success"] is False
+    assert "permitted only for administrators" in res2["error"]
+
+
+def test_admin_recovery_success_flow(monkeypatch):
+    from app.admin_recovery import recover_admin_account
+    monkeypatch.setattr(database, "available", lambda: True)
+    monkeypatch.setattr(database, "get_user_by_username_or_email", lambda u: {"username": "admin", "role": "admin"})
+
+    updated_pwd = {}
+    def mock_set_user_password(username, new_password, force_reset, expires_in_seconds):
+        updated_pwd["username"] = username
+        updated_pwd["new_password"] = new_password
+        updated_pwd["force_reset"] = force_reset
+        updated_pwd["expires_in_seconds"] = expires_in_seconds
+        return True
+
+    monkeypatch.setattr(database, "set_user_password", mock_set_user_password)
+    monkeypatch.setattr(database, "delete_sessions_for_user", lambda u: 3)
+    audited = []
+    monkeypatch.setattr(database, "audit", lambda actor, action, target=None, detail=None: audited.append((actor, action, target, detail)))
+
+    res = recover_admin_account("admin")
+    assert res["success"] is True
+    assert res["username"] == "admin"
+    assert len(res["temp_password"]) == 20
+    assert res["sessions_invalidated"] == 3
+    assert updated_pwd["force_reset"] is True
+    assert updated_pwd["expires_in_seconds"] == 3600
+    assert len(audited) == 1
+    assert audited[0][1] == "break_glass_admin_recovery"
+
