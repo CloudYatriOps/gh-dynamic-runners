@@ -48,5 +48,5 @@ section "existing deployment"
 ls -la /opt/winfo-github-dynamic-runners 2>&1
 
 section "connectivity"
-curl -fsS -o /dev/null -w 'github.com: %{http_code}\n' https://api.github.com 2>&1
-curl -fsS -o /dev/null -w 'ghcr.io: %{http_code}\n' https://ghcr.io/v2/ 2>&1
+curl -sS -o /dev/null -w 'github.com: %{http_code}\n' https://api.github.com 2>&1
+curl -sS -o /dev/null -w 'ghcr.io: %{http_code}\n' https://ghcr.io/v2/ 2>&1
