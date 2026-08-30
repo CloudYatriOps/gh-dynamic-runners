@@ -22,6 +22,12 @@ Frontend container       <- serves static files and proxies /api with the
 - **Webhook**: HMAC-SHA256 verified before the body is parsed
   (`app/webhook.py::verify_signature`); invalid or missing signatures get a
   401 with nothing echoed back.
+- **Role-Aware Password Expiration Policy**:
+  - **ADMIN Accounts**: Passwords expire every 1 hour (`password_expires_at = now() + 3600s`). Upon expiration, the administrator must change their password via the UI, self-service SMTP reset, or the break-glass recovery CLI.
+  - **READ and AUDIT Accounts**: Passwords do not expire automatically (`password_expires_at = NULL`). They remain valid indefinitely unless an administrator explicitly enables `force_reset=true`.
+  - **Session Isolation**: Server-side UI sessions (`ui_sessions`) maintain an independent 1-hour session lifetime separate from password expiration.
+- **Break-Glass Local Admin Recovery**: Emergency access recovery CLI (`python -m app.admin_recovery`) allows authorized operators with container shell access to recover administrator access when passwords have expired and SMTP is unavailable, without storing or logging plaintext secrets.
+- **First-Run Bootstrap**: Dynamic setup flow accessible only when 0 active admin accounts exist. Once created, the bootstrap endpoint permanently returns 403 Forbidden.
 - **Docker socket is not mounted into dynamic runners.** It was in the
   original PoC; that made any workflow job host-root-equivalent. The
   controller keeps it (it has to, to create containers); runners never see
@@ -40,11 +46,8 @@ Frontend container       <- serves static files and proxies /api with the
   receives the credentials it lists; a missing optional one is skipped
   (other jobs are unaffected), a missing required one fails only that job.
   Nothing is baked into an image or a Dockerfile.
-- **Admin API fails closed.** Every mutating route (`PUT /api/capacity`,
-  `PUT/DELETE /api/schedules`, `POST /api/cleanup/run`) requires
-  `Authorization: Bearer <ADMIN_API_TOKEN>`; an unset token returns 503
-  rather than allowing anonymous writes. The frontend hiding a button is not
-  authorization - the backend is where this is enforced.
+- **RBAC Server-Side Authorization**: Fine-grained permissions (`READ`, `AUDIT`, `ADMIN`)
+  are enforced on every mutating and query API route server-side.
 - **Redaction is server-side**, on both write and read
   (`app/redact.py`): PEM blocks, `gh?_`/`github_pat_` tokens, AWS key ids,
   JWTs and hex signatures are stripped from execution logs, the audit log,
@@ -57,14 +60,3 @@ Frontend container       <- serves static files and proxies /api with the
   on a runner other jobs might share.
 - **PostgreSQL migrations are additive only.** No `DROP` anywhere in
   `app/database.py`; a redeploy is a no-op against an up-to-date schema.
-
-## Known, deliberate MVP limitations
-
-- `/healthz` and the Prometheus port are unauthenticated. No admin surface
-  exists there to protect yet.
-- TLS is a deployment-layer concern (NGINX in `infra/nginx/`), not yet
-  wired up. The application does not assume plain HTTP anywhere that would
-  make adding it later awkward.
-- The controller itself is a single trust domain - no per-operator
-  authorization beyond "holds the admin token." Fine for an MVP with one
-  operations team; would need real accounts for a larger one.
