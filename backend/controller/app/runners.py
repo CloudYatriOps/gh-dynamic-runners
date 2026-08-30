@@ -4,6 +4,7 @@ Container labels use a configurable namespace so nothing here is tied to any
 particular organisation's naming.
 """
 import json
+import re
 import threading
 import time
 import uuid
