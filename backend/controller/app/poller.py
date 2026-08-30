@@ -45,6 +45,12 @@ def poll_once() -> dict:
                 errors += 1
                 continue
 
+            actor = (run.get("triggering_actor") or run.get("actor") or {}).get("login", "")
+            workflow_name = run.get("name", "")
+            head_branch = run.get("head_branch", "")
+            head_sha = run.get("head_sha", "")
+            run_created_at = run.get("created_at")
+
             for job in jobs:
                 if job.get("status") != "queued":
                     continue
@@ -53,7 +59,15 @@ def poll_once() -> dict:
                 if job_id and database.find_execution_by_job(job_id):
                     continue  # already provisioned (or rejected) on a prior poll
                 try:
-                    result = start_runner(job, delivery="", repository=full_name)
+                    job_actor = (job.get("triggering_actor") or {}).get("login") or actor
+                    metadata = {
+                        "actor": job_actor,
+                        "workflow_name": job.get("workflow_name") or workflow_name,
+                        "head_branch": job.get("head_branch") or head_branch,
+                        "head_sha": job.get("head_sha") or head_sha,
+                        "queued_at": job.get("created_at") or run_created_at,
+                    }
+                    result = start_runner(job, delivery="", repository=full_name, metadata=metadata)
                     if result.get("started"):
                         started += 1
                 except Exception:

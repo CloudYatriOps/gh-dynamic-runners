@@ -58,7 +58,15 @@ def github_webhook():
     repository = (payload.get("repository") or {}).get("full_name", "")
 
     if action == "queued":
-        return _handle_queued(job, delivery, repository, event, action)
+        sender = (payload.get("sender") or {}).get("login", "")
+        metadata = {
+            "actor": (job.get("triggering_actor") or {}).get("login") or sender,
+            "workflow_name": job.get("workflow_name", ""),
+            "head_branch": job.get("head_branch", ""),
+            "head_sha": job.get("head_sha", ""),
+            "queued_at": job.get("created_at", ""),
+        }
+        return _handle_queued(job, delivery, repository, event, action, metadata=metadata)
     if action in ("in_progress", "completed"):
         return _handle_lifecycle(job, action, event)
 
@@ -66,9 +74,9 @@ def github_webhook():
     return jsonify({"ignored": True, "reason": "unsupported_action", "action": action})
 
 
-def _handle_queued(job, delivery, repository, event, action):
+def _handle_queued(job, delivery, repository, event, action, metadata=None):
     try:
-        result = start_runner(job, delivery, repository)
+        result = start_runner(job, delivery, repository, metadata=metadata)
         WEBHOOKS.labels(
             event, action, "started" if result.get("started") else "capacity_or_filter"
         ).inc()

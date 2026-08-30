@@ -1,70 +1,166 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dynamic Runners</title>
+<title>Dynamic Runners | Platform Console</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="app">
+
+<!-- Login Screen (Shown when unauthenticated) -->
+<div id="login-view" class="login-wrapper">
+  <div class="login-panel">
+    <div class="login-brand">
+      <span class="brand-logo" aria-hidden="true">◎</span>
+      <h1>Dynamic Runners</h1>
+      <p class="login-tagline">OCI Ephemeral GitHub Actions Control Plane</p>
+    </div>
+    
+    <div class="login-card">
+      <h2>Sign in to platform</h2>
+      <p class="muted">Enter your administrator credentials or email to access the control plane. Sessions expire automatically after 1 hour.</p>
+      
+      <form id="login-form">
+        <div class="field-group">
+          <label for="login-username">Username or Email</label>
+          <input id="login-username" name="username" type="text" autocomplete="username" placeholder="admin or operator@winfosolutions.com" required autofocus>
+        </div>
+        <div class="field-group">
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="••••••••••••" required>
+        </div>
+        
+        <div id="login-msg" class="msg" role="alert"></div>
+        
+        <button type="submit" class="primary full-width" id="login-submit-btn">Sign In</button>
+      </form>
+      
+      <div class="login-links">
+        <button type="button" class="link-btn" id="forgot-password-trigger">Forgot or regenerate password?</button>
+      </div>
+    </div>
+    
+    <div class="login-foot">
+      <span>Self-hosted on winfodevops01 · Private Network Isolated</span>
+    </div>
+  </div>
+</div>
+
+<!-- Password Reset Modal -->
+<div id="forgot-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>Regenerate UI Password</h3>
+      <button type="button" class="icon-btn-close" id="forgot-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p class="muted small">Provide your registered email address. If an SMTP provider is configured, a new secure temporary password will be dispatched to your inbox. Otherwise, instructions for triggering the repository workflow will be shown.</p>
+    
+    <form id="forgot-form">
+      <div class="field-group">
+        <label for="forgot-email">Email Address</label>
+        <input id="forgot-email" name="email" type="email" placeholder="name@winfosolutions.com" required>
+      </div>
+      <div id="forgot-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="forgot-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="forgot-submit-btn">Send New Password</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Main Application (Shown when authenticated) -->
+<div id="app-view" class="app" hidden>
   <aside class="sidebar">
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">◎</span>
-      <span class="brand-name">Dynamic Runners</span>
+      <div class="brand-text">
+        <span class="brand-name">Dynamic Runners</span>
+        <span class="brand-badge">Controller</span>
+      </div>
     </div>
+    
     <nav id="tabs" role="tablist" aria-label="Sections">
-      <button role="tab" data-view="dashboard" class="active">Dashboard</button>
-      <button role="tab" data-view="runners">Runners</button>
-      <button role="tab" data-view="executions">Executions</button>
-      <button role="tab" data-view="config">Configuration</button>
-      <button role="tab" data-view="cleanup">Cleanup</button>
-      <button role="tab" data-view="audit">Audit</button>
+      <button role="tab" data-view="dashboard" class="active">
+        <span class="nav-icon">📊</span>
+        <span>Dashboard</span>
+      </button>
+      <button role="tab" data-view="runners">
+        <span class="nav-icon">⚡</span>
+        <span>Runners</span>
+        <span id="nav-runners-badge" class="nav-badge" hidden>0</span>
+      </button>
+      <button role="tab" data-view="executions">
+        <span class="nav-icon">📋</span>
+        <span>Executions</span>
+      </button>
+      <button role="tab" data-view="config">
+        <span class="nav-icon">⚙️</span>
+        <span>Configuration</span>
+      </button>
+      <button role="tab" data-view="cleanup">
+        <span class="nav-icon">🧹</span>
+        <span>Cleanup</span>
+      </button>
+      <button role="tab" data-view="audit">
+        <span class="nav-icon">🛡️</span>
+        <span>Audit Trail</span>
+      </button>
     </nav>
+    
     <div class="sidebar-foot">
-      <span id="version" class="muted"></span>
+      <div class="user-chip">
+        <span class="user-avatar">👤</span>
+        <div class="user-meta">
+          <span id="current-user-name" class="user-name">admin</span>
+          <span id="session-expiry-text" class="user-session">Session: 1h</span>
+        </div>
+        <button id="logout-btn" class="icon-btn-logout" title="Sign out" aria-label="Sign out">⎋</button>
+      </div>
+      <div class="platform-version">
+        <span id="version" class="muted"></span>
+      </div>
     </div>
   </aside>
 
   <div class="main-col">
     <header class="topbar">
-      <h1 id="page-title">Dashboard</h1>
+      <div class="topbar-title">
+        <span class="topbar-breadcrumb">Platform /</span>
+        <h1 id="page-title">Dashboard</h1>
+      </div>
+      
       <div class="topbar-actions">
-        <span id="health" class="pill pill-unknown">checking&hellip;</span>
+        <div class="health-cluster">
+          <span id="health-controller" class="status-chip" title="Controller health">Controller: ok</span>
+          <span id="health-docker" class="status-chip" title="Docker daemon availability">Docker: ok</span>
+          <span id="health-github" class="status-chip" title="GitHub App connectivity">GitHub App: ok</span>
+        </div>
+        
         <button id="refresh-btn" class="icon-btn" type="button" title="Refresh this view" aria-label="Refresh">⟳</button>
-        <button id="token-btn" class="ghost" type="button">Sign in</button>
       </div>
     </header>
 
     <main id="main" aria-live="polite">
-      <p class="muted">Loading&hellip;</p>
+      <div class="loading-state">
+        <div class="spinner"></div>
+        <p class="muted">Loading platform data&hellip;</p>
+      </div>
     </main>
   </div>
 </div>
 
+<!-- Slide-out Drawer for Execution / Audit Detail -->
 <div id="drawer" class="drawer" hidden>
   <div class="drawer-head">
-    <strong id="drawer-title">Execution</strong>
-    <button id="drawer-close" type="button" class="ghost">Close</button>
+    <div class="drawer-head-title">
+      <span id="drawer-badge" class="pill pill-unknown">detail</span>
+      <strong id="drawer-title">Execution Detail</strong>
+    </div>
+    <button id="drawer-close" type="button" class="icon-btn-close">&times;</button>
   </div>
   <div id="drawer-body"></div>
-</div>
-
-<div id="login-modal" class="modal" hidden>
-  <div class="modal-card">
-    <h2>Platform Control Plane</h2>
-    <p class="muted">Sign in with the admin API token to unlock configuration and cleanup actions. Read-only views work without one.</p>
-    <form id="login-form">
-      <label for="login-token">Admin API token</label>
-      <input id="login-token" name="token" type="password" autocomplete="off" placeholder="Paste bearer token">
-      <p id="login-msg" class="msg"></p>
-      <div class="modal-actions">
-        <button type="button" id="login-cancel" class="ghost">Cancel</button>
-        <button type="submit" class="primary">Sign in</button>
-      </div>
-    </form>
-    <p class="muted small">Held in this tab's session storage only — never persisted or sent anywhere but this controller.</p>
-  </div>
 </div>
 
 <script src="app.js"></script>

@@ -3,11 +3,12 @@
 Container labels use a configurable namespace so nothing here is tied to any
 particular organisation's naming.
 """
+import json
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import docker
 from docker.errors import DockerException
@@ -15,7 +16,7 @@ from docker.errors import DockerException
 from app import database, execution_log
 from app.github_client import delete_org_runner, generate_jit_config, list_org_runners, list_runner_groups
 from app.metrics import ACTIVE, RUNNERS_STARTED, START_TIME
-from app.platform_config import logger, platform, settings
+from app.platform_config import Credential, PlatformConfig, logger, platform, settings
 from app.routing import Rejection, labels_from_job, plan_credentials, resolve
 
 # Docker label namespace. Configurable, but the default is generic.
@@ -88,6 +89,14 @@ def refresh_metrics() -> None:
         logger.warning("metrics_refresh_skipped_docker_unavailable", extra={"component": "controller"})
 
 
+def effective_total_max(configured_total: int) -> int:
+    """Global capacity override from database beats YAML."""
+    overrides = database.get_capacity_overrides()
+    if "global" in overrides:
+        return overrides["global"]["max_runners"]
+    return configured_total
+
+
 def effective_max(group_name: str, configured_max: int) -> int:
     """Database capacity override beats YAML, so the frontend can retune
     capacity without a redeploy. Validation happens at the write side."""
@@ -99,7 +108,30 @@ def effective_max(group_name: str, configured_max: int) -> int:
     return configured_max
 
 
-def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
+def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, Credential]:
+    """Merge YAML-configured credentials with database-configured credentials."""
+    result = dict(base_credentials)
+    for row in database.list_credential_configs():
+        if not row.get("is_active", True):
+            continue
+        name = row["name"]
+        env_vars = row.get("env") or {}
+        if isinstance(env_vars, str):
+            try:
+                env_vars = json.loads(env_vars)
+            except Exception:
+                env_vars = {}
+        result[name] = Credential(
+            name=name,
+            source=row["source"],
+            target=row["target"],
+            mode=row.get("mode", "ro"),
+            env=env_vars,
+        )
+    return result
+
+
+def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optional[Dict] = None) -> Dict:
     """Provision one ephemeral runner for a queued job."""
     cfg = platform()
     labels = labels_from_job(job)
@@ -113,14 +145,26 @@ def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
     job_id = job.get("id")
     run_id = job.get("run_id")
 
+    meta = metadata or {}
+    actor = meta.get("actor") or (job.get("triggering_actor") or job.get("actor") or {}).get("login", "") or "controller"
+    workflow_name = meta.get("workflow_name") or job.get("workflow_name") or ""
+    head_branch = meta.get("head_branch") or job.get("head_branch") or ""
+    head_sha = meta.get("head_sha") or job.get("head_sha") or ""
+    queued_at = meta.get("queued_at") or job.get("created_at") or None
+    job_name = job.get("name", "")
+
     execution_log.append(
         execution_id, "provisioning", "resolved routing",
         group=group.name, profile=profile.name, image=profile.image, labels=labels,
     )
 
     # Capacity, total then per-group.
-    if len(managed_containers()) >= cfg.max_runners_total:
-        return {"started": False, "reason": "total_capacity_reached", "execution_id": execution_id}
+    total_ceiling = effective_total_max(cfg.max_runners_total)
+    if len(managed_containers()) >= total_ceiling:
+        return {
+            "started": False, "reason": "total_capacity_reached",
+            "max": total_ceiling, "execution_id": execution_id,
+        }
     max_for_group = effective_max(group.name, group.max_runners)
     if group_count(group.name) >= max_for_group:
         return {
@@ -128,17 +172,42 @@ def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
             "group": group.name, "max": max_for_group, "execution_id": execution_id,
         }
 
-    # Credentials: required-but-missing fails this job only, never others.
-    mounts, cred_env, missing = plan_credentials(profile, cfg)
+    # Credentials: YAML base plus database-managed configurations.
+    all_creds = effective_credentials(cfg.credentials)
+    effective_cfg = PlatformConfig(
+        dynamic_label=cfg.dynamic_label,
+        group_prefix=cfg.group_prefix,
+        default_group=cfg.default_group,
+        max_runners_total=cfg.max_runners_total,
+        default_max_runners=cfg.default_max_runners,
+        default_min_runners=cfg.default_min_runners,
+        default_profile=cfg.default_profile,
+        profiles=cfg.profiles,
+        groups=cfg.groups,
+        credentials=all_creds,
+    )
+    mounts, cred_env, missing = plan_credentials(profile, effective_cfg)
+
+    # Auto-mount any active DB credentials available on host
+    for db_row in database.list_credential_configs():
+        if db_row.get("is_active", True):
+            c_name = db_row["name"]
+            c_cred = all_creds.get(c_name)
+            if c_cred and c_cred.available() and c_name not in mounts:
+                mounts[c_name] = c_cred
+                cred_env.update(c_cred.env)
+
     if missing:
         execution_log.append(
             execution_id, "provisioning", "required credentials unavailable", missing=missing,
         )
         database.record_execution(
             execution_id=execution_id, delivery_id=delivery, repository=repository,
+            workflow_name=workflow_name, job_name=job_name,
             github_job_id=job_id, github_run_id=run_id, runner_group=group.name,
             profile=profile.name, image=profile.image, labels=labels,
             state="failed", failure_reason=f"missing_required_credentials: {','.join(missing)}",
+            actor=actor, head_branch=head_branch, head_sha=head_sha, queued_at=queued_at,
         )
         return {
             "started": False, "reason": "missing_required_credentials",
@@ -167,10 +236,11 @@ def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
 
     database.record_execution(
         execution_id=execution_id, delivery_id=delivery, repository=repository,
-        workflow_name=job.get("workflow_name"), job_name=job.get("name"),
+        workflow_name=workflow_name, job_name=job_name,
         github_job_id=job_id, github_run_id=run_id, runner_name=name,
         runner_group=group.name, profile=profile.name, image=profile.image,
         labels=labels, state="provisioning",
+        actor=actor, head_branch=head_branch, head_sha=head_sha, queued_at=queued_at,
     )
 
     # containers.run() only pulls when the image is absent locally, so a
@@ -225,24 +295,42 @@ def start_runner(job: Dict, delivery: str, repository: str = "") -> Dict:
     )
     execution_log.write_metadata(execution_id, {
         "execution_id": execution_id, "repository": repository,
-        "workflow": job.get("workflow_name"), "job": job.get("name"),
+        "workflow": workflow_name, "job": job_name,
         "github_job_id": job_id, "github_run_id": run_id,
         "runner_name": name, "group": group.name, "profile": profile.name,
         "image": profile.image, "labels": labels,
         "credentials_mounted": sorted(mounts),
         "container_id": container.id,
+        "actor": actor, "head_branch": head_branch, "head_sha": head_sha,
+        "queued_at": str(queued_at) if queued_at else None,
     })
     execution_log.append(execution_id, "provisioning", "container started",
-                         container_id=container.id, credentials_mounted=sorted(mounts))
+                         container_id=container.id, credentials_mounted=sorted(mounts),
+                         actor=actor)
 
     RUNNERS_STARTED.labels(group=group.name, image=profile.image).inc()
     refresh_metrics()
-    database.audit("controller", "runner_started", target=name,
+    database.audit(actor, "runner_started", target=name,
                    correlation_id=execution_id,
-                   detail={"group": group.name, "profile": profile.name})
+                   detail={
+                       "actor": actor,
+                       "repository": repository,
+                       "workflow": workflow_name,
+                       "workflow_run_id": run_id,
+                       "job": job_name,
+                       "job_id": job_id,
+                       "branch": head_branch,
+                       "commit": head_sha,
+                       "queued_at": str(queued_at) if queued_at else None,
+                       "runner": name,
+                       "runner_group": group.name,
+                       "profile": profile.name,
+                       "execution_id": execution_id,
+                   })
     logger.info("runner_started", extra={
         "component": "provisioning", "execution_id": execution_id,
         "runner": name, "group": group.name, "profile": profile.name,
+        "actor": actor,
     })
     return {
         "started": True, "runner": name, "group": group.name,

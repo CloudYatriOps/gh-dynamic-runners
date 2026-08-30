@@ -1,0 +1,50 @@
+﻿# Release Checkpoints
+
+This document records formal architectural milestones and release verification baselines for the WinfoSolutions Dynamic GitHub Runners platform.
+
+---
+
+## Baseline: `v0.0.1-pre-polling`
+
+- **Git Reference**: Tag `v0.0.1-pre-polling`
+- **Commit**: `dd691ca01955b3332bd01704a4af461493e5e3db`
+- **Branch Context**: `fix/oci-tag-only`
+- **Architecture**: Inbound webhook architecture (pre-polling baseline)
+- **Status & Safety Caveat**: 
+  - This tag marks the last commit before controller-side GitHub API polling (`poller.py`) was introduced.
+  - **NOT a verified public-LB E2E baseline**. The public Load Balancer was deleted before this tag was created; `gha.winfosolutions.com` resolves to the private LB (`10.210.2.124`). Because the public LB path is decommissioned, the inbound webhook path from public GitHub is intentionally no longer accessible.
+  - Retained strictly for rollback, historical reference, and diff comparison.
+
+---
+
+## Architectural Milestone: Private-LB Outbound Polling Architecture
+
+- **Introduced in**: Commit `abb898c44578f93f5fd31fdefa94def7631fd206`
+- **Component**: `backend/controller/app/poller.py`
+- **Key Architectural Properties**:
+  - **Zero Inbound Dependency**: GitHub never initiates an inbound HTTP request to the private controller. The controller initiates outbound HTTPS queries to GitHub's REST API using GitHub App installation tokens (`list_installation_repos`, `list_queued_runs`, `list_jobs_for_run`).
+  - **Network Isolation**: `gha.winfosolutions.com` routes through the private OCI Load Balancer (`10.210.2.124`). The controller runs safely within the private subnet without requiring any public ingress ports or public load balancer.
+  - **Configurable Cadence**: Controlled by `CONTROLLER_POLL_ENABLED` (default: `true`) and `CONTROLLER_POLL_INTERVAL_SECONDS` (default: `15s`).
+  - **Dedup & Idempotency**: Jobs are deduplicated against the PostgreSQL database (`executions` table via `database.find_execution_by_job`), ensuring a restart of the controller never provisions duplicate runners for a job already in flight.
+  - **JIT Registration**: Dynamic runner registration continues using single-use Just-In-Time (JIT) tokens via `generate-jitconfig`, ensuring ephemeral runners register securely without long-lived registration tokens.
+
+---
+
+## Verification Evidence: Real E2E Polling Runs
+
+Verification was conducted end-to-end on `fix/oci-tag-only` with live GitHub Actions:
+
+| Run ID | Workflow | Trigger | Execution Outcome | Runner Creation & Assignment |
+|---|---|---|---|---|
+| `33301887665` | `Deploy Platform to winfodevops01` | `workflow_dispatch` | `success` (41s) | Platform redeployed with poller active |
+| `33301941884` | `E2E - Dynamic Runner (winfo-rg)` | `workflow_dispatch` | `success` (48s) | Detected by poller -> runner spawned -> ONLINE -> job executed -> cleaned up |
+| `33301949033` | `E2E - Dynamic Runner (winfo-rg)` | `workflow_dispatch` | `success` (38s) | Concurrent/rapid verification on private-LB polling architecture |
+
+Both E2E runs proved the complete lifecycle:
+1. Workflow and job queued in GitHub.
+2. Background poller on `winfodevops01` detected queued job in installation repository within 15s.
+3. JIT configuration generated, dynamic runner container launched (`gh-dynamic-runner-winfo-rg-*`).
+4. Runner registered and appeared ONLINE in GitHub runner group `winfo-rg`.
+5. GitHub assigned the queued job to the dynamic runner.
+6. Job executed all verification steps (ephemeral checks, no Docker socket leak) and passed.
+7. Container exited upon job completion and was cleanly reaped.

@@ -8,10 +8,15 @@ Non-destructive by construction. There is no DROP anywhere in this file and no
 downgrade path that discards data; migrations only ever add. A redeploy that
 runs migrate() against an already-current database is a no-op.
 """
+import hashlib
+import hmac
 import json
+import os
+import secrets
 import threading
 from contextlib import contextmanager
-from typing import Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Dict, List, Optional, Tuple
 
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -102,6 +107,41 @@ MIGRATIONS: List[tuple] = [
         failure       TEXT
     );
     CREATE INDEX IF NOT EXISTS cleanup_runs_started_idx ON cleanup_runs (started_at DESC);
+    """),
+    (2, "ui authentication, credentials, and execution attribution", """
+    CREATE TABLE IF NOT EXISTS ui_users (
+        id                  BIGSERIAL PRIMARY KEY,
+        username            TEXT UNIQUE NOT NULL,
+        email               TEXT UNIQUE,
+        password_hash       TEXT NOT NULL,
+        password_expires_at TIMESTAMPTZ,
+        created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS ui_users_email_idx ON ui_users (email);
+
+    CREATE TABLE IF NOT EXISTS ui_sessions (
+        session_token TEXT PRIMARY KEY,
+        username      TEXT NOT NULL,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+        expires_at    TIMESTAMPTZ NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS ui_sessions_expires_idx ON ui_sessions (expires_at);
+
+    CREATE TABLE IF NOT EXISTS credential_configs (
+        name       TEXT PRIMARY KEY,
+        source     TEXT NOT NULL,
+        target     TEXT NOT NULL,
+        mode       TEXT NOT NULL DEFAULT 'ro',
+        env        JSONB NOT NULL DEFAULT '{}'::jsonb,
+        is_active  BOOLEAN NOT NULL DEFAULT true,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    ALTER TABLE executions ADD COLUMN IF NOT EXISTS actor TEXT;
+    ALTER TABLE executions ADD COLUMN IF NOT EXISTS head_branch TEXT;
+    ALTER TABLE executions ADD COLUMN IF NOT EXISTS head_sha TEXT;
+    ALTER TABLE executions ADD COLUMN IF NOT EXISTS queued_at TIMESTAMPTZ;
     """),
 ]
 
@@ -366,6 +406,14 @@ def set_capacity_override(scope: str, min_runners: int, max_runners: int) -> Non
         )
 
 
+def delete_capacity_override(scope: str) -> bool:
+    if not available():
+        return False
+    with cursor(commit=True) as cur:
+        cur.execute("DELETE FROM capacity_overrides WHERE scope = %s", (scope,))
+        return (cur.rowcount or 0) > 0
+
+
 def list_schedules() -> List[Dict]:
     if not available():
         return []
@@ -434,3 +482,229 @@ def list_cleanup_runs(limit: int = 50) -> List[Dict]:
     with cursor() as cur:
         cur.execute("SELECT * FROM cleanup_runs ORDER BY started_at DESC LIMIT %s", (min(max(limit, 1), 200),))
         return list(cur.fetchall())
+
+
+# --------------------------------------------------------------------------
+# UI Users & Authentication
+# --------------------------------------------------------------------------
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+    return f"pbkdf2:sha256:100000${salt}${dk.hex()}"
+
+
+def verify_password(password: str, hashed: str) -> bool:
+    if not hashed or not password:
+        return False
+    try:
+        parts = hashed.split("$")
+        if len(parts) != 3:
+            return False
+        algo_iter, salt, expected_hex = parts
+        _, _, iterations_str = algo_iter.split(":")
+        iterations = int(iterations_str)
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), iterations)
+        return hmac.compare_digest(dk.hex(), expected_hex)
+    except Exception:
+        return False
+
+
+def get_user_by_username_or_email(identifier: str) -> Optional[Dict]:
+    if not available() or not identifier:
+        return None
+    try:
+        with cursor() as cur:
+            cur.execute(
+                "SELECT * FROM ui_users WHERE LOWER(username) = LOWER(%s) OR LOWER(email) = LOWER(%s) LIMIT 1",
+                (identifier, identifier),
+            )
+            return cur.fetchone()
+    except Exception:
+        logger.exception("user_lookup_failed", extra={"component": "database"})
+        return None
+
+
+def upsert_user(username: str, password: str, email: Optional[str] = None,
+                expires_in_seconds: Optional[int] = None) -> None:
+    if not available():
+        return
+    pwd_hash = hash_password(password)
+    with cursor(commit=True) as cur:
+        if expires_in_seconds:
+            cur.execute(
+                """
+                INSERT INTO ui_users (username, email, password_hash, password_expires_at, updated_at)
+                VALUES (%s, %s, %s, now() + make_interval(secs => %s), now())
+                ON CONFLICT (username) DO UPDATE SET
+                    email = COALESCE(EXCLUDED.email, ui_users.email),
+                    password_hash = EXCLUDED.password_hash,
+                    password_expires_at = EXCLUDED.password_expires_at,
+                    updated_at = now()
+                """,
+                (username, email, pwd_hash, expires_in_seconds),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO ui_users (username, email, password_hash, password_expires_at, updated_at)
+                VALUES (%s, %s, %s, NULL, now())
+                ON CONFLICT (username) DO UPDATE SET
+                    email = COALESCE(EXCLUDED.email, ui_users.email),
+                    password_hash = EXCLUDED.password_hash,
+                    password_expires_at = NULL,
+                    updated_at = now()
+                """,
+                (username, email, pwd_hash),
+            )
+
+
+def verify_user_credentials(identifier: str, password: str) -> Tuple[bool, Optional[str], Optional[str]]:
+    """Returns (valid, username, error_reason)."""
+    admin_tok = os.getenv("ADMIN_API_TOKEN", "")
+    # Allow authentication directly against ADMIN_API_TOKEN as 'admin' fallback
+    if identifier.lower() == "admin" and admin_tok and hmac.compare_digest(password, admin_tok):
+        return True, "admin", None
+
+    user = get_user_by_username_or_email(identifier)
+    if not user:
+        # Fallback: if username is something else but password matches admin token
+        if admin_tok and hmac.compare_digest(password, admin_tok):
+            return True, identifier, None
+        return False, None, "invalid_credentials"
+
+    if not verify_password(password, user["password_hash"]):
+        return False, None, "invalid_credentials"
+
+    if user.get("password_expires_at"):
+        now = datetime.now(timezone.utc)
+        if now > user["password_expires_at"]:
+            return False, user["username"], "password_expired"
+
+    return True, user["username"], None
+
+
+# --------------------------------------------------------------------------
+# UI Sessions (1-hour server-side sessions)
+# --------------------------------------------------------------------------
+
+
+def create_session(username: str, ttl_seconds: int = 3600) -> Dict:
+    token = secrets.token_hex(32)
+    if not available():
+        return {"session_token": token, "username": username, "ttl": ttl_seconds}
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute(
+                "INSERT INTO ui_sessions (session_token, username, created_at, expires_at)"
+                " VALUES (%s, %s, now(), now() + make_interval(secs => %s))"
+                " RETURNING session_token, username, created_at, expires_at",
+                (token, username, ttl_seconds),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else {"session_token": token, "username": username}
+    except Exception:
+        logger.exception("session_create_failed", extra={"component": "database"})
+        return {"session_token": token, "username": username}
+
+
+def get_session(session_token: str) -> Optional[Dict]:
+    if not available() or not session_token:
+        return None
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute(
+                "SELECT * FROM ui_sessions WHERE session_token = %s",
+                (session_token,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            now = datetime.now(timezone.utc)
+            if row["expires_at"] <= now:
+                cur.execute("DELETE FROM ui_sessions WHERE session_token = %s", (session_token,))
+                return None
+            return dict(row)
+    except Exception:
+        logger.exception("session_get_failed", extra={"component": "database"})
+        return None
+
+
+def delete_session(session_token: str) -> None:
+    if not available() or not session_token:
+        return
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute("DELETE FROM ui_sessions WHERE session_token = %s", (session_token,))
+    except Exception:
+        logger.exception("session_delete_failed", extra={"component": "database"})
+
+
+def cleanup_expired_sessions() -> int:
+    if not available():
+        return 0
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute("DELETE FROM ui_sessions WHERE expires_at <= now()")
+            return cur.rowcount or 0
+    except Exception:
+        return 0
+
+
+# --------------------------------------------------------------------------
+# Credential Configurations (UI manageable mounts)
+# --------------------------------------------------------------------------
+
+
+def list_credential_configs() -> List[Dict]:
+    if not available():
+        return []
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT name, source, target, mode, env, is_active, updated_at FROM credential_configs ORDER BY name")
+            return list(cur.fetchall())
+    except Exception:
+        logger.exception("credential_configs_read_failed", extra={"component": "database"})
+        return []
+
+
+def get_credential_config(name: str) -> Optional[Dict]:
+    if not available() or not name:
+        return None
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT name, source, target, mode, env, is_active, updated_at FROM credential_configs WHERE name = %s", (name,))
+            return cur.fetchone()
+    except Exception:
+        logger.exception("credential_config_read_failed", extra={"component": "database"})
+        return None
+
+
+def upsert_credential_config(name: str, source: str, target: str, mode: str = "ro",
+                             env: Optional[Dict] = None, is_active: bool = True) -> None:
+    if not available():
+        return
+    with cursor(commit=True) as cur:
+        cur.execute(
+            """
+            INSERT INTO credential_configs (name, source, target, mode, env, is_active, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, now())
+            ON CONFLICT (name) DO UPDATE SET
+                source = EXCLUDED.source,
+                target = EXCLUDED.target,
+                mode = EXCLUDED.mode,
+                env = EXCLUDED.env,
+                is_active = EXCLUDED.is_active,
+                updated_at = now()
+            """,
+            (name, source, target, mode, json.dumps(env or {}), is_active),
+        )
+
+
+def delete_credential_config(name: str) -> bool:
+    if not available() or not name:
+        return False
+    with cursor(commit=True) as cur:
+        cur.execute("DELETE FROM credential_configs WHERE name = %s", (name,))
+        return (cur.rowcount or 0) > 0
