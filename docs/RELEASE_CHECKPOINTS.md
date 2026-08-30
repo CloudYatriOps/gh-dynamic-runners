@@ -64,3 +64,17 @@ Both E2E runs proved the complete lifecycle:
   - **Outbound Polling Architecture**: 100% outbound HTTPS polling via GitHub App installation tokens, eliminating all inbound webhook requirements.
   - **E2E Live Verification**: Confirmed via multiple concurrent GitHub Actions runs (`33305765737`, `33305768571`).
 
+---
+
+## Architectural Milestone: `v0.0.4-pure-polling-verified` (Decommissioned Inbound Webhook Dependencies & Outbound Polling Hardened)
+
+- **Git Reference**: Tag `v0.0.4-pure-polling-verified`
+- **Branch**: `fix/oci-tag-only`
+- **Key Enhancements & Verification**:
+  - **Inbound Webhook Independence**: Made `WEBHOOK_SECRET` fully optional; platform starts and operates purely via outbound REST polling.
+  - **Zero PAT Runtime Footprint**: Verified zero runtime dependence on personal access tokens; all runner registrations and poll queries authenticated via GitHub App private key JWTs (`RS256`).
+  - **Multi-Group Isolation Verified**: Formalized deterministic runner-group resolution contract (`runs-on: [self-hosted, winfo-runner]` with `dynamic-group-<name>` label support) and verified multi-group routing logic in test suite.
+  - **Database Migration Integrity**: Tested and verified schema migrations (versions 1, 2, 3) from zero against clean environments.
+  - **Live Verification Proof**: Concurrent dynamic runner executions passed on GitHub Actions (Runs `33307895160`, `33307898595`).
+
+
