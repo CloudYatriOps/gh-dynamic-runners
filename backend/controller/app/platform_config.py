@@ -44,6 +44,8 @@ class Settings:
     stale_seconds: int
     cleanup_interval: int
     database_url: str
+    poll_enabled: bool
+    poll_interval: int
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -66,6 +68,8 @@ class Settings:
             stale_seconds=int(os.getenv("RUNNER_STALE_SECONDS", "14400")),
             cleanup_interval=int(os.getenv("CLEANUP_INTERVAL_SECONDS", "60")),
             database_url=os.getenv("DATABASE_URL", ""),
+            poll_enabled=env_bool("CONTROLLER_POLL_ENABLED", True),
+            poll_interval=int(os.getenv("CONTROLLER_POLL_INTERVAL_SECONDS", "15")),
         )
 
 

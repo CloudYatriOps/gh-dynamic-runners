@@ -14,6 +14,8 @@ from prometheus_client import start_http_server
 from app import database
 from app.api import bp as api_bp
 from app.platform_config import ConfigError, env_bool, logger, platform, settings
+from app.poller import poller
+from app.poller import stop_event as poll_stop_event
 from app.runners import reaper, stop_event
 from app.webhook import bp as webhook_bp
 
@@ -56,6 +58,7 @@ app = create_app()
 
 def shutdown(*_args):
     stop_event.set()
+    poll_stop_event.set()
 
 
 _background_started = False
@@ -74,6 +77,7 @@ def start_background() -> None:
     _background_started = True
     start_http_server(int(os.getenv("PROMETHEUS_PORT", "9090")))
     threading.Thread(target=reaper, name="runner-reaper", daemon=True).start()
+    threading.Thread(target=poller, name="github-poller", daemon=True).start()
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
             signal.signal(sig, shutdown)

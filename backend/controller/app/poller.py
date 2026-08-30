@@ -1,0 +1,82 @@
+"""Outbound GitHub polling: replaces the inbound workflow_job webhook.
+
+Controller only ever initiates requests to GitHub (github_client, all reused
+as-is); GitHub never needs a path back in. Dedup uses the same
+database.find_execution_by_job the webhook's in_progress/completed handler
+already relies on, so a controller restart never reprovisions a job it
+already started - it just re-polls repos and skips jobs with a record.
+"""
+import threading
+
+from app import database
+from app.github_client import list_installation_repos, list_jobs_for_run, list_queued_runs
+from app.platform_config import logger, settings
+from app.runners import start_runner
+
+stop_event = threading.Event()
+
+
+def poll_once() -> dict:
+    """One pass over every installed repo's queued runs. Returns a summary."""
+    started, seen, errors = 0, 0, 0
+    try:
+        repos = list_installation_repos()
+    except Exception:
+        logger.exception("poll_repo_discovery_failed", extra={"component": "poller"})
+        return {"started": started, "seen": seen, "errors": 1}
+
+    for repo in repos:
+        full_name = repo.get("full_name", "")
+        owner, _, name = full_name.partition("/")
+        if not owner or not name:
+            continue
+        try:
+            runs = list_queued_runs(owner, name)
+        except Exception:
+            logger.exception("poll_list_runs_failed", extra={"component": "poller", "repository": full_name})
+            errors += 1
+            continue
+
+        for run in runs:
+            try:
+                jobs = list_jobs_for_run(owner, name, run["id"])
+            except Exception:
+                logger.exception("poll_list_jobs_failed", extra={"component": "poller", "repository": full_name})
+                errors += 1
+                continue
+
+            for job in jobs:
+                if job.get("status") != "queued":
+                    continue
+                seen += 1
+                job_id = job.get("id")
+                if job_id and database.find_execution_by_job(job_id):
+                    continue  # already provisioned (or rejected) on a prior poll
+                try:
+                    result = start_runner(job, delivery="", repository=full_name)
+                    if result.get("started"):
+                        started += 1
+                except Exception:
+                    logger.exception("poll_start_runner_failed", extra={
+                        "component": "poller", "repository": full_name, "github_job_id": job_id,
+                    })
+                    errors += 1
+
+    return {"started": started, "seen": seen, "errors": errors}
+
+
+def poller() -> None:
+    """Background loop. Mirrors app.runners.reaper's shape/stop_event pattern."""
+    s = settings()
+    if not s.poll_enabled:
+        logger.info("poller_disabled", extra={"component": "poller"})
+        return
+    logger.info("poller_started", extra={"component": "poller", "interval": s.poll_interval})
+    while not stop_event.is_set():
+        try:
+            summary = poll_once()
+            if summary["started"] or summary["errors"]:
+                logger.info("poll_cycle_complete", extra={"component": "poller", **summary})
+        except Exception:
+            logger.exception("poll_cycle_failed", extra={"component": "poller"})
+        stop_event.wait(s.poll_interval)

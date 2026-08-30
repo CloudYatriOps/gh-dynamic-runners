@@ -146,6 +146,56 @@ def delete_org_runner(runner_id: int) -> None:
         response.raise_for_status()
 
 
+def list_installation_repos() -> list:
+    """GET /installation/repositories - repos this App installation can see.
+
+    Polling scope: only these repos can possibly have queued jobs this
+    controller is allowed to act on.
+    """
+    s = settings()
+    repos, page = [], 1
+    while True:
+        response = requests.get(
+            f"{s.github_api_url}/installation/repositories",
+            headers=gh_headers(), params={"per_page": 100, "page": page}, timeout=20,
+        )
+        response.raise_for_status()
+        body = response.json()
+        batch = body.get("repositories", [])
+        repos.extend(batch)
+        if len(repos) >= body.get("total_count", 0) or not batch:
+            break
+        page += 1
+    return repos
+
+
+def list_queued_runs(owner: str, repo: str) -> list:
+    """GET /repos/{owner}/{repo}/actions/runs?status=queued."""
+    s = settings()
+    response = requests.get(
+        f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs",
+        headers=gh_headers(), params={"status": "queued", "per_page": 50}, timeout=20,
+    )
+    response.raise_for_status()
+    return response.json().get("workflow_runs", [])
+
+
+def list_jobs_for_run(owner: str, repo: str, run_id: int) -> list:
+    """GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs.
+
+    Job objects here have the same shape as the workflow_job webhook payload
+    (id, name, run_id, status, labels, ...), so app.runners.start_runner can
+    consume them unchanged.
+    """
+    s = settings()
+    response = requests.get(
+        f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
+        headers=gh_headers(), params={"per_page": 100}, timeout=20,
+    )
+    response.raise_for_status()
+    return response.json().get("jobs", [])
+
+
 def verify_app_credentials() -> Dict[str, object]:
     """Startup/health probe. Never raises - returns a status dict."""
     try:
