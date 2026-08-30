@@ -229,13 +229,19 @@ def test_meaningful_runner_naming_format():
     labels = ["self-hosted", "winfo-runner", "linux", "docker"]
     sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor)[:16].lower()
     sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group_name)[:16].lower()
-    tag_str = "-".join(sorted(re.sub(r"[^a-zA-Z0-9_\-]", "", l) for l in labels if l not in ("winfo-runner", "dynamic-group-winfo-rg")))
-    sanitized_tags = (tag_str[:20] if tag_str else "default").lower()
+    filtered_tags = [
+        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
+        for l in labels
+        if l and l not in ("winfo-runner", "dynamic-group-winfo-rg", "self-hosted")
+    ]
+    tag_str = "-".join(sorted(set(filtered_tags)))
+    sanitized_tags = (tag_str[:20] if tag_str else "base").lower()
     timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     runner_name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
 
     assert "karan-parmar" in runner_name
     assert "winfo-rg" in runner_name
+    assert "docker-linux" in runner_name
     assert len(runner_name) <= 64
 
 
