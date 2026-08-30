@@ -100,15 +100,8 @@ jobs:
             CONTROLLER_PORT FRONTEND_PORT METRICS_PORT
           chmod 600 infra/docker/.env
 
-          # First deploy seeds the runner model; later deploys leave the
-          # operator's edited copy alone.
-          test -f config/runners.yml || cp config/runners.example.yml config/runners.yml
-
-          # One-time migration: earlier deploys seeded a hardcoded
-          # `default_group: winfo-rg`. The controller now discovers the
-          # target group live from GitHub instead, so drop the stale key if
-          # still present. No-op on fresh/already-migrated installs.
-          sed -i '/^default_group:/d' config/runners.yml
+          # Sync seed runner configuration
+          cp config/runners.example.yml config/runners.yml
 
       - name: Validate compose and runner configuration
         working-directory: ${{ env.DEPLOY_ROOT }}
