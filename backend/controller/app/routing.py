@@ -99,6 +99,9 @@ def resolve(
         group_name = requested
     elif cfg.default_group:
         group_name = cfg.default_group
+    elif "winfo-rg" in known_groups and (cfg.dynamic_label == "winfo-runner" or "winfo-runner" in labels):
+        # Deterministically map configured winfo-runner tags to winfo-rg
+        group_name = "winfo-rg"
     else:
         fallback = next((name for name, g in known_groups.items() if g.get("default")), None)
         if not fallback:
