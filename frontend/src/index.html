@@ -7,26 +7,40 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Dynamic Runners</h1>
-  <div class="header-right">
-    <span id="health" class="pill pill-unknown">checking&hellip;</span>
-    <button id="token-btn" type="button" class="ghost">Admin token</button>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">◎</span>
+      <span class="brand-name">Dynamic Runners</span>
+    </div>
+    <nav id="tabs" role="tablist" aria-label="Sections">
+      <button role="tab" data-view="dashboard" class="active">Dashboard</button>
+      <button role="tab" data-view="runners">Runners</button>
+      <button role="tab" data-view="executions">Executions</button>
+      <button role="tab" data-view="config">Configuration</button>
+      <button role="tab" data-view="cleanup">Cleanup</button>
+      <button role="tab" data-view="audit">Audit</button>
+    </nav>
+    <div class="sidebar-foot">
+      <span id="version" class="muted"></span>
+    </div>
+  </aside>
+
+  <div class="main-col">
+    <header class="topbar">
+      <h1 id="page-title">Dashboard</h1>
+      <div class="topbar-actions">
+        <span id="health" class="pill pill-unknown">checking&hellip;</span>
+        <button id="refresh-btn" class="icon-btn" type="button" title="Refresh this view" aria-label="Refresh">⟳</button>
+        <button id="token-btn" class="ghost" type="button">Sign in</button>
+      </div>
+    </header>
+
+    <main id="main" aria-live="polite">
+      <p class="muted">Loading&hellip;</p>
+    </main>
   </div>
-</header>
-
-<nav id="tabs" role="tablist">
-  <button role="tab" data-view="dashboard" class="active">Dashboard</button>
-  <button role="tab" data-view="runners">Runners</button>
-  <button role="tab" data-view="executions">Executions</button>
-  <button role="tab" data-view="config">Configuration</button>
-  <button role="tab" data-view="cleanup">Cleanup</button>
-  <button role="tab" data-view="audit">Audit</button>
-</nav>
-
-<main id="main" aria-live="polite">
-  <p class="muted">Loading&hellip;</p>
-</main>
+</div>
 
 <div id="drawer" class="drawer" hidden>
   <div class="drawer-head">
@@ -36,9 +50,22 @@
   <div id="drawer-body"></div>
 </div>
 
-<footer>
-  <span id="version" class="muted"></span>
-</footer>
+<div id="login-modal" class="modal" hidden>
+  <div class="modal-card">
+    <h2>Platform Control Plane</h2>
+    <p class="muted">Sign in with the admin API token to unlock configuration and cleanup actions. Read-only views work without one.</p>
+    <form id="login-form">
+      <label for="login-token">Admin API token</label>
+      <input id="login-token" name="token" type="password" autocomplete="off" placeholder="Paste bearer token">
+      <p id="login-msg" class="msg"></p>
+      <div class="modal-actions">
+        <button type="button" id="login-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary">Sign in</button>
+      </div>
+    </form>
+    <p class="muted small">Held in this tab's session storage only — never persisted or sent anywhere but this controller.</p>
+  </div>
+</div>
 
 <script src="app.js"></script>
 </body>

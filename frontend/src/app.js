@@ -267,12 +267,23 @@ async function openExecution(id) {
 
 // --- shell ---------------------------------------------------------------
 
+const PAGE_TITLE = {
+  dashboard: 'Dashboard', runners: 'Runners', executions: 'Executions',
+  config: 'Configuration', cleanup: 'Cleanup', audit: 'Audit',
+};
+
 let current = 'dashboard';
+
+function updateAuthButton() {
+  const btn = $('#token-btn');
+  btn.textContent = token() ? 'Sign out' : 'Sign in';
+}
 
 async function render(view) {
   current = view;
   document.querySelectorAll('#tabs button').forEach((b) =>
     b.classList.toggle('active', b.dataset.view === view));
+  $('#page-title').textContent = PAGE_TITLE[view] || view;
   $('#main').innerHTML = '<p class="muted">Loading&hellip;</p>';
   try {
     $('#main').innerHTML = await views[view]();
@@ -316,6 +327,15 @@ async function submitJson(form, path, method, msgEl, transform) {
   }
 }
 
+function openLogin() {
+  $('#login-msg').textContent = '';
+  $('#login-msg').className = 'msg';
+  $('#login-token').value = token();
+  $('#login-modal').hidden = false;
+  $('#login-token').focus();
+}
+function closeLogin() { $('#login-modal').hidden = true; }
+
 document.addEventListener('click', (event) => {
   const tab = event.target.closest('#tabs button');
   if (tab) return render(tab.dataset.view);
@@ -324,10 +344,13 @@ document.addEventListener('click', (event) => {
   if (row) return openExecution(row.dataset.execution);
 
   if (event.target.id === 'drawer-close') { $('#drawer').hidden = true; return; }
+  if (event.target.id === 'login-cancel' || event.target.id === 'login-modal') { closeLogin(); return; }
+
+  if (event.target.id === 'refresh-btn') { refreshHealth(); render(current); return; }
 
   if (event.target.id === 'token-btn') {
-    const next = window.prompt('Admin API bearer token (kept in this tab only):', token());
-    if (next !== null) { setToken(next.trim()); refreshHealth(); }
+    if (token()) { setToken(''); updateAuthButton(); refreshHealth(); }
+    else openLogin();
     return;
   }
 
@@ -341,6 +364,13 @@ document.addEventListener('click', (event) => {
 
 document.addEventListener('submit', (event) => {
   event.preventDefault();
+  if (event.target.id === 'login-form') {
+    setToken($('#login-token').value.trim());
+    updateAuthButton();
+    closeLogin();
+    refreshHealth();
+    return;
+  }
   if (event.target.id === 'capacity-form') {
     submitJson(event.target, '/api/capacity', 'PUT', $('#capacity-msg'), (d) => ({
       scope: d.scope, min_runners: Number(d.min_runners), max_runners: Number(d.max_runners),
@@ -355,8 +385,13 @@ document.addEventListener('submit', (event) => {
   }
 });
 
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#drawer').hidden = true; });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  $('#drawer').hidden = true;
+  closeLogin();
+});
 
+updateAuthButton();
 refreshHealth();
 render('dashboard');
 setInterval(refreshHealth, 15000);
