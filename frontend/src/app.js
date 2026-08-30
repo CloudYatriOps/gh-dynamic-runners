@@ -239,6 +239,16 @@ views.config = async () => {
       </div>
     </form>
 
+    <h2>Runner Profiles & Tag Catalogs</h2>
+    <p class="muted small">Profiles configure runner container images, resource limits, required credential mappings, and allowed runner tags.</p>
+    ${table([
+      { label: 'Profile Name', key: 'name' },
+      { label: 'Container Image', key: 'image' },
+      { label: 'CPU Limit', key: 'cpu_limit', render: (p) => `${p.cpu_limit} cores` },
+      { label: 'Memory Limit', key: 'memory_limit' },
+      { label: 'Required Credentials', key: 'required_credentials', render: (p) => (p.required_credentials && p.required_credentials.length) ? p.required_credentials.join(', ') : 'none' },
+    ], cfg.profiles || [])}
+
     <h2>Runner Groups & Limits</h2>
     ${groupsTable}
 
