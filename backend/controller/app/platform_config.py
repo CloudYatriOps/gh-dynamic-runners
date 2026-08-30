@@ -49,14 +49,14 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        missing = [k for k in ("GITHUB_ORG", "GITHUB_ORG_URL", "WEBHOOK_SECRET") if not os.getenv(k)]
+        missing = [k for k in ("GITHUB_ORG", "GITHUB_ORG_URL") if not os.getenv(k)]
         if missing:
             raise ConfigError(f"required environment variables are unset: {', '.join(missing)}")
         return cls(
             github_org=os.environ["GITHUB_ORG"],
             github_org_url=os.environ["GITHUB_ORG_URL"],
             github_api_url=os.getenv("GITHUB_API_URL", "https://api.github.com"),
-            webhook_secret=os.environ["WEBHOOK_SECRET"],
+            webhook_secret=os.getenv("WEBHOOK_SECRET", ""),
             app_id=os.getenv("GITHUB_APP_ID", ""),
             installation_id=os.getenv("GITHUB_APP_INSTALLATION_ID", ""),
             app_key_path=os.getenv("GITHUB_APP_PRIVATE_KEY_PATH", "/run/secrets/github-app.pem"),
