@@ -217,3 +217,22 @@ def test_config_rejects_missing_file(tmp_path):
         raise AssertionError("expected ConfigError")
     except ConfigError as exc:
         assert "not found" in str(exc)
+
+
+# --- Tag-to-Profile and User-Facing Resolution Tests ---
+
+
+def test_user_facing_tags_resolve_without_group_label(cfg):
+    """User specifies only [self-hosted, winfo-runner] - resolves cleanly."""
+    outcome = resolve(["self-hosted", "dynamic-runner"], cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "Default"
+    assert outcome.profile.name == "base"
+
+
+def test_missing_dynamic_tag_fails_safely(cfg):
+    """When a job requests only unrelated tags, it fails closed with missing_dynamic_label."""
+    outcome = resolve(["self-hosted", "unrelated-tag"], cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "missing_dynamic_label"
+
