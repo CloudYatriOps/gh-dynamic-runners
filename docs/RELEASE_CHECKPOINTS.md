@@ -1,4 +1,4 @@
-﻿# Release Checkpoints
+# Release Checkpoints
 
 This document records formal architectural milestones and release verification baselines for the WinfoSolutions Dynamic GitHub Runners platform.
 
@@ -48,3 +48,19 @@ Both E2E runs proved the complete lifecycle:
 5. GitHub assigned the queued job to the dynamic runner.
 6. Job executed all verification steps (ephemeral checks, no Docker socket leak) and passed.
 7. Container exited upon job completion and was cleanly reaped.
+
+---
+
+## Architectural Milestone: `v0.0.3-hardened-platform` (Private-LB + Outbound Polling + RBAC + First-Run Bootstrap)
+
+- **Git Reference**: Tag `v0.0.3-hardened-platform`
+- **Branch**: `fix/oci-tag-only`
+- **Key Enhancements**:
+  - **First-Run Bootstrap**: Automated setup page accessible only when no active administrator account exists. Permanently disables itself immediately once the primary admin is created.
+  - **UI Authentication & Complete Shell Isolation**: Strict view gating ensuring unauthenticated users see only the login/bootstrap interface; no dashboard or sidebar is rendered in HTML.
+  - **Role-Based Access Control (RBAC)**: Fine-grained permission model (`READ`, `AUDIT`, `ADMIN`) enforced server-side on every mutating and read API endpoint.
+  - **Application Password Management**: Reusable server-side SMTP mailer (`app/mailer.py`) with STARTTLS, connection timeouts, and sanitized error reporting. Single-use, 1-hour expiring reset tokens stored as SHA-256 hashes.
+  - **Deprecation of Privileged GitHub Password Workflow**: Removed `.github/workflows/regenerate-password.yml` to prevent privileged secret-extraction paths through GitHub Actions.
+  - **Outbound Polling Architecture**: 100% outbound HTTPS polling via GitHub App installation tokens, eliminating all inbound webhook requirements.
+  - **E2E Live Verification**: Confirmed via multiple concurrent GitHub Actions runs (`33305765737`, `33305768571`).
+
