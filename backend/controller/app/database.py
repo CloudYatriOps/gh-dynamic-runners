@@ -197,8 +197,8 @@ MIGRATIONS: List[tuple] = [
     (7, "seed active capability profiles for oci and winfotest", """
     INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, updated_at)
     VALUES 
-        ('oci', 'winfo-rg', '["oci"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now()),
-        ('winfotest', 'winfo-rg', '["winfotest"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now())
+        ('oci', 'winfo-rg', '["oci", "oci-dyn"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now()),
+        ('winfotest', 'winfo-rg', '["winfotest", "winfotest-dyn"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now())
     ON CONFLICT (name) DO UPDATE SET
         runner_group = EXCLUDED.runner_group,
         runner_tags = EXCLUDED.runner_tags,

@@ -89,7 +89,7 @@ profiles:
   oci:
     image: ghcr.io/winfosolutions/gh-runner-base:latest
     runner_group: winfo-rg
-    runner_tags: [oci]
+    runner_tags: [oci, oci-dyn]
     required_credentials: []
     optional_credentials: [git, oci, kube, aws, azure, docker, argocd]
     cpu_limit: 1.0
@@ -98,7 +98,7 @@ profiles:
   winfotest:
     image: ghcr.io/winfosolutions/gh-runner-base:latest
     runner_group: winfo-rg
-    runner_tags: [winfotest]
+    runner_tags: [winfotest, winfotest-dyn]
     required_credentials: []
     optional_credentials: [git, oci, kube, aws, azure, docker, argocd]
     cpu_limit: 1.0
