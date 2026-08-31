@@ -706,6 +706,99 @@ def test_credential_switching_upload_to_path_clears_content(monkeypatch):
     assert saved_creds["kube-switch"]["file_name"] is None
 
 
+def test_remote_credential_directory_and_file_mounted_into_runner_container(monkeypatch, tmp_path):
+    from app.runners import start_runner
+    import app.database as db
+    import app.runners as rn
+
+    # 1. Create real host directory and host file on disk
+    host_dir = tmp_path / "kube_dir"
+    host_dir.mkdir()
+    (host_dir / "config").write_text("apiVersion: v1", encoding="utf-8")
+
+    host_file = tmp_path / "custom_cert.pem"
+    host_file.write_text("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----", encoding="utf-8")
+
+    # 2. Database credentials return real host paths
+    db_creds = [
+        {
+            "name": "kube",
+            "source": str(host_dir),
+            "target": "/home/runner/.kube",
+            "mode": "ro",
+            "env": {"KUBECONFIG": "/home/runner/.kube/config"},
+            "is_active": True,
+            "has_content": False,
+        },
+        {
+            "name": "custom-cert",
+            "source": str(host_file),
+            "target": "/etc/ssl/custom_cert.pem",
+            "mode": "ro",
+            "env": {},
+            "is_active": True,
+            "has_content": False,
+        }
+    ]
+    monkeypatch.setattr(db, "list_credential_configs", lambda: db_creds)
+    monkeypatch.setattr(db, "get_capacity_overrides", lambda: {})
+    monkeypatch.setattr(db, "record_execution", lambda **kwargs: None)
+    monkeypatch.setattr(rn, "managed_containers", lambda: [])
+    monkeypatch.setattr(rn, "known_runner_groups", lambda: {"winfo-rg": {"id": 4, "default": False}})
+    monkeypatch.setattr(rn, "generate_jit_config", lambda name, gid, labels: {"encoded_jit_config": "fake_jit_blob"})
+
+    captured_run_kwargs = {}
+
+    class MockContainers:
+        def list(self, **kwargs):
+            return []
+
+        def run(self, **kwargs):
+            captured_run_kwargs.update(kwargs)
+            class MockContainer:
+                id = "mock_container_123"
+                name = kwargs.get("name")
+            return MockContainer()
+
+    class MockImages:
+        def pull(self, image):
+            pass
+
+    class MockDockerClient:
+        containers = MockContainers()
+        images = MockImages()
+
+    monkeypatch.setattr(rn, "client_", lambda: MockDockerClient())
+
+    # 3. Start runner with profile requesting these credentials
+    job_payload = {
+        "id": 998877,
+        "run_id": 443322,
+        "name": "build-job",
+        "labels": ["self-hosted", "dynamic-runner", "dynamic-group-winfo-rg"],
+        "triggering_actor": {"login": "kparmar"},
+    }
+
+    res = start_runner(job_payload, delivery="deliv-123", repository="WinfoSolutions/gh-dynamic-runners")
+    assert res.get("started") is not False
+
+    # 4. Verify volume mounts passed directly to Docker containers.run
+    volumes = captured_run_kwargs.get("volumes", {})
+    assert str(host_dir) in volumes, f"Host directory {host_dir} was not mounted into volumes: {volumes}"
+    assert volumes[str(host_dir)]["bind"] == "/home/runner/.kube"
+    assert volumes[str(host_dir)]["mode"] == "ro"
+
+    assert str(host_file) in volumes, f"Host file {host_file} was not mounted into volumes: {volumes}"
+    assert volumes[str(host_file)]["bind"] == "/etc/ssl/custom_cert.pem"
+    assert volumes[str(host_file)]["mode"] == "ro"
+
+    # 5. Verify environment variables passed to container
+    environment = captured_run_kwargs.get("environment", {})
+    assert environment.get("KUBECONFIG") == "/home/runner/.kube/config"
+    assert "JIT_CONFIG" in environment
+
+
+
 
 
 

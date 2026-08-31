@@ -538,7 +538,7 @@ def status():
         "database": database.health(),
         "docker": {"available": runners.active_summary()["available"]},
         "config": config_status,
-        "webhook": {"configured": bool(settings().webhook_secret)},
+        "poller": {"enabled": settings().poll_enabled, "interval": settings().poll_interval},
         "admin_api": {"enabled": bool(admin_token())},
     })
 

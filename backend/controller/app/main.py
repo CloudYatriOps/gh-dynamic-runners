@@ -17,15 +17,13 @@ from app.platform_config import ConfigError, env_bool, logger, platform, setting
 from app.poller import poller
 from app.poller import stop_event as poll_stop_event
 from app.runners import reaper, stop_event
-from app.webhook import bp as webhook_bp
 
 
 def create_app() -> Flask:
     app = Flask(__name__)
-    app.register_blueprint(webhook_bp)
     app.register_blueprint(api_bp)
 
-    # Fail fast on genuinely fatal misconfiguration (no org, no webhook secret,
+    # Fail fast on genuinely fatal misconfiguration (no org,
     # unparseable runner config). Everything optional is checked lazily.
     settings()
     try:
