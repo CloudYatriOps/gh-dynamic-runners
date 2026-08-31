@@ -68,7 +68,13 @@ def poll_once() -> dict:
                         "head_sha": job.get("head_sha") or head_sha,
                         "queued_at": job.get("created_at") or run_created_at,
                     }
+                    logger.info("poll_dispatching_runner", extra={
+                        "component": "poller", "repository": full_name, "github_job_id": job_id, "labels": job.get("labels"),
+                    })
                     result = start_runner(job, delivery="", repository=full_name, metadata=metadata)
+                    logger.info("poll_runner_dispatched", extra={
+                        "component": "poller", "github_job_id": job_id, "result": result,
+                    })
                     if result.get("started"):
                         started += 1
                 except Exception:
