@@ -815,46 +815,85 @@ def validate_credential_source_path(source: str) -> Optional[str]:
 @require_auth
 def get_credentials():
     cfg = platform()
-    yaml_creds = [
-        {
+    all_profs = runners.effective_profiles(cfg.profiles)
+    host_home = os.getenv("HOST_HOME", "/home/runner")
+
+    def compute_used_by(cred_name: str) -> List[str]:
+        return sorted([
+            p.name for p in all_profs.values()
+            if cred_name in (p.required_credentials or []) or cred_name in (p.optional_credentials or [])
+        ])
+
+    def check_availability(source: str) -> Tuple[bool, str]:
+        if not source:
+            return False, "missing"
+        expanded = source.replace("${HOST_HOME}", host_home)
+        try:
+            p = Path(expanded)
+            if p.exists():
+                return True, "available"
+            return False, "missing"
+        except PermissionError:
+            return False, "inaccessible"
+        except Exception:
+            return False, "missing"
+
+    yaml_creds = []
+    for c in cfg.credentials.values():
+        is_avail, avail_status = check_availability(c.source)
+        yaml_creds.append({
             "name": c.name,
             "source": c.source,
             "target": c.target,
             "mode": c.mode,
-            "available": c.available(),
+            "available": is_avail,
+            "availability_status": avail_status,
             "origin": "yaml",
+            "source_type": "host_path",
             "is_active": True,
             "has_content": False,
             "file_name": None,
             "file_type": None,
+            "env": c.env or {},
             "env_keys": sorted(c.env.keys()),
-        }
-        for c in cfg.credentials.values()
-    ]
+            "used_by": compute_used_by(c.name),
+        })
+
     db_creds = []
     for row in database.list_credential_configs():
-        source_path = row.get("source")
-        is_avail = Path(source_path).exists() if source_path else False
-        if row.get("has_content"):
+        source_path = row.get("source") or ""
+        has_content = bool(row.get("has_content"))
+        if has_content:
             is_avail = True
+            avail_status = "available"
+            source_type = "uploaded" if row.get("file_name") else "pasted"
+        else:
+            is_avail, avail_status = check_availability(source_path)
+            source_type = "host_path"
+
         env_dict = row.get("env") or {}
         if isinstance(env_dict, str):
             try:
                 env_dict = json.loads(env_dict)
             except Exception:
                 env_dict = {}
+
         db_creds.append({
             "name": row["name"],
-            "source": row["source"],
+            "source": source_path,
             "target": row["target"],
             "mode": row.get("mode", "ro"),
             "available": is_avail,
+            "availability_status": avail_status,
             "origin": "database",
+            "source_type": source_type,
             "is_active": row.get("is_active", True),
-            "has_content": bool(row.get("has_content")),
+            "has_content": has_content,
             "file_name": row.get("file_name"),
             "file_type": row.get("file_type"),
+            "env": env_dict,
             "env_keys": sorted(env_dict.keys()),
+            "used_by": compute_used_by(row["name"]),
             "updated_at": str(row.get("updated_at", "")),
         })
 

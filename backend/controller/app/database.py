@@ -965,8 +965,9 @@ def upsert_credential_config(name: str, source: str, target: str, mode: str = "r
                     mode = EXCLUDED.mode,
                     env = EXCLUDED.env,
                     is_active = EXCLUDED.is_active,
-                    file_name = COALESCE(EXCLUDED.file_name, credential_configs.file_name),
-                    file_type = COALESCE(EXCLUDED.file_type, credential_configs.file_type),
+                    content = NULL,
+                    file_name = NULL,
+                    file_type = NULL,
                     updated_at = now()
                 """,
                 (name, source, target, mode, json.dumps(env or {}), is_active, file_name, file_type),

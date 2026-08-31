@@ -166,6 +166,218 @@
   </div>
 </div>
 
+<!-- Runner Profile Modal -->
+<div id="profile-modal" class="modal" hidden>
+  <div class="modal-card modal-lg">
+    <div class="modal-head">
+      <h3 id="profile-modal-title">Add Runner Profile</h3>
+      <button type="button" class="icon-btn-close" id="profile-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p class="muted small">Profiles configure container images, hardware resource limits, target runner groups, and workflow self-hosted capability tags.</p>
+    
+    <form id="profile-modal-form">
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="prof-modal-name">Profile Name (e.g. oci-runner, k8s-builder)</label>
+          <input id="prof-modal-name" name="name" placeholder="oci-runner" required pattern="^[a-zA-Z0-9_-]+$">
+        </div>
+        <div class="field-group">
+          <label for="prof-modal-group">Target Runner Group (e.g. winfo-rg)</label>
+          <input id="prof-modal-group" name="runner_group" value="winfo-rg" required>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="prof-modal-tags">Workflow Runner Tags (comma-separated, e.g. winfo-runner, oci, terraform)</label>
+          <input id="prof-modal-tags" name="runner_tags" placeholder="winfo-runner, oci, terraform" required>
+        </div>
+        <div class="field-group">
+          <label for="prof-modal-image">Container Image</label>
+          <input id="prof-modal-image" name="image" value="ghcr.io/winfosolutions/runner-base:latest" required>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="prof-modal-cpu">CPU Limit (cores)</label>
+          <input id="prof-modal-cpu" name="cpu_limit" type="number" step="0.25" min="0.25" max="32" value="1.0" required>
+        </div>
+        <div class="field-group">
+          <label for="prof-modal-mem">Memory Limit (e.g. 2g, 4g, 8g)</label>
+          <input id="prof-modal-mem" name="memory_limit" value="2g" required pattern="^[0-9]+[mMgG]$">
+        </div>
+      </div>
+      <div class="field-group">
+        <label for="prof-modal-creds">Required Credentials (comma-separated names e.g. oci, aws, kube)</label>
+        <input id="prof-modal-creds" name="required_credentials" placeholder="oci, kube">
+      </div>
+      <div class="field-group">
+        <label class="radio-label">
+          <input type="checkbox" id="prof-modal-active" name="is_active" checked>
+          Enable Runner Profile & Tags for Workflows
+        </label>
+      </div>
+      <div id="profile-modal-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="profile-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="profile-modal-submit-btn">Save Runner Profile</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Runner Credential Mount Modal -->
+<div id="credential-modal" class="modal" hidden>
+  <div class="modal-card modal-lg">
+    <div class="modal-head">
+      <h3 id="cred-modal-title">Add Runner Credential Mount</h3>
+      <button type="button" class="icon-btn-close" id="credential-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p class="muted small">Configure secrets, configuration files, and filesystem mounts into ephemeral runner containers. Secret contents are stored securely and never shown in the UI.</p>
+    
+    <form id="credential-modal-form">
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="cred-modal-name">Credential Name (e.g. oci, aws, kube, custom-certs)</label>
+          <input id="cred-modal-name" name="name" placeholder="custom-auth" required pattern="^[a-zA-Z0-9_-]+$">
+        </div>
+        <div class="field-group">
+          <label for="cred-modal-mode">Mount Mode</label>
+          <select id="cred-modal-mode" name="mode">
+            <option value="ro">ro (Read-Only - Recommended)</option>
+            <option value="rw">rw (Read-Write)</option>
+          </select>
+        </div>
+      </div>
+      <div class="field-group">
+        <label for="cred-modal-target">Container Target Path (Absolute path in runner container, e.g. /home/runner/.kube)</label>
+        <input id="cred-modal-target" name="target" placeholder="/home/runner/.kube" required pattern="^/.*$">
+      </div>
+      
+      <div class="field-group">
+        <label>Secret & Mount Input Method</label>
+        <div style="display:flex; gap:1rem; margin-bottom:0.75rem; flex-wrap:wrap;">
+          <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
+            <input type="radio" name="cred-modal-mode-select" value="path" id="cred-modal-mode-path" checked>
+            Remote Host Path (Host File or Directory)
+          </label>
+          <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
+            <input type="radio" name="cred-modal-mode-select" value="upload" id="cred-modal-mode-upload">
+            Upload File (Max 2 MB)
+          </label>
+          <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
+            <input type="radio" name="cred-modal-mode-select" value="paste" id="cred-modal-mode-paste">
+            Paste Content
+          </label>
+        </div>
+        
+        <div id="cred-modal-path-section">
+          <label for="cred-modal-source-path" class="small muted">Host Source Path (Path on winfodevops01 host)</label>
+          <input id="cred-modal-source-path" name="source_path" placeholder="/home/runner/.kube or ${HOST_HOME}/.kube">
+          <p class="muted small" style="margin-top:0.25rem;">Bind-mounted directly from the host into the runner container.</p>
+        </div>
+        
+        <div id="cred-modal-upload-section" hidden>
+          <label for="cred-modal-file-input" class="small muted">Select Secret File</label>
+          <input type="file" id="cred-modal-file-input" accept=".pem,.key,.pub,.crt,.cert,.json,.yaml,.yml,.conf,.config,.cfg,.ini,.env,.txt">
+          <p class="muted small" style="margin-top:0.25rem;">Supported formats: .pem, .key, .json, .yaml, .conf, .config, .ini, .env, id_rsa, kubeconfig. Max size: 2 MB.</p>
+          <div id="cred-modal-file-status" style="margin-top:0.25rem;"></div>
+        </div>
+        
+        <div id="cred-modal-paste-section" hidden>
+          <label for="cred-modal-paste-content" class="small muted">Paste Secret Content</label>
+          <textarea id="cred-modal-paste-content" rows="6" placeholder="Paste PEM private key, JSON configuration, or YAML content here..."></textarea>
+          <p class="muted small" style="margin-top:0.25rem;">Secret contents are stored securely and never visible in GET APIs or UI.</p>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label for="cred-modal-env">Environment Variables (JSON object, optional)</label>
+        <input id="cred-modal-env" name="env" placeholder='{"KUBECONFIG": "/home/runner/.kube/config"}'>
+      </div>
+      <div id="credential-modal-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="credential-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="credential-modal-submit-btn">Save Credential Mount</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- User Management Modal -->
+<div id="user-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="user-modal-title">Create User Account</h3>
+      <button type="button" class="icon-btn-close" id="user-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p class="muted small">Create an operator or viewer account. Passwords can be forced to change on initial login.</p>
+    
+    <form id="user-modal-form">
+      <div class="field-group">
+        <label for="user-modal-username">Username</label>
+        <input id="user-modal-username" name="username" placeholder="jdoe" required pattern="^[a-zA-Z0-9_\-\.]+$">
+      </div>
+      <div class="field-group">
+        <label for="user-modal-email">Email Address</label>
+        <input id="user-modal-email" name="email" type="email" placeholder="jdoe@winfosolutions.com" required>
+      </div>
+      <div class="field-group" id="user-modal-pwd-group">
+        <label for="user-modal-pwd">Password (min 8 characters)</label>
+        <input id="user-modal-pwd" name="password" type="password" placeholder="••••••••••••" minlength="8" required>
+      </div>
+      <div class="field-group">
+        <label for="user-modal-role">Access Role</label>
+        <select id="user-modal-role" name="role">
+          <option value="read">READ — Read-only operational visibility</option>
+          <option value="admin">ADMIN — Full administrative control</option>
+          <option value="audit">AUDIT — Security audit trail viewer</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="radio-label">
+          <input type="checkbox" id="user-modal-force-reset" name="force_password_reset" checked>
+          Require password change on next login
+        </label>
+      </div>
+      <div id="user-modal-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="user-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="user-modal-submit-btn">Create User</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Admin Reset Password Modal -->
+<div id="admin-reset-pwd-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>Reset User Password</h3>
+      <button type="button" class="icon-btn-close" id="admin-reset-pwd-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p class="muted small">Set a temporary password for user <strong id="admin-reset-pwd-user"></strong>.</p>
+    
+    <form id="admin-reset-pwd-form">
+      <input type="hidden" id="admin-reset-pwd-username" name="username">
+      <div class="field-group">
+        <label for="admin-reset-pwd-val">New Temporary Password (min 8 characters)</label>
+        <input id="admin-reset-pwd-val" name="new_password" type="password" placeholder="••••••••••••" minlength="8" required>
+      </div>
+      <div class="field-group">
+        <label class="radio-label">
+          <input type="checkbox" id="admin-reset-pwd-force" name="force_password_reset" checked>
+          Require user to change this password on next login
+        </label>
+      </div>
+      <div id="admin-reset-pwd-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="admin-reset-pwd-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="admin-reset-pwd-submit-btn">Reset Password</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Main Application (Shown when authenticated) -->
 <div id="app-view" class="app" hidden>
   <aside class="sidebar">

@@ -4,6 +4,7 @@ Container labels use a configurable namespace so nothing here is tied to any
 particular organisation's naming.
 """
 import json
+import os
 import re
 import threading
 import time
@@ -112,6 +113,7 @@ def effective_max(group_name: str, configured_max: int) -> int:
 def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, Credential]:
     """Merge YAML-configured credentials with database-configured credentials."""
     from pathlib import Path
+    host_home = os.getenv("HOST_HOME", "/home/runner")
     result = dict(base_credentials)
     for row in database.list_credential_configs():
         if not row.get("is_active", True):
@@ -123,7 +125,7 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
                 env_vars = json.loads(env_vars)
             except Exception:
                 env_vars = {}
-        source_path = row["source"]
+        source_path = (row.get("source") or f"/home/runner/.credentials/{name}").replace("${HOST_HOME}", host_home)
         if row.get("has_content"):
             try:
                 full_row = database.get_credential_config(name, include_secret=True)

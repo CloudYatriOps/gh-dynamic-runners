@@ -60,10 +60,8 @@ services:
       - ${LOG_HOST_PATH:-./logs}:/app/logs
       - ./secrets:/run/secrets:ro
       - ../../config:/app/config:ro
-      # docker-py resolves registry auth from $HOME/.docker/config.json, not
-      # from any host-level `docker login`. Without this, containers.run()
-      # in runners.py fails to pull private ghcr.io/winfosolutions images.
       - ./secrets/docker-config.json:/home/controller/.docker/config.json:ro
+      - ${HOST_HOME:-/home/runner}:${HOST_HOME:-/home/runner}:ro
     security_opt:
       - no-new-privileges:true
     read_only: true

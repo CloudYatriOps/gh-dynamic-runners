@@ -9,7 +9,7 @@ import json
 from datetime import datetime, timezone
 
 from docker.errors import ImageNotFound
-from flask import Blueprint, abort, jsonify, request
+from flask import Blueprint, abort, jsonify, redirect, request
 
 from app import database, execution_log
 from app.metrics import RUNNER_FAILURES, WEBHOOKS
@@ -25,6 +25,12 @@ def verify_signature(body: bytes, supplied: str, secret: str = "") -> bool:
     secret = secret or settings().webhook_secret
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, supplied)
+
+
+@bp.get("/github/webhook")
+def github_webhook_get():
+    """Redirect browser GET requests away from webhook ingress to the control plane."""
+    return redirect("/", code=302)
 
 
 @bp.post("/github/webhook")

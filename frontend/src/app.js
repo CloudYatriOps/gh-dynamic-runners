@@ -1,33 +1,65 @@
 'use strict';
 
-// Operator console. Zero external npm dependencies.
-// Admin session token is held in sessionStorage only (never in localStorage).
+// Operator Console. Zero external npm dependencies.
+// Admin session token is held in sessionStorage only.
 
 const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => document.querySelectorAll(sel);
 const TOKEN_KEY = 'gh-dynamic-runners.auth-token';
 const USER_KEY = 'gh-dynamic-runners.auth-user';
+const ROLE_KEY = 'gh-dynamic-runners.auth-role';
+
+// App State
+let currentUser = 'admin';
+let currentUserRole = 'admin';
+let currentView = 'dashboard';
+let runnerFilterQuery = '';
+let execFilterState = '';
+let execFilterQuery = '';
+let configActiveTab = 'profiles';
+let credInputMode = 'path';
+let selectedCredContent = null;
+let selectedCredFileName = null;
+let selectedCredFileType = null;
+let auditFilterQuery = '';
 
 function getToken() {
   try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
 }
-function setToken(value, username = '') {
+
+function setSession(token, username = '', role = 'admin') {
   try {
-    if (value) {
-      sessionStorage.setItem(TOKEN_KEY, value);
+    if (token) {
+      sessionStorage.setItem(TOKEN_KEY, token);
       if (username) sessionStorage.setItem(USER_KEY, username);
+      if (role) sessionStorage.setItem(ROLE_KEY, role);
+      currentUser = username || 'admin';
+      currentUserRole = role || 'admin';
     } else {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(USER_KEY);
+      sessionStorage.removeItem(ROLE_KEY);
+      currentUser = '';
+      currentUserRole = 'read';
     }
   } catch { /* private mode */ }
 }
-function getStoredUser() {
-  try { return sessionStorage.getItem(USER_KEY) || 'admin'; } catch { return 'admin'; }
+
+function initStoredSession() {
+  try {
+    currentUser = sessionStorage.getItem(USER_KEY) || 'admin';
+    currentUserRole = sessionStorage.getItem(ROLE_KEY) || 'admin';
+  } catch {
+    currentUser = 'admin';
+    currentUserRole = 'admin';
+  }
 }
 
 async function api(path, options = {}) {
   const headers = Object.assign({}, options.headers);
-  if (options.body) headers['Content-Type'] = 'application/json';
+  if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
   const t = getToken();
   if (t) headers['Authorization'] = `Bearer ${t}`;
 
@@ -38,9 +70,8 @@ async function api(path, options = {}) {
 
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith('/api/auth/login')) {
-      // Session expired or unauthenticated
-      setToken('');
-      showLoginView('Your session has expired (1-hour limit). Please sign in again.');
+      setSession('');
+      showLoginView('Your session has expired. Please sign in again.');
     }
     const err = new Error((body && (body.detail || body.message || body.error)) || `HTTP ${response.status}`);
     err.status = response.status;
@@ -57,7 +88,10 @@ const STATE_PILL = {
   provisioning: 'pill-warn', starting: 'pill-warn', running: 'pill-run',
   completed: 'pill-ok', failed: 'pill-err', idle: 'pill-unknown',
   stale: 'pill-warn', cleanup: 'pill-unknown', ok: 'pill-ok', degraded: 'pill-warn',
+  available: 'pill-ok', missing: 'pill-err', inaccessible: 'pill-warn',
+  active: 'pill-ok', disabled: 'pill-unknown',
 };
+
 const pill = (state) => `<span class="pill ${STATE_PILL[state] || 'pill-unknown'}">${esc(state)}</span>`;
 
 function when(value) {
@@ -65,6 +99,7 @@ function when(value) {
   const d = new Date(value);
   return isNaN(d) ? esc(value) : d.toLocaleString();
 }
+
 function duration(seconds) {
   if (seconds == null) return '—';
   const s = Number(seconds);
@@ -74,7 +109,7 @@ function duration(seconds) {
 }
 
 function table(columns, rows, rowAttrs) {
-  if (!rows || !rows.length) return '<p class="muted">Nothing to show yet.</p>';
+  if (!rows || !rows.length) return '<div class="empty-state"><p class="muted">No records found matching current criteria.</p></div>';
   const head = columns.map((c) => `<th>${esc(c.label)}</th>`).join('');
   const body = rows.map((row) => {
     const attrs = rowAttrs ? rowAttrs(row) : '';
@@ -88,10 +123,7 @@ function table(columns, rows, rowAttrs) {
 
 const views = {};
 
-let runnerFilterQuery = '';
-let configActiveTab = 'profiles';
-let credInputMode = 'upload';
-
+// 1. Dashboard View
 views.dashboard = async () => {
   const [data, status, execData] = await Promise.all([
     api('/api/dashboard'),
@@ -99,15 +131,17 @@ views.dashboard = async () => {
     api('/api/executions?limit=5'),
   ]);
 
-  const activeCount = (data.runners || []).filter((r) => r.status === 'running').length;
+  const activeCount = (data.runners || []).filter((r) => r.status === 'running' || r.status === 'provisioning').length;
   const maxTotal = (status.config && status.config.max_runners_total) || 10;
+  const availableCap = Math.max(0, maxTotal - activeCount);
+
   const cards = [
-    ['Active Runners', activeCount, '⚡'],
-    ['Running Jobs', data.running || 0, '▶️'],
-    ['Queued Jobs', data.queued || 0, '⏳'],
-    ['Completed (24h)', data.completed || 0, '✓'],
-    ['Failed (24h)', data.failed || 0, '✗'],
-    ['Capacity Usage', `${activeCount} / ${maxTotal}`, '📊'],
+    { label: 'Active Runners', val: activeCount, icon: '⚡', highlight: activeCount > 0 ? 'accent' : '' },
+    { label: 'Running Jobs', val: data.running || 0, icon: '▶️', highlight: '' },
+    { label: 'Available Capacity', val: availableCap, icon: '🛡️', highlight: 'ok' },
+    { label: 'Executions (24h)', val: (data.completed || 0) + (data.failed || 0), icon: '📋', highlight: '' },
+    { label: 'Successful Jobs', val: data.completed || 0, icon: '✓', highlight: 'ok' },
+    { label: 'Failed Jobs', val: data.failed || 0, icon: '✗', highlight: data.failed > 0 ? 'err' : '' },
   ];
 
   const dep = (name, ok, detail) =>
@@ -115,19 +149,22 @@ views.dashboard = async () => {
 
   return `
     <div class="cards">
-      ${cards.map(([k, n, icon]) => `
-        <div class="card">
+      ${cards.map((c) => `
+        <div class="card ${c.highlight ? 'card-' + c.highlight : ''}">
           <div style="display:flex; justify-content:space-between; align-items:center;">
-            <span style="font-size:1.2rem;">${icon}</span>
-            <div class="n">${esc(n ?? 0)}</div>
+            <span class="card-icon">${c.icon}</span>
+            <div class="n">${esc(c.val)}</div>
           </div>
-          <div class="k">${esc(k)}</div>
+          <div class="k">${esc(c.label)}</div>
         </div>
       `).join('')}
     </div>
 
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:1.5rem;">
-      <h2>Active Ephemeral Runners</h2>
+    <div class="section-head" style="margin-top:2rem;">
+      <div>
+        <h2>Active Ephemeral Runners</h2>
+        <p class="muted small">Live ephemeral runner containers dynamically provisioned on host winfodevops01.</p>
+      </div>
       <button type="button" class="ghost btn-sm" id="dash-view-runners-btn">View All Runners →</button>
     </div>
     ${table([
@@ -138,9 +175,15 @@ views.dashboard = async () => {
       { label: 'Status', key: 'status', render: (r) => pill(r.status) },
       { label: 'Job / Repository', key: 'repository', render: (r) => r.repository ? `${esc(r.repository)} ${r.job_name ? `<span class="muted">(${esc(r.job_name)})</span>` : ''}` : '<span class="muted">—</span>' },
       { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '—' },
-    ], (data.runners || []).slice(0, 8), (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '')}
+    ], (data.runners || []).slice(0, 5), (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '')}
 
-    <h2>Recent Job Executions</h2>
+    <div class="section-head" style="margin-top:2rem;">
+      <div>
+        <h2>Recent Job Executions</h2>
+        <p class="muted small">Latest workflow jobs handled by the controller plane.</p>
+      </div>
+      <button type="button" class="ghost btn-sm" id="dash-view-execs-btn">View All Executions →</button>
+    </div>
     ${table([
       { label: 'Execution ID', key: 'execution_id', render: (r) => `<span class="mono">${esc((r.execution_id || '').slice(0, 12))}</span>` },
       { label: 'State', key: 'state', render: (r) => pill(r.state) },
@@ -152,19 +195,25 @@ views.dashboard = async () => {
       { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
     ], (execData.executions || []).slice(0, 5), (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`)}
 
-    <h2>Platform Health & Dependencies</h2>
+    <div class="section-head" style="margin-top:2rem;">
+      <div>
+        <h2>System Health & Infrastructure</h2>
+        <p class="muted small">Runtime services, authentication credentials, and daemon status.</p>
+      </div>
+    </div>
     <dl class="kv">
-      ${dep('GitHub App Authentication', status.github_app && status.github_app.connected, status.github_app && status.github_app.error)}
-      ${dep('PostgreSQL Database', status.database && status.database.connected, `schema v${status.database && status.database.schema_version}`)}
-      ${dep('Docker Engine Host', status.docker && status.docker.available, '')}
-      ${dep('Runner Catalog Model', status.config && status.config.loaded, status.config && status.config.error)}
-      <dt>Dynamic Runner Tag</dt><dd><span class="tag-pill">${esc(status.config && status.config.dynamic_label)}</span></dd>
-      <dt>Default Runner Group</dt><dd><strong>${esc((status.config && status.config.default_group) || 'winfo-rg')}</strong></dd>
-      <dt>Effective Total Max Capacity</dt><dd><strong>${esc(status.config && status.config.max_runners_total)}</strong> runners</dd>
+      ${dep('GitHub App API Authentication', status.github_app && status.github_app.connected, status.github_app && status.github_app.error)}
+      ${dep('PostgreSQL Database', status.database && status.database.connected, `Schema v${status.database && status.database.schema_version}`)}
+      ${dep('Docker Daemon Engine', status.docker && status.docker.available, 'Socket reachable')}
+      ${dep('Runner Configuration Model', status.config && status.config.loaded, status.config && status.config.error)}
+      <dt>Dynamic Capability Tag</dt><dd><span class="tag-pill">${esc((status.config && status.config.dynamic_label) || 'winfo-runner')}</span></dd>
+      <dt>Default Target Runner Group</dt><dd><strong>${esc((status.config && status.config.default_group) || 'winfo-rg')}</strong></dd>
+      <dt>Maximum Platform Concurrency</dt><dd><strong>${esc(status.config && status.config.max_runners_total)}</strong> concurrent runners</dd>
     </dl>
   `;
 };
 
+// 2. Runners View
 views.runners = async () => {
   const data = await api('/api/runners');
   if (!data.available) return '<p class="muted">Docker daemon is unavailable, so live runners cannot be listed.</p>';
@@ -185,11 +234,13 @@ views.runners = async () => {
 
   return `
     <div class="table-toolbar">
-      <div>
-        <h2>Active Ephemeral Runners</h2>
-        <p class="muted small">Live ephemeral runner containers dynamically provisioned on winfodevops01.</p>
+      <div class="search-box">
+        <span class="search-icon">🔍</span>
+        <input type="search" id="runner-search-filter" class="table-search" placeholder="Search runners by name, user, group, tags…" value="${esc(runnerFilterQuery)}">
       </div>
-      <input type="search" id="runner-search-filter" class="table-search" placeholder="Filter runners by name, user, group, tags…" value="${esc(runnerFilterQuery)}">
+      <div class="stats-summary muted small">
+        Showing <strong>${filtered.length}</strong> of <strong>${allRunners.length}</strong> active runners
+      </div>
     </div>
 
     ${table([
@@ -198,6 +249,7 @@ views.runners = async () => {
       { label: 'Runner Group', key: 'group', render: (r) => `<span class="pill pill-run">${esc(r.group || 'winfo-rg')}</span>` },
       { label: 'Requested Tags', key: 'labels', render: (r) => (r.labels && r.labels.length) ? r.labels.map((l) => `<span class="tag-pill">${esc(l)}</span>`).join(' ') : '<span class="tag-pill">winfo-runner</span>' },
       { label: 'Status', key: 'status', render: (r) => pill(r.status) },
+      { label: 'Type', key: 'type', render: () => '<span class="pill pill-ok">Dynamic Ephemeral</span>' },
       { label: 'Repository / Job', key: 'repository', render: (r) => r.repository ? `${esc(r.repository)} ${r.job_name ? `<span class="muted">(${esc(r.job_name)})</span>` : ''}` : '<span class="muted">—</span>' },
       { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '—' },
       { label: 'Duration', key: 'created_at', render: (r) => r.created_at ? duration(Math.max(0, Math.floor((Date.now() / 1000) - Number(r.created_at)))) : '—' },
@@ -205,19 +257,29 @@ views.runners = async () => {
   `;
 };
 
+// 3. Executions View
 views.executions = async () => {
   const url = execFilterState ? `/api/executions?limit=100&state=${encodeURIComponent(execFilterState)}` : '/api/executions?limit=100';
   const data = await api(url);
-  const executions = data.executions || [];
+  let executions = data.executions || [];
+
+  if (execFilterQuery) {
+    const q = execFilterQuery.toLowerCase();
+    executions = executions.filter((e) =>
+      (e.execution_id || '').toLowerCase().includes(q) ||
+      (e.repository || '').toLowerCase().includes(q) ||
+      (e.workflow_name || '').toLowerCase().includes(q) ||
+      (e.job_name || '').toLowerCase().includes(q) ||
+      (e.actor || '').toLowerCase().includes(q) ||
+      (e.runner_name || '').toLowerCase().includes(q) ||
+      (e.runner_group || '').toLowerCase().includes(q)
+    );
+  }
 
   const filterStates = ['', 'running', 'provisioning', 'completed', 'failed'];
 
   return `
     <div class="table-toolbar">
-      <div>
-        <h2>Workflow Job Executions</h2>
-        <p class="muted small">Complete execution history, routing decisions, and container logs.</p>
-      </div>
       <div class="filter-btn-group">
         ${filterStates.map((st) => `
           <button type="button" class="filter-state-btn ${execFilterState === st ? 'active' : ''}" data-state="${esc(st)}">
@@ -225,828 +287,763 @@ views.executions = async () => {
           </button>
         `).join('')}
       </div>
+      <div class="search-box">
+        <span class="search-icon">🔍</span>
+        <input type="search" id="exec-search-filter" class="table-search" placeholder="Search by repository, workflow, execution ID, actor…" value="${esc(execFilterQuery)}">
+      </div>
     </div>
 
     ${table([
-      { label: 'Execution ID', key: 'execution_id', render: (r) => `<span class="mono">${esc((r.execution_id || '').slice(0, 12))}</span>` },
+      { label: 'Execution ID', key: 'execution_id', render: (r) => `<span class="mono"><strong>${esc((r.execution_id || '').slice(0, 12))}</strong></span>` },
       { label: 'State', key: 'state', render: (r) => pill(r.state) },
       { label: 'Requester', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">👤 @${esc(r.actor)}</span>` : '<span class="muted">—</span>' },
       { label: 'Repository', key: 'repository' },
       { label: 'Workflow', key: 'workflow_name' },
       { label: 'Job Name', key: 'job_name' },
       { label: 'Runner Group', key: 'runner_group', render: (r) => `<span class="pill pill-run">${esc(r.runner_group || 'winfo-rg')}</span>` },
-      { label: 'Runner Name', key: 'runner_name', render: (r) => r.runner_name ? `<span class="mono small">${esc(r.runner_name)}</span>` : '<span class="muted">—</span>' },
-      { label: 'Created', key: 'created_at', render: (r) => when(r.created_at) },
+      { label: 'Provisioned Runner', key: 'runner_name', render: (r) => r.runner_name ? `<span class="mono small">${esc(r.runner_name)}</span>` : '<span class="muted">—</span>' },
+      { label: 'Started', key: 'created_at', render: (r) => when(r.created_at) },
       { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
     ], executions, (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`)}
   `;
 };
 
+// 4. Configuration View
 views.config = async () => {
-  const [cfg, credsData, profilesData] = await Promise.all([
+  const [cfg, credsData, profilesData, capacityData] = await Promise.all([
     api('/api/config'),
     api('/api/credentials'),
     api('/api/profiles'),
+    api('/api/config/capacity'),
   ]);
 
   const isAdmin = currentUserRole === 'admin';
   const profilesList = (profilesData && profilesData.profiles) || cfg.profiles || [];
+  const credentialsList = (credsData && credsData.credentials) || [];
+  const groupsList = (cfg.configured_groups || []).map((gName) => {
+    const gObj = (cfg.groups && cfg.groups[gName]) || {};
+    const override = capacityData && capacityData.overrides && capacityData.overrides[gName];
+    return {
+      name: gName,
+      profile: gObj.profile || 'base',
+      max_runners: gObj.max_runners != null ? gObj.max_runners : 5,
+      effective_max: override ? override.max_runners : (gObj.max_runners != null ? gObj.max_runners : 5),
+      has_override: Boolean(override),
+    };
+  });
 
-  // Tab Navigation
+  const activeProfiles = profilesList.filter((p) => p.is_active !== false).length;
+  const disabledProfiles = profilesList.filter((p) => p.is_active === false).length;
+  const configuredCreds = credentialsList.length;
+  const availableCreds = credentialsList.filter((c) => c.available).length;
+  const maxConcurrency = (capacityData && capacityData.overrides && capacityData.overrides['global'])
+    ? capacityData.overrides['global'].max_runners
+    : (cfg.max_runners_total || 10);
+
+  // Top Overview Metric Cards
+  const overviewCards = `
+    <div class="cards" style="margin-bottom:1.5rem;">
+      <div class="card card-accent">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">⚡</span>
+          <div class="n">${activeProfiles}</div>
+        </div>
+        <div class="k">Active Profiles</div>
+      </div>
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">🏷️</span>
+          <div class="n">${groupsList.length}</div>
+        </div>
+        <div class="k">Runner Groups</div>
+      </div>
+      <div class="card card-ok">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">📊</span>
+          <div class="n">${maxConcurrency}</div>
+        </div>
+        <div class="k">Max Concurrency</div>
+      </div>
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">🔐</span>
+          <div class="n">${configuredCreds}</div>
+        </div>
+        <div class="k">Configured Credentials</div>
+      </div>
+      <div class="card ${availableCreds === configuredCreds ? 'card-ok' : 'card-warn'}">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">✓</span>
+          <div class="n">${availableCreds} / ${configuredCreds}</div>
+        </div>
+        <div class="k">Available on Host</div>
+      </div>
+      <div class="card ${disabledProfiles > 0 ? 'card-warn' : ''}">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">⏸️</span>
+          <div class="n">${disabledProfiles}</div>
+        </div>
+        <div class="k">Disabled Profiles</div>
+      </div>
+    </div>
+  `;
+
+  // Subnav Tabs
   const navTabs = `
     <div class="subnav-tabs">
-      <button type="button" class="${configActiveTab === 'profiles' ? 'active' : ''}" data-config-tab="profiles">Runner Profiles & Tags</button>
-      <button type="button" class="${configActiveTab === 'groups' ? 'active' : ''}" data-config-tab="groups">Runner Groups & Limits</button>
-      <button type="button" class="${configActiveTab === 'credentials' ? 'active' : ''}" data-config-tab="credentials">Runner Credentials & Mounts</button>
+      <button type="button" class="${configActiveTab === 'profiles' ? 'active' : ''}" data-config-tab="profiles">
+        1. Runner Profiles & Tags (${profilesList.length})
+      </button>
+      <button type="button" class="${configActiveTab === 'groups' ? 'active' : ''}" data-config-tab="groups">
+        2. Runner Groups & Capacity (${groupsList.length})
+      </button>
+      <button type="button" class="${configActiveTab === 'credentials' ? 'active' : ''}" data-config-tab="credentials">
+        3. Credentials & Mounts (${credentialsList.length})
+      </button>
     </div>
   `;
 
+  // Tab 1: Runner Profiles & Tags
+  let tabContent = '';
   if (configActiveTab === 'profiles') {
-    const profilesTable = table([
-      { label: 'Profile Name', key: 'name', render: (p) => `<strong>${esc(p.name)}</strong>` },
-      { label: 'Status', key: 'is_active', render: (p) => `<span class="pill ${p.is_active !== false ? 'pill-ok' : 'pill-warn'}">${p.is_active !== false ? 'Active' : 'Disabled'}</span>` },
-      { label: 'Target Runner Group', key: 'runner_group', render: (p) => `<span class="pill pill-run">${esc(p.runner_group || 'winfo-rg')}</span>` },
-      { label: 'Workflow Tags', key: 'runner_tags', render: (p) => (p.runner_tags && p.runner_tags.length) ? p.runner_tags.map((t) => `<span class="tag-pill">${esc(t)}</span>`).join(' ') : '<span class="tag-pill">winfo-runner</span>' },
-      { label: 'Container Image', key: 'image', render: (p) => `<span class="mono">${esc(p.image)}</span>` },
-      { label: 'Resources', key: 'cpu_limit', render: (p) => `${p.cpu_limit} CPU · ${esc(p.memory_limit || '2g')}` },
-      { label: 'Required Credentials', key: 'required_credentials', render: (p) => (p.required_credentials && p.required_credentials.length) ? p.required_credentials.join(', ') : '<span class="muted">none</span>' },
-      { label: 'Actions', key: 'name', render: (p) => isAdmin ? `
-        <div style="display:flex; gap:0.4rem;">
-          <button type="button" class="ghost btn-sm edit-profile-btn" data-name="${esc(p.name)}" data-group="${esc(p.runner_group || 'winfo-rg')}" data-tags="${esc((p.runner_tags || []).join(', '))}" data-image="${esc(p.image)}" data-cpu="${esc(p.cpu_limit)}" data-mem="${esc(p.memory_limit)}" data-creds="${esc((p.required_credentials || []).join(', '))}" data-active="${p.is_active !== false}">Edit</button>
-          <button type="button" class="ghost btn-sm toggle-profile-btn" data-name="${esc(p.name)}" data-active="${p.is_active !== false}">${p.is_active !== false ? 'Disable' : 'Enable'}</button>
-          ${p.name !== 'base' ? `<button type="button" class="danger btn-sm delete-profile-btn" data-name="${esc(p.name)}">Delete</button>` : ''}
+    tabContent = `
+      <div class="section-card">
+        <div class="section-card-head">
+          <div>
+            <h3>Runner Profiles & Tag Catalogs</h3>
+            <p class="muted small">Workflow authors specify capability tags in <code>runs-on</code>. The controller resolves tags to the matching profile and JIT runner group deterministically.</p>
+          </div>
+          ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-profile">+ Add Runner Profile</button>` : ''}
         </div>
-      ` : '<span class="muted small">Read-only</span>' },
-    ], profilesList);
 
-    const profileForm = isAdmin ? `
-      <form id="profile-form" class="styled-box" style="margin-top:2rem;">
-        <h3 id="profile-form-title">Add / Update Runner Profile</h3>
-        <p class="muted small">Profiles configure runner images, resource limits, target runner groups, and workflow self-hosted tags.</p>
-        <div class="form-grid-2">
-          <div class="field-group">
-            <label for="prof-name">Profile Name (e.g. oci-runner, k8s-builder)</label>
-            <input id="prof-name" name="name" placeholder="oci-runner" required pattern="^[a-zA-Z0-9_-]+$">
-          </div>
-          <div class="field-group">
-            <label for="prof-group">Target Runner Group (e.g. winfo-rg)</label>
-            <input id="prof-group" name="runner_group" value="winfo-rg" required>
-          </div>
-        </div>
-        <div class="form-grid-2">
-          <div class="field-group">
-            <label for="prof-tags">Workflow Runner Tags (comma-separated, e.g. winfo-runner, oci, terraform)</label>
-            <input id="prof-tags" name="runner_tags" placeholder="winfo-runner, oci, terraform" required>
-          </div>
-          <div class="field-group">
-            <label for="prof-image">Container Image</label>
-            <input id="prof-image" name="image" value="ghcr.io/winfosolutions/runner-base:latest" required>
-          </div>
-        </div>
-        <div class="form-grid-2">
-          <div class="field-group">
-            <label for="prof-cpu">CPU Limit (cores)</label>
-            <input id="prof-cpu" name="cpu_limit" type="number" step="0.25" min="0.25" max="32" value="1.0" required>
-          </div>
-          <div class="field-group">
-            <label for="prof-mem">Memory Limit (e.g. 2g, 4g, 8g)</label>
-            <input id="prof-mem" name="memory_limit" value="2g" required pattern="^[0-9]+[mMgG]$">
-          </div>
-        </div>
-        <div class="field-group">
-          <label for="prof-creds">Required Credentials (comma-separated names e.g. oci, aws)</label>
-          <input id="prof-creds" name="required_credentials" placeholder="oci">
-        </div>
-        <div class="field-group">
-          <label class="radio-label">
-            <input type="checkbox" id="prof-active" name="is_active" checked>
-            Enable Runner Profile & Tags for Workflows
-          </label>
-        </div>
-        <div class="form-actions">
-          <button class="primary" type="submit">Save Runner Profile</button>
-          <button class="ghost" type="button" id="prof-reset-btn">Clear</button>
-          <span id="profile-msg" class="msg"></span>
-        </div>
-      </form>
-    ` : '';
-
-    return `
-      ${navTabs}
-      <h2>Runner Profiles & Tag Catalogs</h2>
-      <p class="muted small">Define runner configurations and map standard workflow tags to runner groups.</p>
-      ${profilesTable}
-      ${profileForm}
-    `;
-  }
-
-  if (configActiveTab === 'groups') {
-    const groupsRows = (cfg.groups || []).map((g) => {
-      const override = (cfg.capacity_overrides || {})[g.name];
-      const maxVal = override ? override.max_runners : g.max_runners;
-      return {
-        group: g.name,
-        profile: g.profile,
-        effective_max: maxVal,
-        is_overridden: !!override,
-        raw_group: g,
-      };
-    });
-
-    const groupsTable = table([
-      { label: 'Runner Group', key: 'group', render: (r) => `<strong>${esc(r.group)}</strong>` },
-      { label: 'Assigned Profile', key: 'profile', render: (r) => `<span class="pill pill-unknown">${esc(r.profile)}</span>` },
-      { label: 'Effective Max Runners', key: 'effective_max', render: (r) => `<strong>${esc(r.effective_max)}</strong> ${r.is_overridden ? '<span class="pill pill-warn">Override</span>' : '<span class="pill pill-ok">Configured</span>'}` },
-      { label: 'Actions', key: 'group', render: (r) => isAdmin ? `
-        <button type="button" class="ghost btn-sm edit-group-cap" data-group="${esc(r.group)}" data-max="${esc(r.effective_max)}">Edit Limit</button>
-        ${r.is_overridden ? `<button type="button" class="danger btn-sm delete-group-cap" data-group="${esc(r.group)}">Reset to Default</button>` : ''}
-      ` : '<span class="muted small">Read-only</span>' },
-    ], groupsRows);
-
-    return `
-      ${navTabs}
-      <h2>Runner Groups & Capacity Limits</h2>
-      <p class="muted small">Manage runner groups and concurrency limits. Concurrency limits are strictly enforced during provisioning.</p>
-      
-      <div class="cards" style="margin-bottom:1.5rem;">
-        <div class="card">
-          <div class="n">${esc(cfg.effective_max_runners_total)}</div>
-          <div class="k">Global Concurrency Ceiling</div>
-          ${isAdmin ? `<button type="button" class="ghost btn-sm" id="edit-global-cap-btn" data-current="${esc(cfg.effective_max_runners_total)}" style="margin-top:0.5rem;">Edit Global Limit</button>` : ''}
-        </div>
-        <div class="card">
-          <div class="n">${esc(cfg.defaults.max_runners)}</div>
-          <div class="k">Default Per-Group Max</div>
-        </div>
+        ${table([
+          { label: 'Profile Name', key: 'name', render: (p) => `<span class="mono"><strong>${esc(p.name)}</strong></span>` },
+          { label: 'Workflow Runner Tags', key: 'runner_tags', render: (p) => (p.runner_tags && p.runner_tags.length) ? p.runner_tags.map((t) => `<span class="tag-pill">${esc(t)}</span>`).join(' ') : '<span class="muted">—</span>' },
+          { label: 'Target Runner Group', key: 'runner_group', render: (p) => `<span class="pill pill-run">${esc(p.runner_group || 'winfo-rg')}</span>` },
+          { label: 'Container Image', key: 'image', render: (p) => `<span class="mono small">${esc(p.image)}</span>` },
+          { label: 'Resources', key: 'cpu_limit', render: (p) => `${esc(p.cpu_limit || 1.0)} CPU / ${esc(p.memory_limit || '2g')}` },
+          { label: 'Required Credentials', key: 'required_credentials', render: (p) => (p.required_credentials && p.required_credentials.length) ? p.required_credentials.map((c) => `<span class="tag-pill tag-cred">${esc(c)}</span>`).join(' ') : '<span class="muted">—</span>' },
+          { label: 'Status', key: 'is_active', render: (p) => p.is_active !== false ? '<span class="pill pill-ok">Active</span>' : '<span class="pill pill-err">Disabled</span>' },
+          {
+            label: 'Actions', key: 'name', render: (p) => {
+              if (!isAdmin) return '<span class="muted">Read-Only</span>';
+              return `
+                <div class="btn-group">
+                  <button type="button" class="ghost btn-xs edit-prof-btn"
+                    data-name="${esc(p.name)}"
+                    data-group="${esc(p.runner_group || 'winfo-rg')}"
+                    data-tags="${esc((p.runner_tags || []).join(', '))}"
+                    data-image="${esc(p.image)}"
+                    data-cpu="${esc(p.cpu_limit || 1.0)}"
+                    data-mem="${esc(p.memory_limit || '2g')}"
+                    data-creds="${esc((p.required_credentials || []).join(', '))}"
+                    data-active="${p.is_active !== false}">Edit</button>
+                  <button type="button" class="ghost btn-xs toggle-prof-btn"
+                    data-name="${esc(p.name)}"
+                    data-active="${p.is_active !== false}">${p.is_active !== false ? 'Disable' : 'Enable'}</button>
+                  ${p.name !== 'base' ? `<button type="button" class="danger btn-xs delete-prof-btn" data-name="${esc(p.name)}">Delete</button>` : ''}
+                </div>
+              `;
+            }
+          },
+        ], profilesList)}
       </div>
+    `;
+  } else if (configActiveTab === 'groups') {
+    // Tab 2: Runner Groups & Capacity
+    tabContent = `
+      <div class="section-card">
+        <div class="section-card-head">
+          <div>
+            <h3>Runner Groups & Capacity Limits</h3>
+            <p class="muted small">Manage concurrency limits per GitHub runner group. Overrides take immediate effect without redeployment.</p>
+          </div>
+        </div>
 
-      <h2>Configured Runner Groups</h2>
-      ${groupsTable}
+        <div style="margin-bottom:1.5rem; padding:1.25rem; background:var(--surface-raised); border:1px solid var(--border); border-radius:var(--radius); display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <strong>Global Platform Concurrency Limit</strong>
+            <p class="muted small" style="margin:0.25rem 0 0;">Total simultaneous dynamic runners allowed across all runner groups.</p>
+          </div>
+          <div style="display:flex; align-items:center; gap:1rem;">
+            <span style="font-size:1.4rem; font-weight:700;">${maxConcurrency}</span>
+            ${isAdmin ? `<button type="button" class="primary btn-sm edit-limit-btn" data-scope="global" data-max="${maxConcurrency}">Edit Global Limit</button>` : ''}
+          </div>
+        </div>
+
+        ${table([
+          { label: 'Runner Group', key: 'name', render: (g) => `<strong>${esc(g.name)}</strong>` },
+          { label: 'Assigned Profile', key: 'profile', render: (g) => `<span class="mono">${esc(g.profile)}</span>` },
+          { label: 'Configured Max', key: 'max_runners', render: (g) => `${esc(g.max_runners)} runners` },
+          { label: 'Effective Max Limit', key: 'effective_max', render: (g) => `<strong>${esc(g.effective_max)} runners</strong>` },
+          { label: 'Limit Source', key: 'has_override', render: (g) => g.has_override ? '<span class="pill pill-warn">Override Active</span>' : '<span class="pill pill-ok">Configured Default</span>' },
+          {
+            label: 'Actions', key: 'name', render: (g) => {
+              if (!isAdmin) return '<span class="muted">Read-Only</span>';
+              return `
+                <div class="btn-group">
+                  <button type="button" class="ghost btn-xs edit-limit-btn" data-scope="${esc(g.name)}" data-max="${esc(g.effective_max)}">Edit Limit</button>
+                  ${g.has_override ? `<button type="button" class="ghost btn-xs reset-limit-btn" data-scope="${esc(g.name)}">Reset</button>` : ''}
+                </div>
+              `;
+            }
+          },
+        ], groupsList)}
+      </div>
+    `;
+  } else if (configActiveTab === 'credentials') {
+    // Tab 3: Credentials & Mounts
+    tabContent = `
+      <div class="section-card">
+        <div class="section-card-head">
+          <div>
+            <h3>Runner Credentials & Secret Mounts</h3>
+            <p class="muted small">Filesystem and configuration mounts securely injected into runner containers upon provisioning. Secret contents are never shown in plain text.</p>
+          </div>
+          ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-cred">+ Add Runner Credential</button>` : ''}
+        </div>
+
+        ${table([
+          { label: 'Credential Name', key: 'name', render: (c) => `<span class="mono"><strong>${esc(c.name)}</strong></span>` },
+          {
+            label: 'Source Type', key: 'source_type', render: (c) => {
+              if (c.source_type === 'host_path') return '<span class="pill pill-unknown">Remote Host Path</span>';
+              if (c.source_type === 'uploaded') return '<span class="pill pill-ok">Uploaded File</span>';
+              return '<span class="pill pill-run">Pasted Secret</span>';
+            }
+          },
+          { label: 'Host Source Path', key: 'source', render: (c) => `<span class="mono small">${esc(c.source || '—')}</span>` },
+          { label: 'Container Target', key: 'target', render: (c) => `<span class="mono small">${esc(c.target)}</span>` },
+          { label: 'Mode', key: 'mode', render: (c) => `<span class="pill pill-unknown">${esc(c.mode || 'ro')}</span>` },
+          {
+            label: 'Host Availability', key: 'availability_status', render: (c) => {
+              const st = c.availability_status || (c.available ? 'available' : 'missing');
+              if (st === 'available') return '<span class="pill pill-ok">Available</span>';
+              if (st === 'inaccessible') return '<span class="pill pill-warn">Inaccessible / Permission Denied</span>';
+              return '<span class="pill pill-err">Missing on Host</span>';
+            }
+          },
+          {
+            label: 'Used By Profiles', key: 'used_by', render: (c) => {
+              if (!c.used_by || !c.used_by.length) return '<span class="muted">Unassigned</span>';
+              return c.used_by.map((p) => `<span class="tag-pill">${esc(p)}</span>`).join(' ');
+            }
+          },
+          {
+            label: 'Actions', key: 'name', render: (c) => {
+              if (!isAdmin) return '<span class="muted">Read-Only</span>';
+              return `
+                <div class="btn-group">
+                  <button type="button" class="ghost btn-xs edit-cred-btn"
+                    data-name="${esc(c.name)}"
+                    data-target="${esc(c.target)}"
+                    data-mode="${esc(c.mode || 'ro')}"
+                    data-source="${esc(c.source || '')}"
+                    data-source-type="${esc(c.source_type || 'host_path')}"
+                    data-has-content="${Boolean(c.has_content)}"
+                    data-env="${esc(JSON.stringify(c.env || {}))}">Edit / Replace</button>
+                  ${c.origin === 'database' ? `<button type="button" class="danger btn-xs delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : ''}
+                </div>
+              `;
+            }
+          },
+        ], credentialsList)}
+      </div>
     `;
   }
 
-  if (configActiveTab === 'credentials') {
-    const credsTable = table([
-      { label: 'Credential Name', key: 'name', render: (c) => `<strong>${esc(c.name)}</strong>` },
-      { label: 'Container Mount Target', key: 'target', render: (c) => `<span class="mono">${esc(c.target)}</span>` },
-      { label: 'Mode', key: 'mode', render: (c) => `<span class="pill pill-unknown">${esc(c.mode)}</span>` },
-      { label: 'Source Type', key: 'has_content', render: (c) => c.has_content ? `<span class="pill pill-ok">Stored Secret (${esc(c.file_name || 'custom')})</span>` : `<span class="mono small">${esc(c.source || 'Host Mount')}</span>` },
-      { label: 'Host Availability', key: 'available', render: (c) => `<span class="pill ${c.available ? 'pill-ok' : 'pill-err'}">${c.available ? 'Available' : 'Missing'}</span>` },
-      { label: 'Actions', key: 'name', render: (c) => isAdmin ? `
-        <div style="display:flex; gap:0.4rem;">
-          <button type="button" class="ghost btn-sm edit-cred-btn" data-name="${esc(c.name)}" data-target="${esc(c.target)}" data-mode="${esc(c.mode)}" data-source="${esc(c.source || '')}" data-has-content="${!!c.has_content}" data-env='${esc(JSON.stringify(c.env || {}))}'>Edit / Replace</button>
-          ${c.origin === 'database' ? `<button type="button" class="danger btn-sm delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : ''}
-        </div>
-      ` : '<span class="muted small">Read-only</span>' },
-    ], credsData.credentials || []);
-
-    const credForm = isAdmin ? `
-      <form id="credential-form" class="styled-box" style="margin-top:2rem;">
-        <h3 id="cred-form-title">Add / Update Runner Credential Mount</h3>
-        <p class="muted small">Configure secrets, configuration files, and volume mounts into ephemeral runners. Secret contents are encrypted and never shown in the UI.</p>
-        <div class="form-grid-2">
-          <div class="field-group">
-            <label for="cred-name">Credential Name (e.g. oci, aws, kube, custom-certs)</label>
-            <input id="cred-name" name="name" placeholder="custom-auth" required pattern="^[a-zA-Z0-9_-]+$">
-          </div>
-          <div class="field-group">
-            <label for="cred-mode">Mount Mode</label>
-            <select id="cred-mode" name="mode">
-              <option value="ro">ro (Read-Only - Recommended)</option>
-              <option value="rw">rw (Read-Write)</option>
-            </select>
-          </div>
-        </div>
-        <div class="field-group">
-          <label for="cred-target">Container Target Path (Absolute path in runner, e.g. /home/runner/.oci)</label>
-          <input id="cred-target" name="target" placeholder="/home/runner/.oci" required pattern="^/.*$">
-        </div>
-        
-        <div class="field-group">
-          <label>Secret & Mount Input Method</label>
-          <div style="display:flex; gap:1rem; margin-bottom:0.5rem; flex-wrap:wrap;">
-            <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
-              <input type="radio" name="cred-mode-select" value="upload" ${credInputMode === 'upload' ? 'checked' : ''} id="cred-mode-upload">
-              Upload File (Max 2 MB)
-            </label>
-            <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
-              <input type="radio" name="cred-mode-select" value="paste" ${credInputMode === 'paste' ? 'checked' : ''} id="cred-mode-paste">
-              Paste Content
-            </label>
-            <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
-              <input type="radio" name="cred-mode-select" value="path" ${credInputMode === 'path' ? 'checked' : ''} id="cred-mode-path">
-              Remote Server Path (Host File or Directory)
-            </label>
-          </div>
-          <div id="cred-upload-section" ${credInputMode === 'upload' ? '' : 'hidden'}>
-            <input type="file" id="cred-file-input" accept=".pem,.key,.pub,.crt,.cert,.json,.yaml,.yml,.conf,.config,.cfg,.ini,.env,.txt">
-            <p class="muted small" style="margin-top:0.25rem;">Supported formats: .pem, .key, .json, .yaml, .conf, .config, .ini, .env, id_rsa, kubeconfig. Max size: 2 MB.</p>
-          </div>
-          <div id="cred-paste-section" ${credInputMode === 'paste' ? '' : 'hidden'}>
-            <textarea id="cred-paste-content" rows="6" placeholder="Paste PEM private key, JSON configuration, or YAML content here..."></textarea>
-            <p class="muted small" style="margin-top:0.25rem;">Secret contents are stored securely and never visible in GET APIs or UI.</p>
-          </div>
-          <div id="cred-path-section" ${credInputMode === 'path' ? '' : 'hidden'}>
-            <input id="cred-source-path" name="source_path" placeholder="/home/runner/.oci or ${'${HOST_HOME}'}/.oci">
-            <p class="muted small" style="margin-top:0.25rem;">Direct host filesystem path to mount into the runner container.</p>
-          </div>
-        </div>
-
-        <div class="field-group">
-          <label for="cred-env">Environment Variables (JSON object, optional)</label>
-          <input id="cred-env" name="env" placeholder='{"OCI_CONFIG_FILE": "/home/runner/.oci/config"}'>
-        </div>
-        <div class="form-actions">
-          <button class="primary" type="submit">Save Credential Mount</button>
-          <button class="ghost" type="button" id="cred-reset-btn">Clear</button>
-          <span id="credential-msg" class="msg"></span>
-        </div>
-      </form>
-    ` : '';
-
-    return `
-      ${navTabs}
-      <h2>Runner Credentials & Secret Mounts</h2>
-      <p class="muted small">Host secrets and configuration files securely mounted into ephemeral runners.</p>
-      ${credsTable}
-      ${credForm}
-    `;
-  }
-};
-
-views.cleanup = async () => {
-  const data = await api('/api/schedules');
   return `
-    <h2>Idle Runner Cleanup & Schedules</h2>
-    <p class="muted small">Reclaims finished and idle runner containers on the Docker host.</p>
-    
-    <div style="display:flex; gap:1rem; align-items:center; margin-bottom:1.5rem;">
-      <button id="run-now" class="primary" type="button">🧹 Run Cleanup Now</button>
-      <span id="run-now-msg" class="msg"></span>
-    </div>
-
-    <form id="schedule-form" class="styled-box">
-      <h3>Configure Cleanup Schedule</h3>
-      <div class="field-group">
-        <label for="sch-name">Schedule Name</label>
-        <input id="sch-name" name="name" value="idle-runners" required>
-      </div>
-      <div class="form-grid-2">
-        <div class="field-group">
-          <label for="sch-idle">Idle Threshold (seconds)</label>
-          <input id="sch-idle" name="idle_threshold_secs" type="number" min="60" max="86400" value="1800">
-        </div>
-        <div class="field-group">
-          <label for="sch-interval">Run Every (seconds)</label>
-          <input id="sch-interval" name="interval_secs" type="number" min="60" max="86400" value="900">
-        </div>
-      </div>
-      <div class="form-actions">
-        <button class="primary" type="submit">Save Schedule</button>
-        <span id="schedule-msg" class="msg"></span>
-      </div>
-    </form>
-
-    <h2>Active Cleanup Schedules</h2>
-    ${table([
-      { label: 'Schedule Name', key: 'name' },
-      { label: 'Enabled', key: 'enabled', render: (s) => `<span class="pill ${s.enabled ? 'pill-ok' : 'pill-unknown'}">${s.enabled ? 'active' : 'disabled'}</span>` },
-      { label: 'Idle Threshold', key: 'idle_threshold_secs', render: (s) => duration(s.idle_threshold_secs) },
-      { label: 'Interval', key: 'interval_secs', render: (s) => duration(s.interval_secs) },
-      { label: 'Last Run', key: 'last_run_at', render: (s) => when(s.last_run_at) },
-      { label: 'Last Result', key: 'last_result' },
-    ], data.schedules || [])}
-
-    <h2>Recent Cleanup Executions</h2>
-    ${table([
-      { label: 'Schedule', key: 'schedule_name' },
-      { label: 'Executed At', key: 'started_at', render: (r) => when(r.started_at) },
-      { label: 'Containers Removed', key: 'removed_count' },
-      { label: 'Status / Failure', key: 'failure', render: (r) => r.failure ? `<span class="pill pill-err">${esc(r.failure)}</span>` : '<span class="pill pill-ok">clean</span>' },
-    ], data.runs || [])}
+    ${overviewCards}
+    ${navTabs}
+    ${tabContent}
   `;
 };
 
-views.audit = async () => {
-  const data = await api('/api/audit?limit=100');
-  return `
-    <h2>Platform Audit Trail</h2>
-    <p class="muted small">Comprehensive security and provisioning audit logs. Every runner provisioning records the responsible GitHub user actor.</p>
-    ${table([
-      { label: 'Timestamp', key: 'created_at', render: (e) => when(e.created_at) },
-      { label: 'Actor', key: 'actor', render: (e) => e.actor && e.actor !== 'controller' && e.actor !== 'admin_api' ? `<span class="actor-badge">👤 @${esc(e.actor)}</span>` : `<span class="pill pill-unknown">${esc(e.actor)}</span>` },
-      { label: 'Action', key: 'action' },
-      { label: 'Target', key: 'target' },
-      { label: 'Result', key: 'result', render: (e) => pill(e.result || 'ok') },
-      { label: 'Correlation / Exec ID', key: 'correlation_id', render: (e) => e.correlation_id ? `<span class="mono">${esc(e.correlation_id.slice(0, 12))}</span>` : '—' },
-      { label: 'Attribution Details', key: 'detail', render: (e) => {
-        const d = e.detail || {};
-        if (d.workflow || d.repository) {
-          return `<span class="small">${esc(d.repository || '')} · ${esc(d.workflow || '')}</span>`;
-        }
-        return `<span class="muted small">${esc(JSON.stringify(d).slice(0, 40))}…</span>`;
-      } },
-    ], data.events || [], (e) => `class="clickable" data-audit-row='${esc(JSON.stringify(e))}'`)}
-  `;
-};
-
-// --- Execution Detail Drawer ---------------------------------------------
-
-async function openExecution(id) {
-  const drawer = $('#drawer');
-  drawer.hidden = false;
-  $('#drawer-title').textContent = `Execution ${id.slice(0, 12)}`;
-  $('#drawer-body').innerHTML = '<div class="loading-state"><div class="spinner"></div><p class="muted">Loading execution details&hellip;</p></div>';
-
-  try {
-    const [record, logs] = await Promise.all([
-      api(`/api/executions/${encodeURIComponent(id)}`),
-      api(`/api/executions/${encodeURIComponent(id)}/logs`),
-    ]);
-
-    const fields = [
-      ['Execution ID', record.execution_id],
-      ['State', record.state],
-      ['Triggered By Actor', record.actor ? `@${record.actor}` : 'controller'],
-      ['Repository', record.repository],
-      ['Workflow', record.workflow_name],
-      ['Job Name', record.job_name],
-      ['GitHub Job ID', record.github_job_id],
-      ['GitHub Run ID', record.github_run_id],
-      ['Branch / Commit', `${record.head_branch || '—'} @ ${(record.head_sha || '').slice(0, 8) || '—'}`],
-      ['Runner Name', record.runner_name],
-      ['Runner Group', record.runner_group],
-      ['Profile', record.profile],
-      ['Container Image', record.image],
-      ['Labels', (record.labels || []).join(', ')],
-      ['Container ID', record.container_id],
-      ['Queued At', when(record.queued_at || record.created_at)],
-      ['Started At', when(record.started_at)],
-      ['Completed At', when(record.completed_at)],
-      ['Duration', duration(record.duration_seconds)],
-      ['Failure Reason', record.failure_reason || '—'],
-    ];
-
-    const logSections = Object.entries(logs.logs || {})
-      .map(([name, content]) => `<h2>${esc(name.toUpperCase())} Log</h2><pre>${esc(content || '(empty)')}</pre>`)
-      .join('');
-
-    $('#drawer-body').innerHTML = `
-      <dl class="kv">${fields.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v ?? '—')}</dd>`).join('')}</dl>
-      ${logSections}
-    `;
-  } catch (err) {
-    $('#drawer-body').innerHTML = `<p class="msg err">${esc(err.message)}</p>`;
-  }
-}
-
-function openAuditDetail(eventObj) {
-  const drawer = $('#drawer');
-  drawer.hidden = false;
-  $('#drawer-title').textContent = `Audit: ${eventObj.action}`;
-  $('#drawer-body').innerHTML = `
-    <h2>Audit Event Attribution</h2>
-    <dl class="kv">
-      <dt>Event ID</dt><dd>${esc(eventObj.id)}</dd>
-      <dt>Timestamp</dt><dd>${when(eventObj.created_at)}</dd>
-      <dt>Actor</dt><dd><strong>${esc(eventObj.actor)}</strong></dd>
-      <dt>Action</dt><dd>${esc(eventObj.action)}</dd>
-      <dt>Target</dt><dd>${esc(eventObj.target || '—')}</dd>
-      <dt>Result</dt><dd>${esc(eventObj.result || 'ok')}</dd>
-      <dt>Correlation ID</dt><dd class="mono">${esc(eventObj.correlation_id || '—')}</dd>
-    </dl>
-    <h2>Attribution Metadata</h2>
-    <pre>${esc(JSON.stringify(eventObj.detail || {}, null, 2))}</pre>
-  `;
-}
-
-// --- Users View (Admin Only) --------------------------------------------
-
+// 5. Users View
 views.users = async () => {
   const data = await api('/api/users');
+  const users = data.users || [];
+  const isAdmin = currentUserRole === 'admin';
+
+  const totalUsers = users.length;
+  const activeUsers = users.filter((u) => u.is_active !== false).length;
+  const adminUsers = users.filter((u) => u.role === 'admin').length;
+  const readAuditUsers = users.filter((u) => u.role === 'read' || u.role === 'audit').length;
+
+  const roleExplanation = `
+    <div style="margin-top:2rem; padding:1.25rem; background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);">
+      <h4 style="margin-top:0;">Access Role Permissions</h4>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:1rem; margin-top:0.75rem;">
+        <div>
+          <strong>ADMIN</strong>
+          <p class="muted small" style="margin:0.25rem 0 0;">Full administrative control. Can create/edit profiles, tags, capacity limits, credentials, and user accounts.</p>
+        </div>
+        <div>
+          <strong>READ</strong>
+          <p class="muted small" style="margin:0.25rem 0 0;">Operational visibility. Can view live runners, job executions, configuration, and capacity metrics without mutation rights.</p>
+        </div>
+        <div>
+          <strong>AUDIT</strong>
+          <p class="muted small" style="margin:0.25rem 0 0;">Compliance and audit log viewer. Can inspect immutable security event history, provisioning logs, and user access records.</p>
+        </div>
+      </div>
+    </div>
+  `;
+
   return `
-    <h2>User Management & Access Control</h2>
-    <p class="muted small">Create and manage operator accounts with role-based access control (READ, AUDIT, ADMIN). All passwords expire automatically after 1 hour.</p>
+    <div class="cards" style="margin-bottom:1.5rem;">
+      <div class="card card-accent">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">👥</span>
+          <div class="n">${totalUsers}</div>
+        </div>
+        <div class="k">Total Users</div>
+      </div>
+      <div class="card card-ok">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">✓</span>
+          <div class="n">${activeUsers}</div>
+        </div>
+        <div class="k">Active Users</div>
+      </div>
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">🛡️</span>
+          <div class="n">${adminUsers}</div>
+        </div>
+        <div class="k">Administrators</div>
+      </div>
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="card-icon">👁️</span>
+          <div class="n">${readAuditUsers}</div>
+        </div>
+        <div class="k">Read / Audit Users</div>
+      </div>
+    </div>
 
-    <form id="create-user-form" class="styled-box">
-      <h3>Create New Operator Account</h3>
-      <div class="form-grid-2">
-        <div class="field-group">
-          <label for="new-user-username">Username</label>
-          <input id="new-user-username" name="username" placeholder="operator_karan" required pattern="^[a-zA-Z0-9_.-]{3,32}$">
+    <div class="section-card">
+      <div class="section-card-head">
+        <div>
+          <h3>Platform User Accounts</h3>
+          <p class="muted small">Role-based access control (RBAC) management for operators and security auditors.</p>
         </div>
-        <div class="field-group">
-          <label for="new-user-email">Email Address</label>
-          <input id="new-user-email" name="email" type="email" placeholder="karan@winfosolutions.com" required>
-        </div>
+        ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-create-user">+ Create User</button>` : ''}
       </div>
-      <div class="field-group">
-        <label for="new-user-role">Assigned Role</label>
-        <select id="new-user-role" name="role">
-          <option value="read">READ (View Dashboard, Runners, Executions)</option>
-          <option value="audit">AUDIT (READ + View Security Audit Trail)</option>
-          <option value="admin" selected>ADMIN (Full Control: Users, Capacity, Credentials, Schedules)</option>
-        </select>
-      </div>
-      <div class="form-actions">
-        <button class="primary" type="submit">Create User Account</button>
-        <span id="create-user-msg" class="msg"></span>
-      </div>
-    </form>
 
-    <h2>Configured User Accounts</h2>
-    ${table([
-      { label: 'Username', key: 'username', render: (u) => `<strong>${esc(u.username)}</strong>` },
-      { label: 'Email', key: 'email', render: (u) => u.email ? esc(u.email) : '<span class="muted">—</span>' },
-      { label: 'Role', key: 'role', render: (u) => `<span class="user-role-badge role-badge-${esc(u.role)}">${esc(u.role)}</span>` },
-      { label: 'Status', key: 'is_active', render: (u) => `<span class="pill ${u.is_active ? 'pill-ok' : 'pill-err'}">${u.is_active ? 'active' : 'disabled'}</span>` },
-      { label: 'Password Expiry', key: 'password_expires_at', render: (u) => u.password_expires_at ? when(u.password_expires_at) : '<span class="muted">1h default</span>' },
-      { label: 'Last Login', key: 'last_login_at', render: (u) => when(u.last_login_at) },
-      { label: 'Actions', key: 'actions', render: (u) => `
-        <div style="display:flex; gap:0.4rem;">
-          <button class="ghost small admin-reset-pwd-btn" data-username="${esc(u.username)}" type="button" title="Send password reset email">Reset Pwd</button>
-          <button class="ghost small admin-toggle-user-btn" data-username="${esc(u.username)}" data-active="${u.is_active}" type="button">${u.is_active ? 'Disable' : 'Enable'}</button>
-          <button class="ghost small admin-delete-user-btn" data-username="${esc(u.username)}" type="button" style="color:var(--err);" title="Delete user">Delete</button>
-        </div>
-      ` },
-    ], data.users || [])}
+      ${table([
+        { label: 'Username', key: 'username', render: (u) => `<strong>${esc(u.username)}</strong>` },
+        { label: 'Email Address', key: 'email', render: (u) => esc(u.email || '—') },
+        {
+          label: 'Role', key: 'role', render: (u) => {
+            if (u.role === 'admin') return '<span class="pill pill-run">ADMIN</span>';
+            if (u.role === 'audit') return '<span class="pill pill-warn">AUDIT</span>';
+            return '<span class="pill pill-ok">READ</span>';
+          }
+        },
+        { label: 'Status', key: 'is_active', render: (u) => u.is_active !== false ? '<span class="pill pill-ok">Active</span>' : '<span class="pill pill-err">Disabled</span>' },
+        { label: 'Password Expiry', key: 'password_expires_at', render: (u) => u.password_expires_at ? when(u.password_expires_at) : '<span class="muted">Never</span>' },
+        { label: 'Last Login', key: 'last_login_at', render: (u) => when(u.last_login_at) },
+        {
+          label: 'Actions', key: 'username', render: (u) => {
+            if (!isAdmin) return '<span class="muted">Read-Only</span>';
+            return `
+              <div class="btn-group">
+                <button type="button" class="ghost btn-xs admin-reset-pwd-btn" data-username="${esc(u.username)}">Reset Pwd</button>
+                <button type="button" class="ghost btn-xs toggle-user-btn" data-username="${esc(u.username)}" data-active="${u.is_active !== false}">
+                  ${u.is_active !== false ? 'Disable' : 'Enable'}
+                </button>
+                ${u.username !== currentUser ? `<button type="button" class="danger btn-xs delete-user-btn" data-username="${esc(u.username)}">Delete</button>` : ''}
+              </div>
+            `;
+          }
+        },
+      ], users)}
+    </div>
+
+    ${roleExplanation}
   `;
 };
 
-// --- Application Shell & Navigation --------------------------------------
+// 6. Cleanup View
+views.cleanup = async () => {
+  const [data, status] = await Promise.all([
+    api('/api/cleanup'),
+    api('/api/status'),
+  ]);
 
-let currentView = 'dashboard';
-let currentUserRole = 'admin';
+  const isAdmin = currentUserRole === 'admin';
 
-async function checkBootstrapState() {
-  try {
-    const status = await api('/api/auth/bootstrap-status');
-    const bootstrapCard = $('#bootstrap-card');
-    const signinCard = $('#signin-card');
-    if (status && status.needs_bootstrap) {
-      if (bootstrapCard) { bootstrapCard.hidden = false; bootstrapCard.style.display = 'block'; }
-      if (signinCard) { signinCard.hidden = true; signinCard.style.display = 'none'; }
-    } else {
-      if (bootstrapCard) { bootstrapCard.hidden = true; bootstrapCard.style.display = 'none'; }
-      if (signinCard) { signinCard.hidden = false; signinCard.style.display = 'block'; }
-    }
-  } catch {
-    // If endpoint fails, default to standard sign-in card
-    const bootstrapCard = $('#bootstrap-card');
-    const signinCard = $('#signin-card');
-    if (bootstrapCard) { bootstrapCard.hidden = true; bootstrapCard.style.display = 'none'; }
-    if (signinCard) { signinCard.hidden = false; signinCard.style.display = 'block'; }
-  }
-}
+  return `
+    <div class="section-card" style="margin-bottom:1.5rem;">
+      <div class="section-card-head">
+        <div>
+          <h3>Automated Ephemeral Lifecycle Maintenance</h3>
+          <p class="muted small">The controller automatically reaps terminated runner containers, orphan JIT credentials, and stale deliveries.</p>
+        </div>
+        ${isAdmin ? `<button type="button" class="danger btn-sm" id="btn-trigger-cleanup">Run Manual Sweep Now</button>` : ''}
+      </div>
+      <div id="cleanup-msg" class="msg" style="margin-top:0.75rem;"></div>
+    </div>
 
-function showLoginView(message = '') {
-  // Completely hide and remove app view contents
-  const appView = $('#app-view');
-  if (appView) {
-    appView.hidden = true;
-    appView.style.display = 'none';
-  }
-  const loginView = $('#login-view');
-  if (loginView) {
-    loginView.hidden = false;
-    loginView.style.display = 'flex';
-  }
-  const msgEl = $('#login-msg');
-  if (msgEl) {
-    if (message) {
-      msgEl.textContent = message;
-      msgEl.className = 'msg err';
-      msgEl.style.display = 'block';
-    } else {
-      msgEl.textContent = '';
-      msgEl.style.display = 'none';
-    }
-  }
-  checkBootstrapState();
-}
-
-function updateNavForRole(role) {
-  currentUserRole = role || 'read';
-  const roleBadge = $('#current-user-role');
-  if (roleBadge) {
-    roleBadge.textContent = currentUserRole.toUpperCase();
-    roleBadge.className = `user-role-badge role-badge-${currentUserRole}`;
-  }
-
-  // Filter tabs by RBAC
-  const tabConfig = $('button[data-view="config"]');
-  const tabUsers = $('button[data-view="users"]');
-  const tabCleanup = $('button[data-view="cleanup"]');
-  const tabAudit = $('button[data-view="audit"]');
-
-  if (tabConfig) tabConfig.hidden = currentUserRole !== 'admin';
-  if (tabUsers) tabUsers.hidden = currentUserRole !== 'admin';
-  if (tabCleanup) tabCleanup.hidden = currentUserRole !== 'admin';
-  if (tabAudit) tabAudit.hidden = currentUserRole !== 'admin' && currentUserRole !== 'audit';
-}
-
-function showAppView(userRecord = null) {
-  const loginView = $('#login-view');
-  if (loginView) {
-    loginView.hidden = true;
-    loginView.style.display = 'none';
-  }
-  const appView = $('#app-view');
-  if (appView) {
-    appView.hidden = false;
-    appView.style.display = 'flex';
-  }
-
-  const username = (userRecord && userRecord.username) || getStoredUser();
-  const role = (userRecord && userRecord.role) || 'admin';
-  $('#current-user-name').textContent = username;
-  updateNavForRole(role);
-
-  // If force_reset is true, immediately require user to change password
-  if (userRecord && userRecord.force_reset) {
-    showChangePasswordModal(true, 'Temporary password in use. Please set a new password to continue.');
-  }
-
-  render(currentView);
-  refreshHealth();
-}
-
-function showChangePasswordModal(isForced = false, message = '') {
-  const modal = $('#change-pwd-modal');
-  if (!modal) return;
-  modal.hidden = false;
-  const desc = $('#change-pwd-desc');
-  if (desc && message) desc.textContent = message;
-  const closeBtn = $('#change-pwd-close');
-  const cancelBtn = $('#change-pwd-cancel');
-  if (closeBtn) closeBtn.hidden = isForced;
-  if (cancelBtn) cancelBtn.hidden = isForced;
-  const msgEl = $('#change-pwd-msg');
-  if (msgEl) { msgEl.textContent = ''; msgEl.style.display = 'none'; }
-}
-
-function showLimitModal(scope, currentMax = 5) {
-  const modal = $('#limit-modal');
-  if (!modal) return;
-  modal.hidden = false;
-  $('#limit-modal-scope').value = scope;
-  $('#limit-modal-max').value = currentMax;
-  $('#limit-modal-title').textContent = scope === 'global' ? 'Edit Global Concurrency Limit' : `Edit Limit for Group: ${scope}`;
-  $('#limit-modal-desc').textContent = scope === 'global'
-    ? 'Set the total maximum number of concurrent ephemeral runners allowed across all runner groups.'
-    : `Set the maximum concurrency ceiling for runner group "${scope}". Setting to 0 disables provisioning for this group.`;
-  const msg = $('#limit-modal-msg');
-  if (msg) { msg.textContent = ''; msg.style.display = 'none'; }
-  $('#limit-modal-max').focus();
-}
-
-const VIEW_TITLES = {
-  dashboard: 'Dashboard',
-  runners: 'Runners',
-  executions: 'Executions',
-  config: 'Configuration',
-  users: 'Users',
-  cleanup: 'Cleanup',
-  audit: 'Audit Trail',
+    <div class="section-card">
+      <div class="section-card-head">
+        <div>
+          <h3>Recent Container Cleanup Operations</h3>
+          <p class="muted small">History of stopped, killed, and pruned dynamic runner containers.</p>
+        </div>
+      </div>
+      ${table([
+        { label: 'Container ID', key: 'container_id', render: (c) => `<span class="mono">${esc((c.container_id || '').slice(0, 12))}</span>` },
+        { label: 'Runner Name', key: 'name', render: (c) => `<span class="mono"><strong>${esc(c.name || '—')}</strong></span>` },
+        { label: 'Status', key: 'status', render: (c) => pill(c.status) },
+        { label: 'Exit Code', key: 'exit_code', render: (c) => c.exit_code != null ? esc(c.exit_code) : '—' },
+        { label: 'Finished At', key: 'finished_at', render: (c) => when(c.finished_at) },
+        { label: 'Action Taken', key: 'action', render: (c) => esc(c.action || 'Reaped') },
+      ], data.operations || [])}
+    </div>
+  `;
 };
 
-async function render(view) {
-  // Prevent unauthorized view navigation on frontend
-  if (currentUserRole === 'read' && ['config', 'users', 'cleanup', 'audit'].includes(view)) {
-    view = 'dashboard';
-  } else if (currentUserRole === 'audit' && ['config', 'users', 'cleanup'].includes(view)) {
-    view = 'dashboard';
+// 7. Audit Trail View
+views.audit = async () => {
+  const data = await api('/api/audit?limit=100');
+  let events = data.events || [];
+
+  if (auditFilterQuery) {
+    const q = auditFilterQuery.toLowerCase();
+    events = events.filter((e) =>
+      (e.event_type || '').toLowerCase().includes(q) ||
+      (e.actor || '').toLowerCase().includes(q) ||
+      (e.detail || '').toLowerCase().includes(q) ||
+      (e.ip_address || '').toLowerCase().includes(q)
+    );
   }
 
-  currentView = view;
-  document.querySelectorAll('#tabs button').forEach((b) =>
-    b.classList.toggle('active', b.dataset.view === view));
-  $('#page-title').textContent = VIEW_TITLES[view] || view;
-  $('#main').innerHTML = '<div class="loading-state"><div class="spinner"></div><p class="muted">Loading...</p></div>';
+  return `
+    <div class="table-toolbar">
+      <div class="search-box">
+        <span class="search-icon">🔍</span>
+        <input type="search" id="audit-search-filter" class="table-search" placeholder="Search audit logs by event, actor, IP address, detail…" value="${esc(auditFilterQuery)}">
+      </div>
+      <div class="stats-summary muted small">
+        Showing <strong>${events.length}</strong> immutable audit events
+      </div>
+    </div>
+
+    ${table([
+      { label: 'Timestamp', key: 'created_at', render: (e) => when(e.created_at) },
+      { label: 'Event Type', key: 'event_type', render: (e) => `<span class="mono"><strong>${esc(e.event_type)}</strong></span>` },
+      { label: 'Actor', key: 'actor', render: (e) => e.actor ? `<span class="actor-badge">👤 @${esc(e.actor)}</span>` : '<span class="muted">System</span>' },
+      { label: 'IP Address', key: 'ip_address', render: (e) => `<span class="mono small">${esc(e.ip_address || '—')}</span>` },
+      { label: 'Summary Details', key: 'detail', render: (e) => esc(e.detail || '') },
+    ], events, (e) => `class="clickable" data-audit-event="${esc(JSON.stringify(e))}"`)}
+  `;
+};
+
+// --- Page Renderer & Headers ---------------------------------------------
+
+const PAGE_META = {
+  dashboard: {
+    title: 'Dashboard',
+    desc: 'High-level operational metrics, active ephemeral runners, and infrastructure health.',
+  },
+  runners: {
+    title: 'Runners',
+    desc: 'Real-time monitoring of live ephemeral runner containers across runner groups.',
+  },
+  executions: {
+    title: 'Executions',
+    desc: 'End-to-end workflow job execution history, routing decisions, and container logs.',
+  },
+  config: {
+    title: 'Configuration',
+    desc: 'Manage runner profiles, capability tags, concurrency limits, and credential mounts.',
+  },
+  users: {
+    title: 'Users',
+    desc: 'Role-based access control (RBAC), operator accounts, and security policies.',
+  },
+  cleanup: {
+    title: 'Cleanup',
+    desc: 'Automated runner lifecycle sweeping and container resource maintenance.',
+  },
+  audit: {
+    title: 'Audit Trail',
+    desc: 'Immutable security event history, configuration changes, and authentication logs.',
+  },
+};
+
+async function render(viewName = currentView) {
+  if (!views[viewName]) viewName = 'dashboard';
+  currentView = viewName;
+
+  // Update Navigation Active State
+  $$('#tabs button').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === viewName);
+  });
+
+  // Update Page Header
+  const meta = PAGE_META[viewName] || { title: viewName, desc: '' };
+  $('#page-title').textContent = meta.title;
+
+  const main = $('#main');
+  main.innerHTML = `
+    <div class="loading-state">
+      <div class="spinner"></div>
+      <p class="muted">Loading ${esc(meta.title.toLowerCase())}&hellip;</p>
+    </div>
+  `;
 
   try {
-    if (views[view]) {
-      $('#main').innerHTML = await views[view]();
-    }
+    const html = await views[viewName]();
+    main.innerHTML = html;
   } catch (err) {
-    if (err.status === 401) {
-      showLoginView('Your session has expired. Please sign in again.');
-      return;
-    }
-    $('#main').innerHTML = `<p class="msg err">Could not load view: ${esc(err.message)}</p>`;
+    main.innerHTML = `
+      <div class="card card-err" style="margin-top:1rem;">
+        <h3 style="margin-top:0;">Failed to Load ${esc(meta.title)}</h3>
+        <p class="muted">${esc(err.message)}</p>
+        <button type="button" class="primary btn-sm" onclick="render('${esc(viewName)}')">Retry</button>
+      </div>
+    `;
   }
 }
 
-async function refreshHealth() {
-  if (!getToken()) return;
+// --- Detail Drawer --------------------------------------------------------
+
+async function openExecutionDrawer(executionId) {
+  const drawer = $('#drawer');
+  const body = $('#drawer-body');
+  const badge = $('#drawer-badge');
+  const title = $('#drawer-title');
+
+  drawer.hidden = false;
+  badge.textContent = 'loading';
+  badge.className = 'pill pill-unknown';
+  title.textContent = `Execution: ${executionId.slice(0, 12)}…`;
+  body.innerHTML = '<div class="loading-state"><div class="spinner"></div><p class="muted">Loading execution trace&hellip;</p></div>';
+
   try {
-    const health = await api('/healthz');
-    const statusIndicator = $('#system-status-indicator');
-    const statusLabel = $('#system-status-label');
-    const ctrlOk = health.status === 'ok';
-    const dockerOk = health.docker && health.docker.available;
-    const allOk = ctrlOk && dockerOk;
+    const data = await api(`/api/executions/${encodeURIComponent(executionId)}`);
+    const exec = data.execution || {};
+    const events = data.events || [];
 
-    if (statusIndicator) {
-      statusIndicator.className = `system-status-indicator ${allOk ? 'ok' : 'err'}`;
-      statusIndicator.title = `Platform Status: ${allOk ? 'All Systems Operational' : 'Degraded Services'}\n• Controller: ${health.status}\n• Docker: ${dockerOk ? 'Connected' : 'Offline'}`;
-    }
-    if (statusLabel) {
-      statusLabel.textContent = allOk ? 'Operational' : 'Degraded';
-    }
+    badge.textContent = exec.state || 'unknown';
+    badge.className = `pill ${STATE_PILL[exec.state] || 'pill-unknown'}`;
+    title.textContent = `Execution: ${executionId}`;
 
-    const versionEl = $('#version');
-    if (versionEl) {
-      versionEl.textContent = `v${health.version || 'dev'} · ${(health.git_sha || '').slice(0, 8)}`;
-    }
-  } catch {
-    const statusIndicator = $('#system-status-indicator');
-    const statusLabel = $('#system-status-label');
-    if (statusIndicator) statusIndicator.className = 'system-status-indicator err';
-    if (statusLabel) statusLabel.textContent = 'Unreachable';
+    body.innerHTML = `
+      <div style="margin-bottom:1.5rem;">
+        <dl class="kv">
+          <dt>Execution ID</dt><dd class="mono">${esc(exec.execution_id)}</dd>
+          <dt>Requester</dt><dd>${exec.actor ? `<span class="actor-badge">👤 @${esc(exec.actor)}</span>` : '—'}</dd>
+          <dt>Repository</dt><dd>${esc(exec.repository || '—')}</dd>
+          <dt>Workflow</dt><dd>${esc(exec.workflow_name || '—')}</dd>
+          <dt>Job Name</dt><dd>${esc(exec.job_name || '—')}</dd>
+          <dt>Runner Group</dt><dd><span class="pill pill-run">${esc(exec.runner_group || 'winfo-rg')}</span></dd>
+          <dt>Profile / Image</dt><dd><span class="mono">${esc(exec.profile || 'base')} (${esc(exec.image || '—')})</span></dd>
+          <dt>Runner Name</dt><dd class="mono">${esc(exec.runner_name || '—')}</dd>
+          <dt>Created</dt><dd>${when(exec.created_at)}</dd>
+          <dt>Duration</dt><dd>${duration(exec.duration_seconds)}</dd>
+          ${exec.failure_reason ? `<dt>Failure Reason</dt><dd><span class="pill pill-err">${esc(exec.failure_reason)}</span></dd>` : ''}
+        </dl>
+      </div>
+
+      <h4>Structured Execution Log</h4>
+      <div class="execution-log-timeline">
+        ${events.length ? events.map((ev) => `
+          <div class="log-entry log-cat-${esc(ev.category || 'execution')}">
+            <div class="log-meta">
+              <span class="pill pill-unknown mono small">${when(ev.timestamp)}</span>
+              <span class="tag-pill">${esc(ev.category || 'general')}</span>
+            </div>
+            <div class="log-message"><strong>${esc(ev.message)}</strong></div>
+            ${ev.data && Object.keys(ev.data).length ? `<pre class="log-data">${esc(JSON.stringify(ev.data, null, 2))}</pre>` : ''}
+          </div>
+        `).join('') : '<p class="muted small">No execution trace events logged.</p>'}
+      </div>
+    `;
+  } catch (err) {
+    body.innerHTML = `<p class="msg err">Failed to load execution details: ${esc(err.message)}</p>`;
   }
 }
 
-async function checkAuthSession() {
-  if (!getToken()) {
-    showLoginView();
-    return;
-  }
-  try {
-    const res = await api('/api/auth/session');
-    if (res && res.authenticated) {
-      showAppView(res);
-    } else {
-      setToken('');
-      showLoginView();
-    }
-  } catch {
-    setToken('');
-    showLoginView();
+function openAuditDrawer(auditEvent) {
+  const drawer = $('#drawer');
+  const body = $('#drawer-body');
+  const badge = $('#drawer-badge');
+  const title = $('#drawer-title');
+
+  drawer.hidden = false;
+  badge.textContent = auditEvent.event_type || 'audit';
+  badge.className = 'pill pill-ok';
+  title.textContent = `Audit Event: ${auditEvent.event_type}`;
+
+  body.innerHTML = `
+    <dl class="kv">
+      <dt>Timestamp</dt><dd>${when(auditEvent.created_at)}</dd>
+      <dt>Event Type</dt><dd class="mono"><strong>${esc(auditEvent.event_type)}</strong></dd>
+      <dt>Actor</dt><dd>${auditEvent.actor ? `@${esc(auditEvent.actor)}` : 'System'}</dd>
+      <dt>IP Address</dt><dd class="mono">${esc(auditEvent.ip_address || '—')}</dd>
+      <dt>Summary</dt><dd>${esc(auditEvent.detail || '')}</dd>
+    </dl>
+    <h4>Raw Event Payload</h4>
+    <pre class="log-data">${esc(JSON.stringify(auditEvent, null, 2))}</pre>
+  `;
+}
+
+// --- Auth & Initial State -------------------------------------------------
+
+function showLoginView(msg = '') {
+  $('#app-view').hidden = true;
+  $('#login-view').hidden = false;
+  if (msg) {
+    const lMsg = $('#login-msg');
+    lMsg.className = 'msg err';
+    lMsg.textContent = msg;
+    lMsg.style.display = 'block';
   }
 }
 
-// --- Event Listeners -----------------------------------------------------
+function showAppView() {
+  $('#login-view').hidden = true;
+  $('#app-view').hidden = false;
+  $('#current-user-name').textContent = currentUser;
+  $('#current-user-role').textContent = currentUserRole.toUpperCase();
+  render(currentView);
+}
 
-document.addEventListener('input', (event) => {
-  if (event.target.id === 'runner-search-filter') {
-    runnerFilterQuery = event.target.value;
-    const rows = document.querySelectorAll('main tbody tr');
-    const q = runnerFilterQuery.toLowerCase().trim();
-    rows.forEach((row) => {
-      if (!q) {
-        row.style.display = '';
-        return;
+// --- Event Handlers -------------------------------------------------------
+
+document.addEventListener('DOMContentLoaded', async () => {
+  initStoredSession();
+
+  // Navigation tab clicks
+  $('#tabs').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-view]');
+    if (btn) {
+      render(btn.dataset.view);
+    }
+  });
+
+  // Topbar refresh button
+  $('#refresh-btn').addEventListener('click', () => {
+    render(currentView);
+  });
+
+  // Drawer close button
+  $('#drawer-close').addEventListener('click', () => {
+    $('#drawer').hidden = true;
+  });
+
+  // Logout button
+  $('#logout-btn').addEventListener('click', () => {
+    setSession('');
+    showLoginView('You have signed out successfully.');
+  });
+
+  // Check login state
+  const token = getToken();
+  if (!token) {
+    // Check if initial setup is needed
+    try {
+      const authState = await api('/api/auth/state');
+      if (authState && authState.needs_bootstrap) {
+        $('#signin-card').hidden = true;
+        $('#bootstrap-card').hidden = false;
+      } else {
+        $('#signin-card').hidden = false;
+        $('#bootstrap-card').hidden = true;
       }
-      const text = row.textContent.toLowerCase();
-      row.style.display = text.includes(q) ? '' : 'none';
-    });
+    } catch { /* proceed */ }
+    showLoginView();
+  } else {
+    showAppView();
   }
 });
 
-document.addEventListener('change', (event) => {
-  // Credential input radio change
-  if (event.target.name === 'cred-mode-select') {
-    credInputMode = event.target.value;
-    const upSec = $('#cred-upload-section');
-    const pasteSec = $('#cred-paste-section');
-    const pathSec = $('#cred-path-section');
-    if (upSec) upSec.hidden = credInputMode !== 'upload';
-    if (pasteSec) pasteSec.hidden = credInputMode !== 'paste';
-    if (pathSec) pathSec.hidden = credInputMode !== 'path';
-  }
-
-  // File upload input change
-  if (event.target.id === 'cred-file-input') {
-    const file = event.target.files && event.target.files[0];
-    const statusEl = $('#cred-file-status');
-    selectedCredContent = null;
-    selectedCredFileName = null;
-    selectedCredFileType = null;
-
-    if (!file) {
-      if (statusEl) statusEl.textContent = '';
-      return;
-    }
-
-    if (file.size > 2 * 1024 * 1024) {
-      if (statusEl) {
-        statusEl.innerHTML = `<span class="pill pill-err">File exceeds 2 MB limit (${(file.size / (1024 * 1024)).toFixed(2)} MB)</span>`;
-      }
-      event.target.value = '';
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      selectedCredContent = e.target.result;
-      selectedCredFileName = file.name;
-      selectedCredFileType = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')) : 'custom';
-      if (statusEl) {
-        statusEl.innerHTML = `<span class="pill pill-ok">Selected: ${esc(file.name)} (${(file.size / 1024).toFixed(1)} KB)</span>`;
-      }
-    };
-    reader.onerror = () => {
-      if (statusEl) statusEl.innerHTML = '<span class="pill pill-err">Could not read file</span>';
-    };
-    reader.readAsText(file);
-  }
-});
-
+// Click delegated handlers
 document.addEventListener('click', async (event) => {
-  // Navigation tabs
-  const tab = event.target.closest('#tabs button');
-  if (tab) return render(tab.dataset.view);
-
-  // Configuration subnav tabs
-  const configTabBtn = event.target.closest('button[data-config-tab]');
-  if (configTabBtn) {
-    configActiveTab = configTabBtn.dataset.configTab;
-    return render('config');
-  }
-
-  // Quick navigation buttons
-  if (event.target.id === 'dash-view-runners-btn') return render('runners');
-  if (event.target.id === 'dash-view-execs-btn') return render('executions');
-
   // Execution row click
-  const execRow = event.target.closest('tr[data-execution]');
+  const execRow = event.target.closest('[data-execution]');
   if (execRow && !event.target.closest('button')) {
-    return openExecution(execRow.dataset.execution);
+    openExecutionDrawer(execRow.dataset.execution);
+    return;
   }
 
   // Audit row click
-  const auditRow = event.target.closest('tr[data-audit-row]');
+  const auditRow = event.target.closest('[data-audit-event]');
   if (auditRow && !event.target.closest('button')) {
     try {
-      const obj = JSON.parse(auditRow.dataset.auditRow);
-      return openAuditDetail(obj);
-    } catch {}
-  }
-
-  // State filter in Executions
-  if (event.target.classList.contains('filter-state-btn')) {
-    execFilterState = event.target.dataset.state;
-    return render('executions');
-  }
-
-  // Drawer close
-  if (event.target.id === 'drawer-close') { $('#drawer').hidden = true; return; }
-
-  // Limit modal triggers
-  const editCapBtn = event.target.closest('.edit-group-cap');
-  if (editCapBtn) {
-    showLimitModal(editCapBtn.dataset.group, Number(editCapBtn.dataset.max || 5));
-    return;
-  }
-  if (event.target.id === 'edit-global-cap-btn') {
-    showLimitModal('global', Number(event.target.dataset.current || 10));
-    return;
-  }
-  if (event.target.id === 'limit-modal-close' || event.target.id === 'limit-modal-cancel') {
-    $('#limit-modal').hidden = true;
+      const evObj = JSON.parse(auditRow.dataset.auditEvent);
+      openAuditDrawer(evObj);
+    } catch { /* ignore */ }
     return;
   }
 
-  // Delete group capacity override button
-  const delCapBtn = event.target.closest('.delete-group-cap');
-  if (delCapBtn) {
-    const scope = delCapBtn.dataset.group;
-    if (confirm(`Reset limit for group "${scope}" back to defaults?`)) {
-      try {
-        await api(`/api/capacity/${encodeURIComponent(scope)}`, { method: 'DELETE' });
-        render('config');
-      } catch (err) {
-        alert(err.message);
-      }
-    }
+  // Dashboard quick link buttons
+  if (event.target.id === 'dash-view-runners-btn') {
+    render('runners');
+    return;
+  }
+  if (event.target.id === 'dash-view-execs-btn') {
+    render('executions');
+    return;
+  }
+
+  // Config tab buttons
+  const configTabBtn = event.target.closest('[data-config-tab]');
+  if (configTabBtn) {
+    configActiveTab = configTabBtn.dataset.configTab;
+    render('config');
+    return;
+  }
+
+  // Execution state filter buttons
+  const filterBtn = event.target.closest('.filter-state-btn');
+  if (filterBtn) {
+    execFilterState = filterBtn.dataset.state;
+    render('executions');
+    return;
+  }
+
+  // Modal open: Add Profile
+  if (event.target.id === 'btn-open-add-profile') {
+    $('#profile-modal-form').reset();
+    $('#profile-modal-title').textContent = 'Add Runner Profile';
+    $('#prof-modal-name').disabled = false;
+    $('#profile-modal-msg').style.display = 'none';
+    $('#profile-modal').hidden = false;
+    return;
+  }
+  if (event.target.id === 'profile-modal-close' || event.target.id === 'profile-modal-cancel') {
+    $('#profile-modal').hidden = true;
     return;
   }
 
   // Edit Profile button
-  const editProfBtn = event.target.closest('.edit-profile-btn');
+  const editProfBtn = event.target.closest('.edit-prof-btn');
   if (editProfBtn) {
-    const form = $('#profile-form');
-    if (form) {
-      $('#prof-name').value = editProfBtn.dataset.name || '';
-      $('#prof-group').value = editProfBtn.dataset.group || 'winfo-rg';
-      $('#prof-tags').value = editProfBtn.dataset.tags || '';
-      $('#prof-image').value = editProfBtn.dataset.image || '';
-      $('#prof-cpu').value = editProfBtn.dataset.cpu || '1.0';
-      $('#prof-mem').value = editProfBtn.dataset.mem || '2g';
-      $('#prof-creds').value = editProfBtn.dataset.creds || '';
-      if ($('#prof-active')) $('#prof-active').checked = editProfBtn.dataset.active !== 'false';
-      $('#profile-form-title').textContent = `Edit Runner Profile: ${editProfBtn.dataset.name}`;
-      form.scrollIntoView({ behavior: 'smooth' });
-    }
+    $('#profile-modal-title').textContent = `Edit Runner Profile: ${editProfBtn.dataset.name}`;
+    $('#prof-modal-name').value = editProfBtn.dataset.name;
+    $('#prof-modal-name').disabled = true;
+    $('#prof-modal-group').value = editProfBtn.dataset.group || 'winfo-rg';
+    $('#prof-modal-tags').value = editProfBtn.dataset.tags || '';
+    $('#prof-modal-image').value = editProfBtn.dataset.image || 'ghcr.io/winfosolutions/runner-base:latest';
+    $('#prof-modal-cpu').value = editProfBtn.dataset.cpu || '1.0';
+    $('#prof-modal-mem').value = editProfBtn.dataset.mem || '2g';
+    $('#prof-modal-creds').value = editProfBtn.dataset.creds || '';
+    $('#prof-modal-active').checked = editProfBtn.dataset.active !== 'false';
+    $('#profile-modal-msg').style.display = 'none';
+    $('#profile-modal').hidden = false;
     return;
   }
 
-  // Toggle Profile Enable/Disable button
-  const toggleProfBtn = event.target.closest('.toggle-profile-btn');
+  // Toggle Profile Active button
+  const toggleProfBtn = event.target.closest('.toggle-prof-btn');
   if (toggleProfBtn) {
     const name = toggleProfBtn.dataset.name;
-    const currentActive = toggleProfBtn.dataset.active === 'true';
+    const currentActive = toggleProfBtn.dataset.active !== 'false';
     try {
       await api(`/api/profiles/${encodeURIComponent(name)}/toggle`, {
         method: 'POST',
@@ -1054,27 +1051,13 @@ document.addEventListener('click', async (event) => {
       });
       render('config');
     } catch (err) {
-      alert(err.message);
-    }
-    return;
-  }
-
-  // Clear Profile Form button
-  if (event.target.id === 'prof-reset-btn') {
-    const form = $('#profile-form');
-    if (form) {
-      form.reset();
-      $('#profile-form-title').textContent = 'Add / Update Runner Profile';
-      $('#prof-group').value = 'winfo-rg';
-      $('#prof-cpu').value = '1.0';
-      $('#prof-mem').value = '2g';
-      if ($('#prof-active')) $('#prof-active').checked = true;
+      alert(`Failed to toggle profile: ${err.message}`);
     }
     return;
   }
 
   // Delete Profile button
-  const delProfBtn = event.target.closest('.delete-profile-btn');
+  const delProfBtn = event.target.closest('.delete-prof-btn');
   if (delProfBtn) {
     const name = delProfBtn.dataset.name;
     if (confirm(`Delete runner profile "${name}"?`)) {
@@ -1082,91 +1065,82 @@ document.addEventListener('click', async (event) => {
         await api(`/api/profiles/${encodeURIComponent(name)}`, { method: 'DELETE' });
         render('config');
       } catch (err) {
-        alert(err.message);
+        alert(`Failed to delete profile: ${err.message}`);
       }
     }
+    return;
+  }
+
+  // Modal open: Add Credential
+  if (event.target.id === 'btn-open-add-cred') {
+    $('#credential-modal-form').reset();
+    $('#cred-modal-title').textContent = 'Add Runner Credential Mount';
+    $('#cred-modal-name').disabled = false;
+    credInputMode = 'path';
+    if ($('#cred-modal-mode-path')) $('#cred-modal-mode-path').checked = true;
+    $('#cred-modal-path-section').hidden = false;
+    $('#cred-modal-upload-section').hidden = true;
+    $('#cred-modal-paste-section').hidden = true;
+    selectedCredContent = null;
+    selectedCredFileName = null;
+    selectedCredFileType = null;
+    $('#credential-modal-msg').style.display = 'none';
+    $('#credential-modal').hidden = false;
+    return;
+  }
+  if (event.target.id === 'credential-modal-close' || event.target.id === 'credential-modal-cancel') {
+    $('#credential-modal').hidden = true;
     return;
   }
 
   // Edit / Replace Credential button
   const editCredBtn = event.target.closest('.edit-cred-btn');
   if (editCredBtn) {
-    const form = $('#credential-form');
-    if (form) {
-      const name = editCredBtn.dataset.name || '';
-      const source = editCredBtn.dataset.source || '';
-      const hasContent = editCredBtn.dataset.hasContent === 'true';
-      $('#cred-name').value = name;
-      $('#cred-target').value = editCredBtn.dataset.target || '';
-      $('#cred-mode').value = editCredBtn.dataset.mode || 'ro';
-      try {
-        const parsedEnv = JSON.parse(editCredBtn.dataset.env || '{}');
-        $('#cred-env').value = Object.keys(parsedEnv).length ? JSON.stringify(parsedEnv) : '';
-      } catch {
-        $('#cred-env').value = '';
-      }
-      $('#cred-form-title').textContent = `Edit / Replace Credential: ${name}`;
-
-      if (!hasContent && source && !source.includes('/.credentials/')) {
-        credInputMode = 'path';
-        if ($('#cred-mode-path')) $('#cred-mode-path').checked = true;
-        if ($('#cred-source-path')) $('#cred-source-path').value = source;
-      } else {
-        credInputMode = 'upload';
-        if ($('#cred-mode-upload')) $('#cred-mode-upload').checked = true;
-        if ($('#cred-source-path')) $('#cred-source-path').value = '';
-      }
-      const upSec = $('#cred-upload-section');
-      const pasteSec = $('#cred-paste-section');
-      const pathSec = $('#cred-path-section');
-      if (upSec) upSec.hidden = credInputMode !== 'upload';
-      if (pasteSec) pasteSec.hidden = credInputMode !== 'paste';
-      if (pathSec) pathSec.hidden = credInputMode !== 'path';
-
-      const pasteArea = $('#cred-paste-content');
-      if (pasteArea) pasteArea.value = '';
-      const fileInp = $('#cred-file-input');
-      if (fileInp) fileInp.value = '';
-      const fileStatus = $('#cred-file-status');
-      if (fileStatus) {
-        fileStatus.innerHTML = hasContent
-          ? '<span class="pill pill-ok">Stored secret is currently configured. Upload or paste new content to replace it.</span>'
-          : '<span class="pill pill-unknown">Configured via host path. Switch input mode to replace with uploaded/pasted secret.</span>';
-      }
-      selectedCredContent = null;
-      selectedCredFileName = null;
-      selectedCredFileType = null;
-      form.scrollIntoView({ behavior: 'smooth' });
+    const name = editCredBtn.dataset.name;
+    $('#cred-modal-title').textContent = `Edit / Replace Credential: ${name}`;
+    $('#cred-modal-name').value = name;
+    $('#cred-modal-name').disabled = true;
+    $('#cred-modal-target').value = editCredBtn.dataset.target || '';
+    $('#cred-modal-mode').value = editCredBtn.dataset.mode || 'ro';
+    
+    try {
+      const parsedEnv = JSON.parse(editCredBtn.dataset.env || '{}');
+      $('#cred-modal-env').value = Object.keys(parsedEnv).length ? JSON.stringify(parsedEnv) : '';
+    } catch {
+      $('#cred-modal-env').value = '';
     }
-    return;
-  }
 
-  // Clear Credential Form button
-  if (event.target.id === 'cred-reset-btn') {
-    const form = $('#credential-form');
-    if (form) {
-      form.reset();
-      $('#cred-form-title').textContent = 'Add / Update Runner Credential Mount';
-      $('#cred-mode').value = 'ro';
+    const hasContent = editCredBtn.dataset.hasContent === 'true';
+    const source = editCredBtn.dataset.source || '';
+
+    if (!hasContent && source && !source.includes('/.credentials/')) {
+      credInputMode = 'path';
+      if ($('#cred-modal-mode-path')) $('#cred-modal-mode-path').checked = true;
+      if ($('#cred-modal-source-path')) $('#cred-modal-source-path').value = source;
+      $('#cred-modal-path-section').hidden = false;
+      $('#cred-modal-upload-section').hidden = true;
+      $('#cred-modal-paste-section').hidden = true;
+    } else {
       credInputMode = 'upload';
-      if ($('#cred-mode-upload')) $('#cred-mode-upload').checked = true;
-      if ($('#cred-source-path')) $('#cred-source-path').value = '';
-      const upSec = $('#cred-upload-section');
-      const pasteSec = $('#cred-paste-section');
-      const pathSec = $('#cred-path-section');
-      if (upSec) upSec.hidden = false;
-      if (pasteSec) pasteSec.hidden = true;
-      if (pathSec) pathSec.hidden = true;
-      const fileStatus = $('#cred-file-status');
-      if (fileStatus) fileStatus.textContent = '';
-      selectedCredContent = null;
-      selectedCredFileName = null;
-      selectedCredFileType = null;
+      if ($('#cred-modal-mode-upload')) $('#cred-modal-mode-upload').checked = true;
+      $('#cred-modal-path-section').hidden = true;
+      $('#cred-modal-upload-section').hidden = false;
+      $('#cred-modal-paste-section').hidden = true;
+      const fileStatus = $('#cred-modal-file-status');
+      if (fileStatus) {
+        fileStatus.innerHTML = '<span class="pill pill-ok">Stored secret is currently configured. Select new file or switch to Paste to replace.</span>';
+      }
     }
+
+    selectedCredContent = null;
+    selectedCredFileName = null;
+    selectedCredFileType = null;
+    $('#credential-modal-msg').style.display = 'none';
+    $('#credential-modal').hidden = false;
     return;
   }
 
-  // Delete credential button
+  // Delete Credential button
   const delCredBtn = event.target.closest('.delete-cred-btn');
   if (delCredBtn) {
     const name = delCredBtn.dataset.name;
@@ -1175,8 +1149,119 @@ document.addEventListener('click', async (event) => {
         await api(`/api/credentials/${encodeURIComponent(name)}`, { method: 'DELETE' });
         render('config');
       } catch (err) {
-        alert(err.message);
+        alert(`Failed to delete credential: ${err.message}`);
       }
+    }
+    return;
+  }
+
+  // Edit Limit modal trigger
+  const editLimitBtn = event.target.closest('.edit-limit-btn');
+  if (editLimitBtn) {
+    const scope = editLimitBtn.dataset.scope || 'global';
+    const currentMax = editLimitBtn.dataset.max || '5';
+    $('#limit-modal-scope').value = scope;
+    $('#limit-modal-max').value = currentMax;
+    $('#limit-modal-title').textContent = scope === 'global' ? 'Edit Global Concurrency Limit' : `Edit Runner Limit: ${scope}`;
+    $('#limit-modal-msg').style.display = 'none';
+    $('#limit-modal').hidden = false;
+    return;
+  }
+  if (event.target.id === 'limit-modal-close' || event.target.id === 'limit-modal-cancel') {
+    $('#limit-modal').hidden = true;
+    return;
+  }
+
+  // Reset Limit button
+  const resetLimitBtn = event.target.closest('.reset-limit-btn');
+  if (resetLimitBtn) {
+    const scope = resetLimitBtn.dataset.scope;
+    if (confirm(`Reset limit override for "${scope}" back to configured default?`)) {
+      try {
+        await api(`/api/config/capacity/${encodeURIComponent(scope)}`, { method: 'DELETE' });
+        render('config');
+      } catch (err) {
+        alert(`Failed to reset limit: ${err.message}`);
+      }
+    }
+    return;
+  }
+
+  // Modal open: Create User
+  if (event.target.id === 'btn-open-create-user') {
+    $('#user-modal-form').reset();
+    $('#user-modal-title').textContent = 'Create User Account';
+    $('#user-modal-msg').style.display = 'none';
+    $('#user-modal').hidden = false;
+    return;
+  }
+  if (event.target.id === 'user-modal-close' || event.target.id === 'user-modal-cancel') {
+    $('#user-modal').hidden = true;
+    return;
+  }
+
+  // Admin Reset Password modal trigger
+  const adminResetBtn = event.target.closest('.admin-reset-pwd-btn');
+  if (adminResetBtn) {
+    const username = adminResetBtn.dataset.username;
+    $('#admin-reset-pwd-username').value = username;
+    $('#admin-reset-pwd-user').textContent = username;
+    $('#admin-reset-pwd-val').value = '';
+    $('#admin-reset-pwd-msg').style.display = 'none';
+    $('#admin-reset-pwd-modal').hidden = false;
+    return;
+  }
+  if (event.target.id === 'admin-reset-pwd-close' || event.target.id === 'admin-reset-pwd-cancel') {
+    $('#admin-reset-pwd-modal').hidden = true;
+    return;
+  }
+
+  // Toggle User Active button
+  const toggleUserBtn = event.target.closest('.toggle-user-btn');
+  if (toggleUserBtn) {
+    const username = toggleUserBtn.dataset.username;
+    const currentActive = toggleUserBtn.dataset.active !== 'false';
+    try {
+      await api(`/api/users/${encodeURIComponent(username)}/toggle`, {
+        method: 'POST',
+        body: JSON.stringify({ is_active: !currentActive }),
+      });
+      render('users');
+    } catch (err) {
+      alert(`Failed to update user status: ${err.message}`);
+    }
+    return;
+  }
+
+  // Delete User button
+  const delUserBtn = event.target.closest('.delete-user-btn');
+  if (delUserBtn) {
+    const username = delUserBtn.dataset.username;
+    if (confirm(`Permanently delete user account "${username}"?`)) {
+      try {
+        await api(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
+        render('users');
+      } catch (err) {
+        alert(`Failed to delete user: ${err.message}`);
+      }
+    }
+    return;
+  }
+
+  // Manual cleanup trigger
+  if (event.target.id === 'btn-trigger-cleanup') {
+    const msg = $('#cleanup-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Running container sweep…';
+    msg.style.display = 'block';
+    try {
+      const res = await api('/api/cleanup/trigger', { method: 'POST' });
+      msg.className = 'msg ok';
+      msg.textContent = `Cleanup completed: ${res.pruned || 0} container(s) reaped.`;
+      setTimeout(() => render('cleanup'), 1200);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = `Cleanup failed: ${err.message}`;
     }
     return;
   }
@@ -1184,122 +1269,84 @@ document.addEventListener('click', async (event) => {
   // Forgot password triggers
   if (event.target.id === 'forgot-password-trigger') {
     $('#forgot-modal').hidden = false;
-    $('#forgot-msg').textContent = '';
     return;
   }
   if (event.target.id === 'forgot-modal-close' || event.target.id === 'forgot-cancel') {
     $('#forgot-modal').hidden = true;
     return;
   }
+});
 
-  // Refresh button
-  if (event.target.id === 'refresh-btn') {
-    refreshHealth();
-    return render(currentView);
-  }
-
-  // Logout button
-  if (event.target.id === 'logout-btn') {
-    try { await api('/api/auth/logout', { method: 'POST' }); } catch {}
-    setToken('');
-    showLoginView('You have been signed out.');
+// Input / Search event handlers
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'runner-search-filter') {
+    runnerFilterQuery = event.target.value;
+    render('runners');
     return;
   }
-
-  // Run cleanup now
-  if (event.target.id === 'run-now') {
-    const msg = $('#run-now-msg');
-    msg.className = 'msg';
-    msg.textContent = 'Running cleanup…';
-    msg.style.display = 'block';
-    try {
-      const res = await api('/api/cleanup/run', { method: 'POST', body: JSON.stringify({ idle_threshold_secs: 1800 }) });
-      msg.className = 'msg ok';
-      msg.textContent = `Cleaned up: ${res.idle_removed || 0} idle, ${res.orphans_removed || 0} orphans, ${res.exited_removed || 0} exited.`;
-      setTimeout(() => render('cleanup'), 1200);
-    } catch (err) {
-      msg.className = 'msg err';
-      msg.textContent = err.message;
-    }
+  if (event.target.id === 'exec-search-filter') {
+    execFilterQuery = event.target.value;
+    render('executions');
     return;
   }
-
-  // Admin user action buttons
-  const resetUserBtn = event.target.closest('.admin-reset-pwd-btn');
-  if (resetUserBtn) {
-    const username = resetUserBtn.dataset.username;
-    if (confirm(`Send a temporary password reset email to user "${username}"?`)) {
-      try {
-        const res = await api(`/api/users/${encodeURIComponent(username)}/reset-password`, { method: 'POST' });
-        alert(res.email_sent ? `Password reset email dispatched to ${username}.` : `Password reset generated for ${username} (SMTP not configured).`);
-        render('users');
-      } catch (err) {
-        alert(err.message);
-      }
-    }
-    return;
-  }
-
-  const toggleUserBtn = event.target.closest('.admin-toggle-user-btn');
-  if (toggleUserBtn) {
-    const username = toggleUserBtn.dataset.username;
-    const currentlyActive = toggleUserBtn.dataset.active === 'true';
-    try {
-      await api(`/api/users/${encodeURIComponent(username)}`, {
-        method: 'PUT',
-        body: JSON.stringify({ is_active: !currentlyActive }),
-      });
-      render('users');
-    } catch (err) {
-      alert(err.message);
-    }
-    return;
-  }
-
-  const deleteUserBtn = event.target.closest('.admin-delete-user-btn');
-  if (deleteUserBtn) {
-    const username = deleteUserBtn.dataset.username;
-    if (confirm(`Permanently delete operator account "${username}"?`)) {
-      try {
-        await api(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
-        render('users');
-      } catch (err) {
-        alert(err.message);
-      }
-    }
+  if (event.target.id === 'audit-search-filter') {
+    auditFilterQuery = event.target.value;
+    render('audit');
     return;
   }
 });
 
-document.addEventListener('submit', async (event) => {
-  event.preventDefault();
-
-  // Bootstrap initial admin form submit
-  if (event.target.id === 'bootstrap-form') {
-    const msg = $('#bootstrap-msg');
-    msg.className = 'msg';
-    msg.textContent = 'Creating administrator account…';
-    msg.style.display = 'block';
-
-    const username = $('#bootstrap-username').value.trim();
-    const email = $('#bootstrap-email').value.trim();
-    const password = $('#bootstrap-password').value.trim();
-
-    try {
-      const res = await api('/api/auth/bootstrap', {
-        method: 'POST',
-        body: JSON.stringify({ username, email, password }),
-      });
-      setToken(res.token, res.username);
-      showAppView(res);
-    } catch (err) {
-      msg.className = 'msg err';
-      msg.textContent = err.message || 'Failed to bootstrap admin account.';
-    }
+// Credential Radio Input Mode Toggle
+document.addEventListener('change', (event) => {
+  if (event.target.name === 'cred-modal-mode-select') {
+    credInputMode = event.target.value;
+    const pathSec = $('#cred-modal-path-section');
+    const uploadSec = $('#cred-modal-upload-section');
+    const pasteSec = $('#cred-modal-paste-section');
+    if (pathSec) pathSec.hidden = credInputMode !== 'path';
+    if (uploadSec) uploadSec.hidden = credInputMode !== 'upload';
+    if (pasteSec) pasteSec.hidden = credInputMode !== 'paste';
     return;
   }
 
-  // Login form submit
+  // Credential file upload reader
+  if (event.target.id === 'cred-modal-file-input') {
+    const file = event.target.files && event.target.files[0];
+    const statusEl = $('#cred-modal-file-status');
+    if (!file) {
+      selectedCredContent = null;
+      selectedCredFileName = null;
+      selectedCredFileType = null;
+      if (statusEl) statusEl.textContent = '';
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      if (statusEl) statusEl.innerHTML = '<span class="pill pill-err">File exceeds 2 MB limit</span>';
+      event.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      selectedCredContent = e.target.result;
+      selectedCredFileName = file.name;
+      selectedCredFileType = file.name.includes('.') ? `.${file.name.split('.').pop()}` : '';
+      if (statusEl) {
+        statusEl.innerHTML = `<span class="pill pill-ok">Loaded ${esc(file.name)} (${(file.size / 1024).toFixed(1)} KB)</span>`;
+      }
+    };
+    reader.onerror = () => {
+      if (statusEl) statusEl.innerHTML = '<span class="pill pill-err">Failed to read file</span>';
+    };
+    reader.readAsText(file);
+    return;
+  }
+});
+
+// Form Submissions
+document.addEventListener('submit', async (event) => {
+  event.preventDefault();
+
+  // 1. Sign In Form
   if (event.target.id === 'login-form') {
     const msg = $('#login-msg');
     msg.className = 'msg';
@@ -1307,15 +1354,15 @@ document.addEventListener('submit', async (event) => {
     msg.style.display = 'block';
 
     const username = $('#login-username').value.trim();
-    const password = $('#login-password').value.trim();
+    const password = $('#login-password').value;
 
     try {
       const res = await api('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
-      setToken(res.token, res.username);
-      showAppView(res);
+      setSession(res.token, res.username, res.role);
+      showAppView();
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message || 'Invalid username or password.';
@@ -1323,34 +1370,69 @@ document.addEventListener('submit', async (event) => {
     return;
   }
 
-  // Profile form submit
-  if (event.target.id === 'profile-form') {
-    const msg = $('#profile-msg');
+  // 2. Initial Setup / Bootstrap Form
+  if (event.target.id === 'bootstrap-form') {
+    const msg = $('#bootstrap-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Creating administrator…';
+    msg.style.display = 'block';
+
+    const username = $('#bootstrap-username').value.trim();
+    const email = $('#bootstrap-email').value.trim();
+    const password = $('#bootstrap-password').value;
+
+    try {
+      const res = await api('/api/auth/bootstrap', {
+        method: 'POST',
+        body: JSON.stringify({ username, email, password }),
+      });
+      setSession(res.token, res.username, 'admin');
+      showAppView();
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message || 'Setup failed.';
+    }
+    return;
+  }
+
+  // 3. Profile Modal Form Submit
+  if (event.target.id === 'profile-modal-form') {
+    const msg = $('#profile-modal-msg');
     msg.className = 'msg';
     msg.textContent = 'Saving runner profile…';
     msg.style.display = 'block';
 
-    const name = $('#prof-name').value.trim();
-    const runner_group = $('#prof-group').value.trim();
-    const runner_tags = $('#prof-tags').value.split(',').map((t) => t.trim()).filter(Boolean);
-    const image = $('#prof-image').value.trim();
-    const cpu_limit = Number($('#prof-cpu').value);
-    const memory_limit = $('#prof-mem').value.trim();
-    const required_credentials = $('#prof-creds').value.split(',').map((c) => c.trim()).filter(Boolean);
-    const is_active = $('#prof-active') ? $('#prof-active').checked : true;
+    const name = $('#prof-modal-name').value.trim();
+    const runner_group = $('#prof-modal-group').value.trim();
+    const tagsRaw = $('#prof-modal-tags').value.trim();
+    const runner_tags = tagsRaw ? tagsRaw.split(',').map((t) => t.trim()).filter(Boolean) : [];
+    const image = $('#prof-modal-image').value.trim();
+    const cpu_limit = parseFloat($('#prof-modal-cpu').value) || 1.0;
+    const memory_limit = $('#prof-modal-mem').value.trim();
+    const credsRaw = $('#prof-modal-creds').value.trim();
+    const required_credentials = credsRaw ? credsRaw.split(',').map((c) => c.trim()).filter(Boolean) : [];
+    const is_active = $('#prof-modal-active').checked;
 
     try {
       await api('/api/profiles', {
         method: 'PUT',
         body: JSON.stringify({
-          name, runner_group, runner_tags, image, cpu_limit, memory_limit,
-          required_credentials, optional_credentials: [], pids_limit: 512,
+          name,
+          runner_group,
+          runner_tags,
+          image,
+          cpu_limit,
+          memory_limit,
+          required_credentials,
           is_active,
         }),
       });
       msg.className = 'msg ok';
       msg.textContent = `Profile "${name}" saved successfully.`;
-      setTimeout(() => render('config'), 800);
+      setTimeout(() => {
+        $('#profile-modal').hidden = true;
+        render('config');
+      }, 600);
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
@@ -1358,19 +1440,19 @@ document.addEventListener('submit', async (event) => {
     return;
   }
 
-  // Credential form submit
-  if (event.target.id === 'credential-form') {
-    const msg = $('#credential-msg');
+  // 4. Credential Modal Form Submit
+  if (event.target.id === 'credential-modal-form') {
+    const msg = $('#credential-modal-msg');
     msg.className = 'msg';
     msg.textContent = 'Saving credential mount…';
     msg.style.display = 'block';
 
-    const name = $('#cred-name').value.trim();
-    const target = $('#cred-target').value.trim();
-    const mode = $('#cred-mode').value;
-    
+    const name = $('#cred-modal-name').value.trim();
+    const target = $('#cred-modal-target').value.trim();
+    const mode = $('#cred-modal-mode').value;
+
     let envObj = {};
-    const rawEnv = $('#cred-env').value.trim();
+    const rawEnv = $('#cred-modal-env').value.trim();
     if (rawEnv) {
       try { envObj = JSON.parse(rawEnv); }
       catch {
@@ -1380,32 +1462,32 @@ document.addEventListener('submit', async (event) => {
       }
     }
 
+    let source = undefined;
     let content = undefined;
     let file_name = undefined;
     let file_type = undefined;
-    let source = undefined;
 
-    if (credInputMode === 'upload') {
+    if (credInputMode === 'path') {
+      const pathVal = $('#cred-modal-source-path') ? $('#cred-modal-source-path').value.trim() : '';
+      if (!pathVal) {
+        msg.className = 'msg err';
+        msg.textContent = 'Remote host path is required when using Remote Host Path mode.';
+        return;
+      }
+      source = pathVal;
+    } else if (credInputMode === 'upload') {
       if (selectedCredContent) {
         content = selectedCredContent;
         file_name = selectedCredFileName;
         file_type = selectedCredFileType;
       }
     } else if (credInputMode === 'paste') {
-      const pasteText = $('#cred-paste-content').value;
+      const pasteText = $('#cred-modal-paste-content').value;
       if (pasteText && pasteText.trim()) {
         content = pasteText;
         file_name = `${name}-secret.txt`;
         file_type = '.txt';
       }
-    } else if (credInputMode === 'path') {
-      const pathVal = $('#cred-source-path') ? $('#cred-source-path').value.trim() : '';
-      if (!pathVal) {
-        msg.className = 'msg err';
-        msg.textContent = 'Remote server host path is required when using Remote Server Path mode.';
-        return;
-      }
-      source = pathVal;
     }
 
     try {
@@ -1427,7 +1509,10 @@ document.addEventListener('submit', async (event) => {
       });
       msg.className = 'msg ok';
       msg.textContent = `Credential "${name}" saved securely.`;
-      setTimeout(() => render('config'), 800);
+      setTimeout(() => {
+        $('#credential-modal').hidden = true;
+        render('config');
+      }, 600);
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
@@ -1435,27 +1520,27 @@ document.addEventListener('submit', async (event) => {
     return;
   }
 
-  // Limit modal form submit
+  // 5. Runner Limit Override Form Submit
   if (event.target.id === 'limit-modal-form') {
     const msg = $('#limit-modal-msg');
     msg.className = 'msg';
     msg.textContent = 'Saving limit…';
     msg.style.display = 'block';
 
-    const scope = $('#limit-modal-scope').value.trim();
-    const max_runners = Number($('#limit-modal-max').value);
+    const scope = $('#limit-modal-scope').value;
+    const max_runners = parseInt($('#limit-modal-max').value, 10);
 
     try {
-      await api('/api/capacity', {
+      await api('/api/config/capacity', {
         method: 'PUT',
-        body: JSON.stringify({ scope, min_runners: 0, max_runners }),
+        body: JSON.stringify({ scope, max_runners }),
       });
       msg.className = 'msg ok';
-      msg.textContent = `Limit updated to ${max_runners}.`;
+      msg.textContent = 'Limit saved successfully.';
       setTimeout(() => {
         $('#limit-modal').hidden = true;
         render('config');
-      }, 700);
+      }, 600);
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
@@ -1463,74 +1548,30 @@ document.addEventListener('submit', async (event) => {
     return;
   }
 
-  // Create user form submit
-  if (event.target.id === 'create-user-form') {
-    const msg = $('#create-user-msg');
+  // 6. User Modal Form Submit
+  if (event.target.id === 'user-modal-form') {
+    const msg = $('#user-modal-msg');
     msg.className = 'msg';
-    msg.textContent = 'Creating user account…';
+    msg.textContent = 'Creating user…';
     msg.style.display = 'block';
 
-    const username = $('#new-user-username').value.trim();
-    const email = $('#new-user-email').value.trim();
-    const role = $('#new-user-role').value;
+    const username = $('#user-modal-username').value.trim();
+    const email = $('#user-modal-email').value.trim();
+    const password = $('#user-modal-pwd').value;
+    const role = $('#user-modal-role').value;
+    const force_password_reset = $('#user-modal-force-reset').checked;
 
     try {
-      const res = await api('/api/users', {
+      await api('/api/users', {
         method: 'POST',
-        body: JSON.stringify({ username, email, role }),
+        body: JSON.stringify({ username, email, password, role, force_password_reset }),
       });
       msg.className = 'msg ok';
-      msg.textContent = res.email_sent ? `User "${username}" created and credentials emailed.` : `User "${username}" created.`;
-      setTimeout(() => render('users'), 1000);
-    } catch (err) {
-      msg.className = 'msg err';
-      msg.textContent = err.message;
-    }
-    return;
-  }
-
-  // Forgot password form submit
-  if (event.target.id === 'forgot-form') {
-    const msg = $('#forgot-msg');
-    msg.className = 'msg';
-    msg.textContent = 'Requesting reset code…';
-    msg.style.display = 'block';
-
-    const email = $('#forgot-email').value.trim();
-    try {
-      const res = await api('/api/auth/forgot-password', {
-        method: 'POST',
-        body: JSON.stringify({ email }),
-      });
-      msg.className = 'msg ok';
-      msg.textContent = res.message || 'Reset code dispatched.';
-    } catch (err) {
-      msg.className = 'msg err';
-      msg.textContent = err.message;
-    }
-    return;
-  }
-
-  // Reset confirmation form submit
-  if (event.target.id === 'reset-confirm-form') {
-    const msg = $('#reset-confirm-msg');
-    msg.className = 'msg';
-    msg.textContent = 'Validating and updating password…';
-    msg.style.display = 'block';
-
-    const token = $('#confirm-token').value.trim();
-    const new_password = $('#confirm-new-pwd').value.trim();
-    try {
-      const res = await api('/api/auth/reset-password-confirm', {
-        method: 'POST',
-        body: JSON.stringify({ token, new_password }),
-      });
-      msg.className = 'msg ok';
-      msg.textContent = res.message || 'Password updated successfully. You may now sign in.';
+      msg.textContent = `User "${username}" created successfully.`;
       setTimeout(() => {
-        $('#forgot-modal').hidden = true;
-        showLoginView('Password updated successfully. Please sign in with your new password.');
-      }, 1200);
+        $('#user-modal').hidden = true;
+        render('users');
+      }, 600);
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
@@ -1538,88 +1579,32 @@ document.addEventListener('submit', async (event) => {
     return;
   }
 
-  // Schedule form submit
-  if (event.target.id === 'schedule-form') {
-    const msg = $('#schedule-msg');
-    msg.className = 'msg';
-    msg.textContent = 'Saving schedule…';
-    msg.style.display = 'block';
-
-    const name = $('#sch-name').value.trim();
-    const idle_threshold_secs = Number($('#sch-idle').value);
-    const interval_secs = Number($('#sch-interval').value);
-
-    try {
-      await api('/api/schedules', {
-        method: 'PUT',
-        body: JSON.stringify({ name, enabled: true, idle_threshold_secs, interval_secs }),
-      });
-      msg.className = 'msg ok';
-      msg.textContent = 'Schedule saved successfully.';
-      setTimeout(() => render('cleanup'), 800);
-    } catch (err) {
-      msg.className = 'msg err';
-      msg.textContent = err.message;
-    }
-    return;
-  }
-
-  // Change password form submit
-  if (event.target.id === 'change-pwd-form') {
-    const msg = $('#change-pwd-msg');
+  // 7. Admin Reset Password Form Submit
+  if (event.target.id === 'admin-reset-pwd-form') {
+    const msg = $('#admin-reset-pwd-msg');
     msg.className = 'msg';
     msg.textContent = 'Updating password…';
     msg.style.display = 'block';
 
-    const current_password = $('#change-current-pwd').value.trim();
-    const new_password = $('#change-new-pwd').value.trim();
+    const username = $('#admin-reset-pwd-username').value;
+    const new_password = $('#admin-reset-pwd-val').value;
+    const force_password_reset = $('#admin-reset-pwd-force').checked;
 
     try {
-      const res = await api('/api/auth/change-password', {
+      await api(`/api/users/${encodeURIComponent(username)}/password`, {
         method: 'POST',
-        body: JSON.stringify({ current_password, new_password }),
+        body: JSON.stringify({ new_password, force_password_reset }),
       });
       msg.className = 'msg ok';
-      msg.textContent = res.message || 'Password changed successfully.';
+      msg.textContent = 'Password updated successfully.';
       setTimeout(() => {
-        $('#change-pwd-modal').hidden = true;
-      }, 1000);
+        $('#admin-reset-pwd-modal').hidden = true;
+        render('users');
+      }, 600);
     } catch (err) {
       msg.className = 'msg err';
-      msg.textContent = err.message || 'Failed to update password.';
+      msg.textContent = err.message;
     }
     return;
   }
 });
-
-document.addEventListener('click', (event) => {
-  if (event.target.id === 'change-pwd-close' || event.target.id === 'change-pwd-cancel') {
-    $('#change-pwd-modal').hidden = true;
-  }
-  if (event.target.id === 'forgot-password-trigger') {
-    $('#forgot-modal').hidden = false;
-  }
-  if (event.target.id === 'forgot-modal-close' || event.target.id === 'forgot-cancel') {
-    $('#forgot-modal').hidden = true;
-  }
-});
-
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    $('#drawer').hidden = true;
-    $('#forgot-modal').hidden = true;
-    $('#limit-modal').hidden = true;
-    if ($('#change-pwd-close') && !$('#change-pwd-close').hidden) {
-      $('#change-pwd-modal').hidden = true;
-    }
-  }
-});
-
-// Initialization
-checkAuthSession();
-setInterval(refreshHealth, 15000);
-setInterval(() => {
-  if (getToken() && (currentView === 'dashboard' || currentView === 'runners')) {
-    render(currentView);
-  }
-}, 15000);
