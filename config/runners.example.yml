@@ -86,6 +86,24 @@ profiles:
     cpu_limit: 1.0
     memory_limit: 2g
     pids_limit: 512
+  oci:
+    image: ghcr.io/winfosolutions/gh-runner-base:latest
+    runner_group: winfo-rg
+    runner_tags: [oci]
+    required_credentials: []
+    optional_credentials: [git, oci, kube, aws, azure, docker, argocd]
+    cpu_limit: 1.0
+    memory_limit: 2g
+    pids_limit: 512
+  winfotest:
+    image: ghcr.io/winfosolutions/gh-runner-base:latest
+    runner_group: winfo-rg
+    runner_tags: [winfotest]
+    required_credentials: []
+    optional_credentials: [git, oci, kube, aws, azure, docker, argocd]
+    cpu_limit: 1.0
+    memory_limit: 2g
+    pids_limit: 512
 
 # Per-group overrides, keyed by the REAL GitHub runner group name (as it
 # appears in GET /orgs/{org}/actions/runner-groups). A group not listed here

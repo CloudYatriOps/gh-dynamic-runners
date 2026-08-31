@@ -78,6 +78,8 @@ def test_migrations_list_structure():
 
 def test_multi_group_isolation_and_routing():
     from app.routing import resolve, Resolution, Rejection
+    prof_a = Profile(name="prof-a", image="test-image:latest", runner_group="group-a", runner_tags=["tag-a"])
+    prof_b = Profile(name="prof-b", image="test-image:latest", runner_group="group-b", runner_tags=["tag-b"])
     cfg = PlatformConfig(
         dynamic_label="dynamic-runner",
         group_prefix="dynamic-group-",
@@ -85,11 +87,11 @@ def test_multi_group_isolation_and_routing():
         max_runners_total=20,
         default_max_runners=5,
         default_min_runners=0,
-        default_profile="base",
-        profiles={"base": Profile(name="base", image="test-image:latest")},
+        default_profile="prof-a",
+        profiles={"prof-a": prof_a, "prof-b": prof_b},
         groups={
-            "group-a": Group(name="group-a", max_runners=5, min_runners=0, profile="base"),
-            "group-b": Group(name="group-b", max_runners=2, min_runners=0, profile="base"),
+            "group-a": Group(name="group-a", max_runners=5, min_runners=0, profile="prof-a"),
+            "group-b": Group(name="group-b", max_runners=2, min_runners=0, profile="prof-b"),
         },
         credentials={},
     )
@@ -99,22 +101,22 @@ def test_multi_group_isolation_and_routing():
         "group-b": {"id": 20, "default": False},
     }
 
-    # Job A targeting group-a
-    res_a = resolve(["dynamic-runner", "dynamic-group-group-a"], cfg, known)
+    # Job A targeting group-a via tag-a
+    res_a = resolve(["self-hosted", "tag-a"], cfg, known)
     assert isinstance(res_a, Resolution)
     assert res_a.group.name == "group-a"
     assert res_a.github_group_id == 10
 
-    # Job B targeting group-b
-    res_b = resolve(["dynamic-runner", "dynamic-group-group-b"], cfg, known)
+    # Job B targeting group-b via tag-b
+    res_b = resolve(["self-hosted", "tag-b"], cfg, known)
     assert isinstance(res_b, Resolution)
     assert res_b.group.name == "group-b"
     assert res_b.github_group_id == 20
 
-    # Unknown group rejected
-    res_unknown = resolve(["dynamic-runner", "dynamic-group-nonexistent"], cfg, known)
+    # Unknown tag rejected
+    res_unknown = resolve(["self-hosted", "nonexistent-tag"], cfg, known)
     assert isinstance(res_unknown, Rejection)
-    assert res_unknown.reason == "unknown_runner_group"
+    assert res_unknown.reason == "no_matching_capability_tag"
 
 
 def test_admin_recovery_password_generator():
@@ -741,6 +743,19 @@ def test_remote_credential_directory_and_file_mounted_into_runner_container(monk
         }
     ]
     monkeypatch.setattr(db, "list_credential_configs", lambda: db_creds)
+    monkeypatch.setattr(db, "list_runner_profiles", lambda: [{
+        "name": "kube-runner",
+        "runner_group": "winfo-rg",
+        "runner_tags": ["kube"],
+        "image": "ghcr.io/winfosolutions/gh-runner-base:latest",
+        "cpu_limit": 1.0,
+        "memory_limit": "2g",
+        "pids_limit": 512,
+        "required_credentials": [],
+        "optional_credentials": ["kube", "custom-cert"],
+        "env": {},
+        "is_active": True,
+    }])
     monkeypatch.setattr(db, "get_capacity_overrides", lambda: {})
     monkeypatch.setattr(db, "record_execution", lambda **kwargs: None)
     monkeypatch.setattr(rn, "managed_containers", lambda: [])
@@ -775,7 +790,7 @@ def test_remote_credential_directory_and_file_mounted_into_runner_container(monk
         "id": 998877,
         "run_id": 443322,
         "name": "build-job",
-        "labels": ["self-hosted", "dynamic-runner", "dynamic-group-winfo-rg"],
+        "labels": ["self-hosted", "kube"],
         "triggering_actor": {"login": "kparmar"},
     }
 

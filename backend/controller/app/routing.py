@@ -77,55 +77,65 @@ def resolve(
     cfg: PlatformConfig,
     known_groups: Dict[str, Dict[str, Union[int, bool]]],
 ) -> Union[Resolution, Rejection]:
-    """Resolve a job's labels to a validated GitHub group + Docker profile.
+    """Resolve a queued job's runs-on labels against ACTIVE Admin Runner Profiles.
 
-    known_groups: {group_name: {"id": int, "default": bool}}, from GitHub's
-    own /orgs/{org}/actions/runner-groups - the source of truth for which
-    groups actually exist. A group name found only in a label, never in this
-    dict, is rejected: runner groups are a GitHub access-control boundary and
-    this controller never creates one from workflow input (requirement: do
-    not auto-create arbitrary groups from untrusted input).
+    CORE ROUTING CONTRACT:
+    The Admin UI Runner Profiles / Tag Catalog is the ONLY source of truth.
+    There are NO special or hardcoded tags (winfo-runner, self-hosted, OCI, winfotest, etc.).
+    Generic labels like 'self-hosted' are ignored for capability matching.
 
-    Case A (runs-on with no group at all, e.g. `[self-hosted, linux, x64]`):
-    falls back to cfg.default_group if set, else whichever known group has
-    default=True - every GitHub org has exactly one, so this works with zero
-    configuration.
+    A job is eligible for dynamic provisioning ONLY when at least one of its requested labels
+    matches an ACTIVE capability tag configured by the administrator.
+
+    The runner group is determined strictly by profile.runner_group from the matched profile.
     """
-    # 1. Check for configured runner profile matching requested user tags
-    user_tags = set(l for l in labels if l != "self-hosted" and not (cfg.group_prefix and l.startswith(cfg.group_prefix)))
-    matched_profile = None
+    # 1. Extract capability candidate tags from job labels (ignoring generic labels like self-hosted)
+    generic_labels = {"self-hosted"}
+    job_tags = set(l for l in labels if l not in generic_labels and not (cfg.group_prefix and l.startswith(cfg.group_prefix)))
+
+    if not job_tags:
+        return Rejection("no_matching_capability_tag", {"labels": labels, "reason": "no_capability_tags_in_job"})
+
+    # 2. Match against ACTIVE profiles
     matching_profiles = []
     for prof in cfg.profiles.values():
         if not getattr(prof, "is_active", True):
             continue
-        p_tags = getattr(prof, "runner_tags", None) or []
-        if p_tags and set(p_tags).issubset(user_tags):
-            matching_profiles.append(prof)
+        p_tags = set(getattr(prof, "runner_tags", None) or [])
+        if not p_tags:
+            continue
 
-    if len(matching_profiles) == 1:
-        matched_profile = matching_profiles[0]
-    elif len(matching_profiles) > 1:
-        exact = [p for p in matching_profiles if set(getattr(p, "runner_tags", [])) == user_tags]
-        if len(exact) == 1:
-            matched_profile = exact[0]
-        else:
-            return Rejection("ambiguous_profile_match", {"matching": [p.name for p in matching_profiles], "labels": labels})
+        overlap = p_tags.intersection(job_tags)
+        if overlap:
+            if p_tags == job_tags:
+                score = 1000 + len(overlap)
+            elif p_tags.issubset(job_tags):
+                score = 500 + len(overlap)
+            else:
+                score = len(overlap)
+            matching_profiles.append((prof, score))
 
-    if not matched_profile and cfg.dynamic_label not in labels:
-        return Rejection("missing_dynamic_label", {"requested_tags": list(user_tags), "expected_dynamic_label": cfg.dynamic_label})
+    if not matching_profiles:
+        return Rejection("no_matching_capability_tag", {"requested_tags": sorted(job_tags), "labels": labels})
 
-    requested = _requested_group_name(labels, cfg.group_prefix)
-    if requested:
-        group_name = requested
-    elif matched_profile and getattr(matched_profile, "runner_group", None) and matched_profile.runner_group in known_groups:
-        group_name = matched_profile.runner_group
-    elif cfg.default_group and cfg.default_group in known_groups:
-        group_name = cfg.default_group
-    else:
-        fallback = next((name for name, g in known_groups.items() if g.get("default")), None)
-        if not fallback:
-            return Rejection("missing_group_label", {"expected_prefix": cfg.group_prefix, "labels": labels})
-        group_name = fallback
+    # Sort descending by score (specificity)
+    matching_profiles.sort(key=lambda item: item[1], reverse=True)
+    max_score = matching_profiles[0][1]
+    top_candidates = [p for p, s in matching_profiles if s == max_score]
+
+    if len(top_candidates) > 1:
+        return Rejection("ambiguous_profile_match", {
+            "matching": [p.name for p in top_candidates],
+            "labels": labels,
+            "requested_tags": sorted(job_tags),
+        })
+
+    matched_profile = top_candidates[0]
+
+    # 3. Determine runner group strictly from matched_profile
+    group_name = getattr(matched_profile, "runner_group", None)
+    if not group_name:
+        return Rejection("profile_missing_runner_group", {"profile": matched_profile.name})
 
     known = known_groups.get(group_name)
     if known is None:
@@ -135,13 +145,12 @@ def resolve(
     if group.max_runners <= 0:
         return Rejection("group_disabled", {"group": group_name})
 
-    profile = matched_profile or cfg.profiles.get(group.profile) or next(iter(cfg.profiles.values()), None)
-    if profile is None:
-        # Only reachable via a malformed config - load_platform_config already
-        # validates every group's profile reference exists.
-        return Rejection("unknown_profile", {"profile": group.profile, "known": sorted(cfg.profiles)})
-
-    return Resolution(group=group, github_group_id=int(known["id"]), profile=profile, labels=labels)
+    return Resolution(
+        group=group,
+        github_group_id=int(known["id"]),
+        profile=matched_profile,
+        labels=labels,
+    )
 
 
 def plan_credentials(profile: Profile, cfg: PlatformConfig):

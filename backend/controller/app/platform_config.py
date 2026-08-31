@@ -184,7 +184,15 @@ def load_platform_config(path: str, host_home: str) -> PlatformConfig:
                     runner_group = g_name
                     break
         if not runner_group:
-            runner_group = "winfo-rg"
+            runner_group = raw.get("default_group") or "Default"
+
+        runner_tags = list(spec.get("runner_tags") or [])
+        if not runner_tags:
+            if name == "base":
+                dyn_label = str(raw.get("dynamic_label") or "").strip()
+                runner_tags = [dyn_label] if dyn_label else ["base"]
+            else:
+                runner_tags = [name]
 
         profiles[name] = Profile(
             name=name,
@@ -195,7 +203,7 @@ def load_platform_config(path: str, host_home: str) -> PlatformConfig:
             memory_limit=str(spec.get("memory_limit", "2g")),
             pids_limit=int(spec.get("pids_limit", 512)),
             runner_group=runner_group,
-            runner_tags=list(spec.get("runner_tags") or []),
+            runner_tags=runner_tags,
             is_active=bool(spec.get("is_active", True)),
         )
     if not profiles:

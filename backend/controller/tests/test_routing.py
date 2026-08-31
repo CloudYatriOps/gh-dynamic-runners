@@ -1,30 +1,24 @@
-"""Routing must work for group names the controller has never heard of, and
-must never trust a group name that GitHub doesn't actually have.
+"""Label -> (GitHub runner group, Docker profile) resolution tests.
 
-These tests are the executable form of MVP acceptance criteria 20-22, and of
-docs/adr/0002-runner-group-routing.md.
+Tests the CORE ROUTING CONTRACT:
+The Admin UI Runner Profiles / Tag Catalog is the ONLY source of truth.
+There are NO special or hardcoded tags (winfo-runner, self-hosted, OCI, winfotest, etc.).
+Generic labels like 'self-hosted' are ignored for capability matching.
 """
-import dataclasses
 from pathlib import Path
+from typing import Dict, Union
 
-from app.platform_config import ConfigError, load_platform_config
+from app.platform_config import ConfigError, PlatformConfig, Profile, load_platform_config
 from app.routing import Rejection, Resolution, labels_from_job, plan_credentials, resolve
 
-DYN = "dynamic-runner"
-
-# Stand-in for GitHub's GET /orgs/{org}/actions/runner-groups response, shaped
-# exactly as app.runners.known_runner_groups() caches it. Names here are
-# deliberately generic and cover every case the controller must route.
 KNOWN_GROUPS = {
     "Default": {"id": 1, "default": True},
-    "example-build": {"id": 2, "default": False},
-    "example-disabled": {"id": 3, "default": False},
-    "another-test-group": {"id": 4, "default": False},
-    "foo": {"id": 5, "default": False},
-    "bar": {"id": 6, "default": False},
-    "build-runners": {"id": 7, "default": False},
-    "security-runners": {"id": 8, "default": False},
-    "Weird.Name_1": {"id": 9, "default": False},
+    "winfo-rg": {"id": 2, "default": False},
+    "k8s-rg": {"id": 3, "default": False},
+    "group-alpha": {"id": 4, "default": False},
+    "group-beta": {"id": 5, "default": False},
+    "example-build": {"id": 6, "default": False},
+    "example-disabled": {"id": 7, "default": False},
 }
 
 
@@ -34,123 +28,182 @@ def test_labels_from_job_handles_both_shapes():
     assert labels_from_job({}) == []
 
 
-def test_missing_dynamic_label_is_rejected(cfg):
-    # This is what keeps the static bootstrap runner from being a target.
-    outcome = resolve(["dynamic-group-example-build", "linux"], cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Rejection)
-    assert outcome.reason == "missing_dynamic_label"
+# --- 10 Core Routing Contract Test Cases ---
 
 
-def test_configured_group_resolves(cfg):
-    outcome = resolve([DYN, "dynamic-group-example-build"], cfg, KNOWN_GROUPS)
+def test_1_oci_configured_provisions_correct_profile_and_group(cfg):
+    """1. `oci` configured -> queued job containing `oci` provisions correct profile/group."""
+    prof = Profile(name="oci-runner", image="oci:latest", runner_group="winfo-rg", runner_tags=["oci"])
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"oci-runner": prof}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    outcome = resolve(["self-hosted", "oci"], test_cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "example-build"
-    assert outcome.group.max_runners == 3
-    assert outcome.profile.name == "base"
+    assert outcome.group.name == "winfo-rg"
     assert outcome.github_group_id == 2
+    assert outcome.profile.name == "oci-runner"
 
 
-# --- the actual fix: group must be real, never trusted from the label ------
+def test_2_winfotest_configured_provisions_correct_profile_and_group(cfg):
+    """2. `winfotest` configured -> queued job containing `winfotest` provisions correct profile/group."""
+    prof = Profile(name="winfotest-runner", image="test:latest", runner_group="winfo-rg", runner_tags=["winfotest"])
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"winfotest-runner": prof}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    outcome = resolve(["self-hosted", "winfotest"], test_cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "winfo-rg"
+    assert outcome.github_group_id == 2
+    assert outcome.profile.name == "winfotest-runner"
 
 
-def test_unknown_group_is_rejected_not_invented(cfg):
-    """The core defect this exists to close: a label is not proof a GitHub
-    runner group exists. Runner groups are a GitHub access-control boundary;
-    the controller must never create one from workflow input."""
-    outcome = resolve([DYN, "dynamic-group-totally-made-up"], cfg, KNOWN_GROUPS)
+def test_3_k8s_configured_provisions_custom_k8s_group(cfg):
+    """3. `k8s` configured -> queued job containing `k8s` provisions the configured k8s group."""
+    prof = Profile(name="k8s-runner", image="k8s:latest", runner_group="k8s-rg", runner_tags=["k8s", "helm"])
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"k8s-runner": prof}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    outcome = resolve(["self-hosted", "k8s", "helm"], test_cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "k8s-rg"
+    assert outcome.github_group_id == 3
+    assert outcome.profile.name == "k8s-runner"
+
+
+def test_4_self_hosted_alone_rejects_and_provisions_nothing(cfg):
+    """4. `self-hosted` alone -> NO runner provisioned."""
+    outcome = resolve(["self-hosted"], cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "no_matching_capability_tag"
+
+
+def test_5_unknown_tag_rejects_and_provisions_nothing(cfg):
+    """5. unknown tag -> NO runner provisioned."""
+    outcome = resolve(["self-hosted", "random-unknown-tag"], cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "no_matching_capability_tag"
+
+
+def test_6_winfo_runner_tag_not_treated_specially(cfg):
+    """6. `winfo-runner` is NOT treated specially: provisioned ONLY when an active profile explicitly defines it."""
+    # When no profile defines 'winfo-runner':
+    prof = Profile(name="oci-only", image="img:latest", runner_group="winfo-rg", runner_tags=["oci"])
+    cfg_without = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"oci-only": prof}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    res_rejected = resolve(["self-hosted", "winfo-runner"], cfg_without, KNOWN_GROUPS)
+    assert isinstance(res_rejected, Rejection)
+    assert res_rejected.reason == "no_matching_capability_tag"
+
+    # When an active profile explicitly defines 'winfo-runner':
+    prof_with = Profile(name="winfo-profile", image="img:latest", runner_group="winfo-rg", runner_tags=["winfo-runner"])
+    cfg_with = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"winfo-profile": prof_with}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    res_accepted = resolve(["self-hosted", "winfo-runner"], cfg_with, KNOWN_GROUPS)
+    assert isinstance(res_accepted, Resolution)
+    assert res_accepted.profile.name == "winfo-profile"
+
+
+def test_7_disabled_profile_provisions_nothing(cfg):
+    """7. disabled profile -> NO provisioning."""
+    disabled_prof = Profile(
+        name="disabled-oci", image="img:latest", runner_group="winfo-rg", runner_tags=["oci"], is_active=False,
+    )
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"disabled-oci": disabled_prof}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    outcome = resolve(["self-hosted", "oci"], test_cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "no_matching_capability_tag"
+
+
+def test_8_conflicting_profiles_fail_closed(cfg):
+    """8. conflicting profiles/tags -> fail closed with ambiguous_profile_match."""
+    prof1 = Profile(name="p1", image="img1", runner_group="group-alpha", runner_tags=["tag-a"])
+    prof2 = Profile(name="p2", image="img2", runner_group="group-beta", runner_tags=["tag-a"])
+    ambiguous_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"p1": prof1, "p2": prof2}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    outcome = resolve(["self-hosted", "tag-a"], ambiguous_cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "ambiguous_profile_match"
+
+
+def test_9_runner_group_comes_from_matched_profile_never_hardcoded(cfg):
+    """9. runner group comes from the matched profile, never from hardcoded code."""
+    prof_alpha = Profile(name="alpha-prof", image="img:latest", runner_group="group-alpha", runner_tags=["alpha-tag"])
+    prof_beta = Profile(name="beta-prof", image="img:latest", runner_group="group-beta", runner_tags=["beta-tag"])
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"alpha-prof": prof_alpha, "beta-prof": prof_beta}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    res_a = resolve(["self-hosted", "alpha-tag"], test_cfg, KNOWN_GROUPS)
+    assert isinstance(res_a, Resolution)
+    assert res_a.group.name == "group-alpha"
+    assert res_a.github_group_id == 4
+
+    res_b = resolve(["self-hosted", "beta-tag"], test_cfg, KNOWN_GROUPS)
+    assert isinstance(res_b, Resolution)
+    assert res_b.group.name == "group-beta"
+    assert res_b.github_group_id == 5
+
+
+def test_10_queued_job_with_multiple_labels_matches_configured_capability_tag(cfg):
+    """10. queued job with multiple labels correctly matches the configured capability tag."""
+    prof = Profile(name="oci-runner", image="oci:latest", runner_group="winfo-rg", runner_tags=["oci"])
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"oci-runner": prof}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    outcome = resolve(["self-hosted", "linux", "x64", "gpu", "oci"], test_cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "winfo-rg"
+    assert outcome.profile.name == "oci-runner"
+
+
+def test_unknown_group_in_profile_is_rejected(cfg):
+    """When a profile references a runner group not known to GitHub, fail closed."""
+    prof = Profile(name="bad-group-prof", image="img:latest", runner_group="nonexistent-rg", runner_tags=["bad-tag"])
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"bad-group-prof": prof}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    outcome = resolve(["self-hosted", "bad-tag"], test_cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Rejection)
     assert outcome.reason == "unknown_runner_group"
-    assert outcome.detail["group"] == "totally-made-up"
-
-
-def test_acceptance_21_brand_new_group_works_with_no_config_change(cfg):
-    """A group absent from *our* configuration must still route on defaults,
-    provided it is a REAL GitHub group (present in known_groups) - that is
-    the generic requirement: no Python edit and no config edit, only a
-    GitHub-side group that already exists."""
-    outcome = resolve([DYN, "dynamic-group-another-test-group", "another-label"], cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "another-test-group"
-    assert outcome.group.max_runners == cfg.default_max_runners
-    assert outcome.profile.name == cfg.default_profile
-
-
-def test_arbitrary_group_names_all_route_when_known_to_github(cfg):
-    for name in ("foo", "bar", "build-runners", "security-runners", "Weird.Name_1"):
-        outcome = resolve([DYN, f"dynamic-group-{name}"], cfg, KNOWN_GROUPS)
-        assert isinstance(outcome, Resolution), name
-        assert outcome.group.name == name
 
 
 def test_group_with_zero_capacity_is_disabled(cfg):
-    outcome = resolve([DYN, "dynamic-group-example-disabled"], cfg, KNOWN_GROUPS)
+    prof = Profile(name="disabled-grp-prof", image="img:latest", runner_group="example-disabled", runner_tags=["disabled-tag"])
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"disabled-grp-prof": prof}, groups=cfg.groups, credentials=cfg.credentials,
+    )
+    outcome = resolve(["self-hosted", "disabled-tag"], test_cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Rejection)
     assert outcome.reason == "group_disabled"
 
 
-# --- Case A: no group stated at all -----------------------------------------
-
-
-def test_case_a_no_group_label_falls_back_to_github_default(cfg):
-    """runs-on with no `group:` key at all still routes - to whichever group
-    GitHub itself reports as default=True - with zero configuration."""
-    outcome = resolve([DYN, "linux"], cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "Default"
-    assert outcome.github_group_id == 1
-
-
-def test_case_a_falls_back_to_configured_default_group_when_set(cfg):
-    cfg2 = dataclasses.replace(cfg, default_group="example-build")
-    outcome = resolve([DYN], cfg2, KNOWN_GROUPS)
-    assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "example-build"
-
-
-def test_case_a_rejected_when_no_default_group_exists_anywhere(cfg):
-    outcome = resolve([DYN], cfg, {"example-build": {"id": 2, "default": False}})
-    assert isinstance(outcome, Rejection)
-    assert outcome.reason == "missing_group_label"
-
-
-def test_case_a_follows_github_default_even_when_it_is_not_winfo_rg(cfg):
-    """The whole point of discovery: whichever group GitHub flags default
-    wins, even if that isn't the group this deployment's workflows usually
-    target - no config edit, no redeploy, needed when GitHub's default
-    changes."""
-    known = {"winfo-rg": {"id": 4, "default": False}, "Default": {"id": 1, "default": True}}
-    outcome = resolve([DYN], cfg, known)
-    assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "Default"
-    assert outcome.github_group_id == 1
-
-
-def test_shipped_example_config_does_not_hardcode_a_default_group():
-    """config/runners.example.yml must not pin default_group to any
-    deployment's real group name - the whole point of discovery is that no
-    file, Python or YAML, needs to name it."""
-    example = Path(__file__).parent.parent.parent.parent / "config" / "runners.example.yml"
-    cfg = load_platform_config(str(example), "/tmp/host")
-    assert cfg.default_group == ""
-
-
-# --- profile is resolved from group config, never from a label -------------
-
-
-def test_profile_is_never_read_from_a_label(cfg):
-    """A `dynamic-profile-x`-shaped label has no meaning; profile only ever
-    comes from config/runners.yml's groups.<name>.profile."""
-    outcome = resolve([DYN, "dynamic-group-example-build", "dynamic-profile-needs-nothing"], cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Resolution)
-    assert outcome.profile.name == "base"  # example-build's configured profile, unaffected by the label
-
-
-# --- credential isolation: acceptance criterion 22 -------------------------
-
-
 def test_acceptance_22_absent_optional_credential_does_not_block(cfg):
-    """HOST_HOME points at a nonexistent path, so no credential is available.
-    A profile with only optional credentials must still be provisionable."""
     profile = cfg.profiles["needs-nothing"]
     mounts, env, missing = plan_credentials(profile, cfg)
     assert missing == []
@@ -162,13 +215,11 @@ def test_absent_required_credential_fails_only_that_profile(cfg):
     profile = cfg.profiles["needs-alpha"]
     _, _, missing = plan_credentials(profile, cfg)
     assert missing == ["alpha"]
-    # And the unrelated profile is unaffected by alpha's absence.
     _, _, other_missing = plan_credentials(cfg.profiles["needs-nothing"], cfg)
     assert other_missing == []
 
 
 def test_present_credential_is_mounted_with_env(cfg, tmp_path):
-    """Rebuild config against a host home where alpha actually exists."""
     (tmp_path / ".alpha").mkdir()
     live = load_platform_config(str(Path(__file__).parent / "fixtures" / "runners.test.yml"), str(tmp_path))
     mounts, env, missing = plan_credentials(live.profiles["needs-alpha"], live)
@@ -177,9 +228,6 @@ def test_present_credential_is_mounted_with_env(cfg, tmp_path):
     assert mounts["alpha"].target == "/home/runner/.alpha"
     assert mounts["alpha"].mode == "ro"
     assert env["ALPHA_CONFIG"] == "/home/runner/.alpha/config"
-
-
-# --- configuration validation ---------------------------------------------
 
 
 def test_config_rejects_min_above_max(tmp_path):
@@ -218,106 +266,5 @@ def test_config_rejects_missing_file(tmp_path):
     except ConfigError as exc:
         assert "not found" in str(exc)
 
-
-# --- Tag-to-Profile and User-Facing Resolution Tests ---
-
-
-def test_user_facing_tags_resolve_without_group_label(cfg):
-    """User specifies only [self-hosted, winfo-runner] - resolves cleanly."""
-    outcome = resolve(["self-hosted", "dynamic-runner"], cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "Default"
-    assert outcome.profile.name == "base"
-
-
-def test_missing_dynamic_tag_fails_safely(cfg):
-    """When a job requests only unrelated tags, it fails closed with missing_dynamic_label."""
-    outcome = resolve(["self-hosted", "unrelated-tag"], cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Rejection)
-    assert outcome.reason == "missing_dynamic_label"
-
-
-def test_disabled_profile_is_skipped_and_fails_safely(cfg):
-    """When a profile is disabled by the admin, requesting its tags fails closed."""
-    from app.platform_config import Profile, PlatformConfig
-
-    disabled_prof = Profile(
-        name="disabled-profile",
-        image="img:latest",
-        runner_group="example-build",
-        runner_tags=["disabled-tag"],
-        is_active=False,
-    )
-    test_cfg = PlatformConfig(
-        dynamic_label="dynamic-runner",
-        group_prefix="dynamic-group-",
-        default_group="",
-        max_runners_total=10,
-        default_max_runners=3,
-        default_min_runners=0,
-        default_profile="base",
-        profiles={"base": cfg.profiles["base"], "disabled-profile": disabled_prof},
-        groups=cfg.groups,
-        credentials=cfg.credentials,
-    )
-
-    outcome = resolve(["self-hosted", "disabled-tag"], test_cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Rejection)
-    assert outcome.reason == "missing_dynamic_label"
-
-
-def test_tag_to_profile_routes_to_custom_runner_group(cfg):
-    """Admin-configured profile maps custom tags to a specific non-default runner group."""
-    from app.platform_config import Profile, PlatformConfig
-
-    custom_prof = Profile(
-        name="k8s-profile",
-        image="k8s-runner:latest",
-        runner_group="example-build",
-        runner_tags=["kubernetes", "helm"],
-    )
-    custom_cfg = PlatformConfig(
-        dynamic_label="dynamic-runner",
-        group_prefix="dynamic-group-",
-        default_group="",
-        max_runners_total=10,
-        default_max_runners=3,
-        default_min_runners=0,
-        default_profile="base",
-        profiles={"base": cfg.profiles["base"], "k8s-profile": custom_prof},
-        groups=cfg.groups,
-        credentials=cfg.credentials,
-    )
-
-    # Workflow requests only standard self-hosted tags: no group name, no dynamic-group-*
-    outcome = resolve(["self-hosted", "kubernetes", "helm"], custom_cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "example-build"
-    assert outcome.github_group_id == 2
-    assert outcome.profile.name == "k8s-profile"
-
-
-def test_ambiguous_tags_fail_closed(cfg):
-    """When tags match multiple conflicting profiles with no single exact match, fail closed."""
-    from app.platform_config import Profile, PlatformConfig
-
-    prof1 = Profile(name="p1", image="img1", runner_group="example-build", runner_tags=["tag-a"])
-    prof2 = Profile(name="p2", image="img2", runner_group="Default", runner_tags=["tag-a"])
-    ambiguous_cfg = PlatformConfig(
-        dynamic_label="dynamic-runner",
-        group_prefix="dynamic-group-",
-        default_group="",
-        max_runners_total=10,
-        default_max_runners=3,
-        default_min_runners=0,
-        default_profile="base",
-        profiles={"p1": prof1, "p2": prof2},
-        groups=cfg.groups,
-        credentials=cfg.credentials,
-    )
-
-    outcome = resolve(["self-hosted", "tag-a"], ambiguous_cfg, KNOWN_GROUPS)
-    assert isinstance(outcome, Rejection)
-    assert outcome.reason == "ambiguous_profile_match"
 
 
