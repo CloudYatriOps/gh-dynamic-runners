@@ -163,8 +163,8 @@ def list_installation_repos() -> list:
             if len(repos) >= body.get("total_count", 0) or not batch:
                 break
             page += 1
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("list_installation_repos_failed", extra={"component": "github", "error": str(exc)})
 
     if not repos and s.github_org:
         try:
@@ -174,8 +174,8 @@ def list_installation_repos() -> list:
             )
             if response.status_code == 200:
                 repos = response.json()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("list_org_repos_failed", extra={"component": "github", "error": str(exc)})
 
     # Ensure the primary repo is always included in polling
     if s.github_org:
@@ -202,8 +202,8 @@ def list_queued_runs(owner: str, repo: str) -> list:
                 if r["id"] not in seen_ids:
                     seen_ids.add(r["id"])
                     runs.append(r)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("list_queued_runs_failed", extra={"component": "github", "status_filter": st, "error": str(exc)})
     return runs
 
 

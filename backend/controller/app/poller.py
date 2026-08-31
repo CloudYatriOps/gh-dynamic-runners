@@ -77,6 +77,8 @@ def poll_once() -> dict:
                     })
                     if result.get("started"):
                         started += 1
+                    else:
+                        errors += 1
                 except Exception:
                     logger.exception("poll_start_runner_failed", extra={
                         "component": "poller", "repository": full_name, "github_job_id": job_id,
@@ -96,8 +98,7 @@ def poller() -> None:
     while not stop_event.is_set():
         try:
             summary = poll_once()
-            if summary["started"] or summary["errors"]:
-                logger.info("poll_cycle_complete", extra={"component": "poller", **summary})
+            logger.info("poll_cycle_complete", extra={"component": "poller", **summary})
         except Exception:
             logger.exception("poll_cycle_failed", extra={"component": "poller"})
         stop_event.wait(s.poll_interval)
