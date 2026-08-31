@@ -145,13 +145,6 @@ jobs:
             exit 1
           fi
           jq . /tmp/health.json
-          echo "=== RUNNING ONE PASS OF POLLER DIRECTLY ==="
-          docker compose -f infra/docker/docker-compose.yml exec -T controller python -c "from app.poller import poll_once; import json; print(json.dumps(poll_once()))" || true
-          echo "=== RECENT EXECUTIONS ==="
-          curl -sS "http://127.0.0.1:${port}/api/executions" | jq . || true
-          echo "=== CONTROLLER LOGS ==="
-          docker compose -f infra/docker/docker-compose.yml logs --tail 100 controller || true
-          echo "=== END CONTROLLER LOGS ==="
           # Migrations run at controller startup; surface the resulting version.
           {
             echo "### Deployment"
