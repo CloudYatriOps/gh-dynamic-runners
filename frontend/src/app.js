@@ -390,11 +390,13 @@ views.config = async () => {
       { label: 'Credential Name', key: 'name', render: (c) => `<strong>${esc(c.name)}</strong>` },
       { label: 'Container Mount Target', key: 'target', render: (c) => `<span class="mono">${esc(c.target)}</span>` },
       { label: 'Mode', key: 'mode', render: (c) => `<span class="pill pill-unknown">${esc(c.mode)}</span>` },
-      { label: 'Stored Secret', key: 'has_content', render: (c) => c.has_content ? `<span class="pill pill-ok">Stored Secret (${esc(c.file_name || 'custom')})</span>` : '<span class="muted small">Host Mount Only</span>' },
-      { label: 'Host Present', key: 'available', render: (c) => `<span class="pill ${c.available ? 'pill-ok' : 'pill-err'}">${c.available ? 'Available' : 'Missing'}</span>` },
+      { label: 'Source Type', key: 'has_content', render: (c) => c.has_content ? `<span class="pill pill-ok">Stored Secret (${esc(c.file_name || 'custom')})</span>` : `<span class="mono small">${esc(c.source || 'Host Mount')}</span>` },
+      { label: 'Host Availability', key: 'available', render: (c) => `<span class="pill ${c.available ? 'pill-ok' : 'pill-err'}">${c.available ? 'Available' : 'Missing'}</span>` },
       { label: 'Actions', key: 'name', render: (c) => isAdmin ? `
-        <button type="button" class="ghost btn-sm edit-cred-btn" data-name="${esc(c.name)}" data-target="${esc(c.target)}" data-mode="${esc(c.mode)}" data-env='${esc(JSON.stringify(c.env || {}))}'>Edit / Replace</button>
-        ${c.origin === 'database' ? `<button type="button" class="danger btn-sm delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : ''}
+        <div style="display:flex; gap:0.4rem;">
+          <button type="button" class="ghost btn-sm edit-cred-btn" data-name="${esc(c.name)}" data-target="${esc(c.target)}" data-mode="${esc(c.mode)}" data-source="${esc(c.source || '')}" data-has-content="${!!c.has_content}" data-env='${esc(JSON.stringify(c.env || {}))}'>Edit / Replace</button>
+          ${c.origin === 'database' ? `<button type="button" class="danger btn-sm delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : ''}
+        </div>
       ` : '<span class="muted small">Read-only</span>' },
     ], credsData.credentials || []);
 
@@ -421,8 +423,8 @@ views.config = async () => {
         </div>
         
         <div class="field-group">
-          <label>Secret Input Method</label>
-          <div style="display:flex; gap:1rem; margin-bottom:0.5rem;">
+          <label>Secret & Mount Input Method</label>
+          <div style="display:flex; gap:1rem; margin-bottom:0.5rem; flex-wrap:wrap;">
             <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
               <input type="radio" name="cred-mode-select" value="upload" ${credInputMode === 'upload' ? 'checked' : ''} id="cred-mode-upload">
               Upload File (Max 2 MB)
@@ -430,6 +432,10 @@ views.config = async () => {
             <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
               <input type="radio" name="cred-mode-select" value="paste" ${credInputMode === 'paste' ? 'checked' : ''} id="cred-mode-paste">
               Paste Content
+            </label>
+            <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
+              <input type="radio" name="cred-mode-select" value="path" ${credInputMode === 'path' ? 'checked' : ''} id="cred-mode-path">
+              Remote Server Path (Host File or Directory)
             </label>
           </div>
           <div id="cred-upload-section" ${credInputMode === 'upload' ? '' : 'hidden'}>
@@ -439,6 +445,10 @@ views.config = async () => {
           <div id="cred-paste-section" ${credInputMode === 'paste' ? '' : 'hidden'}>
             <textarea id="cred-paste-content" rows="6" placeholder="Paste PEM private key, JSON configuration, or YAML content here..."></textarea>
             <p class="muted small" style="margin-top:0.25rem;">Secret contents are stored securely and never visible in GET APIs or UI.</p>
+          </div>
+          <div id="cred-path-section" ${credInputMode === 'path' ? '' : 'hidden'}>
+            <input id="cred-source-path" name="source_path" placeholder="/home/runner/.oci or ${'${HOST_HOME}'}/.oci">
+            <p class="muted small" style="margin-top:0.25rem;">Direct host filesystem path to mount into the runner container.</p>
           </div>
         </div>
 
@@ -900,8 +910,10 @@ document.addEventListener('change', (event) => {
     credInputMode = event.target.value;
     const upSec = $('#cred-upload-section');
     const pasteSec = $('#cred-paste-section');
+    const pathSec = $('#cred-path-section');
     if (upSec) upSec.hidden = credInputMode !== 'upload';
     if (pasteSec) pasteSec.hidden = credInputMode !== 'paste';
+    if (pathSec) pathSec.hidden = credInputMode !== 'path';
   }
 
   // File upload input change
@@ -1082,6 +1094,8 @@ document.addEventListener('click', async (event) => {
     const form = $('#credential-form');
     if (form) {
       const name = editCredBtn.dataset.name || '';
+      const source = editCredBtn.dataset.source || '';
+      const hasContent = editCredBtn.dataset.hasContent === 'true';
       $('#cred-name').value = name;
       $('#cred-target').value = editCredBtn.dataset.target || '';
       $('#cred-mode').value = editCredBtn.dataset.mode || 'ro';
@@ -1091,13 +1105,34 @@ document.addEventListener('click', async (event) => {
       } catch {
         $('#cred-env').value = '';
       }
-      $('#cred-form-title').textContent = `Edit Credential Mount: ${name}`;
+      $('#cred-form-title').textContent = `Edit / Replace Credential: ${name}`;
+
+      if (!hasContent && source && !source.includes('/.credentials/')) {
+        credInputMode = 'path';
+        if ($('#cred-mode-path')) $('#cred-mode-path').checked = true;
+        if ($('#cred-source-path')) $('#cred-source-path').value = source;
+      } else {
+        credInputMode = 'upload';
+        if ($('#cred-mode-upload')) $('#cred-mode-upload').checked = true;
+        if ($('#cred-source-path')) $('#cred-source-path').value = '';
+      }
+      const upSec = $('#cred-upload-section');
+      const pasteSec = $('#cred-paste-section');
+      const pathSec = $('#cred-path-section');
+      if (upSec) upSec.hidden = credInputMode !== 'upload';
+      if (pasteSec) pasteSec.hidden = credInputMode !== 'paste';
+      if (pathSec) pathSec.hidden = credInputMode !== 'path';
+
       const pasteArea = $('#cred-paste-content');
       if (pasteArea) pasteArea.value = '';
       const fileInp = $('#cred-file-input');
       if (fileInp) fileInp.value = '';
       const fileStatus = $('#cred-file-status');
-      if (fileStatus) fileStatus.innerHTML = '<span class="pill pill-unknown">Leave empty to keep existing secret, or upload/paste new content to replace</span>';
+      if (fileStatus) {
+        fileStatus.innerHTML = hasContent
+          ? '<span class="pill pill-ok">Stored secret is currently configured. Upload or paste new content to replace it.</span>'
+          : '<span class="pill pill-unknown">Configured via host path. Switch input mode to replace with uploaded/pasted secret.</span>';
+      }
       selectedCredContent = null;
       selectedCredFileName = null;
       selectedCredFileType = null;
@@ -1113,6 +1148,15 @@ document.addEventListener('click', async (event) => {
       form.reset();
       $('#cred-form-title').textContent = 'Add / Update Runner Credential Mount';
       $('#cred-mode').value = 'ro';
+      credInputMode = 'upload';
+      if ($('#cred-mode-upload')) $('#cred-mode-upload').checked = true;
+      if ($('#cred-source-path')) $('#cred-source-path').value = '';
+      const upSec = $('#cred-upload-section');
+      const pasteSec = $('#cred-paste-section');
+      const pathSec = $('#cred-path-section');
+      if (upSec) upSec.hidden = false;
+      if (pasteSec) pasteSec.hidden = true;
+      if (pathSec) pathSec.hidden = true;
       const fileStatus = $('#cred-file-status');
       if (fileStatus) fileStatus.textContent = '';
       selectedCredContent = null;
@@ -1339,6 +1383,7 @@ document.addEventListener('submit', async (event) => {
     let content = undefined;
     let file_name = undefined;
     let file_type = undefined;
+    let source = undefined;
 
     if (credInputMode === 'upload') {
       if (selectedCredContent) {
@@ -1353,6 +1398,14 @@ document.addEventListener('submit', async (event) => {
         file_name = `${name}-secret.txt`;
         file_type = '.txt';
       }
+    } else if (credInputMode === 'path') {
+      const pathVal = $('#cred-source-path') ? $('#cred-source-path').value.trim() : '';
+      if (!pathVal) {
+        msg.className = 'msg err';
+        msg.textContent = 'Remote server host path is required when using Remote Server Path mode.';
+        return;
+      }
+      source = pathVal;
     }
 
     try {
@@ -1363,6 +1416,7 @@ document.addEventListener('submit', async (event) => {
         env: envObj,
         is_active: true,
       };
+      if (source !== undefined) payload.source = source;
       if (content !== undefined) payload.content = content;
       if (file_name !== undefined) payload.file_name = file_name;
       if (file_type !== undefined) payload.file_type = file_type;

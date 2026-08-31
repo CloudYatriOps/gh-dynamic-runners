@@ -798,6 +798,19 @@ def validate_credential_content(file_name: str, content: str) -> Optional[str]:
     return None
 
 
+def validate_credential_source_path(source: str) -> Optional[str]:
+    """Validates remote server path to prevent directory traversal and disallowed locations."""
+    if not source:
+        return "Source path is required"
+    if ".." in source:
+        return "Source path cannot contain '..' (directory traversal rejected)"
+    if any(c in source for c in (";", "&", "|", "`", "$(", ")", ">", "<", "\n", "\r")):
+        return "Source path contains forbidden characters"
+    if not (source.startswith("/") or source.startswith("${HOST_HOME}") or source.startswith("~") or re.match(r"^[a-zA-Z]:[/\\]", source)):
+        return "Source path must be an absolute path (starting with '/' or '${HOST_HOME}')"
+    return None
+
+
 @bp.get("/api/credentials")
 @require_auth
 def get_credentials():
@@ -891,8 +904,9 @@ def put_credential():
         else:
             source = f"/home/runner/.credentials/{name}"
 
-    if ".." in source:
-        return jsonify({"error": "invalid_source", "detail": "Source path is required and cannot contain '..'"}), 400
+    source_err = validate_credential_source_path(source)
+    if source_err:
+        return jsonify({"error": "invalid_source", "detail": source_err}), 400
 
     database.upsert_credential_config(
         name=name, source=source, target=target, mode=mode, env=env,

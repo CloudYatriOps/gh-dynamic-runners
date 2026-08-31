@@ -555,6 +555,72 @@ def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
     assert len(runner_name) <= 64
 
 
+def test_credential_remote_server_path_validation_and_rbac(monkeypatch):
+    from flask import Flask
+    from app.api import bp
+    import app.database as db
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    saved_creds = {}
+    monkeypatch.setattr(db, "upsert_credential_config", lambda **kwargs: saved_creds.update({kwargs["name"]: kwargs}))
+    monkeypatch.setattr(db, "audit", lambda *args, **kwargs: None)
+
+    # 1. Directory traversal rejected
+    res_traversal = client.put("/api/credentials", json={
+        "name": "traversal-test",
+        "source": "/etc/ssl/../../shadow",
+        "target": "/home/runner/.ssl",
+    })
+    assert res_traversal.status_code == 400
+    assert "directory traversal" in res_traversal.json["detail"]
+
+    # 2. Dangerous shell metacharacters rejected
+    res_injection = client.put("/api/credentials", json={
+        "name": "injection-test",
+        "source": "/home/runner/.oci; rm -rf /",
+        "target": "/home/runner/.oci",
+    })
+    assert res_injection.status_code == 400
+    assert "forbidden characters" in res_injection.json["detail"]
+
+    # 3. Relative path rejected
+    res_relative = client.put("/api/credentials", json={
+        "name": "relative-test",
+        "source": "relative/path/to/creds",
+        "target": "/home/runner/.creds",
+    })
+    assert res_relative.status_code == 400
+    assert "absolute path" in res_relative.json["detail"]
+
+    # 4. Valid remote server path accepted
+    res_valid = client.put("/api/credentials", json={
+        "name": "remote-oci",
+        "source": "${HOST_HOME}/.oci",
+        "target": "/home/runner/.oci",
+        "mode": "ro",
+        "env": {"OCI_CONFIG_FILE": "/home/runner/.oci/config"},
+    })
+    assert res_valid.status_code == 200
+    assert "remote-oci" in saved_creds
+    assert saved_creds["remote-oci"]["source"] == "${HOST_HOME}/.oci"
+
+    # 5. READ and AUDIT users are strictly read-only (403 Forbidden)
+    for role in ("read", "audit"):
+        monkeypatch.setattr("app.api.get_authenticated_user", lambda r=role: {"username": f"user-{r}", "role": r})
+        res_forbidden = client.put("/api/credentials", json={
+            "name": "forbidden-test",
+            "source": "/home/runner/.oci",
+            "target": "/home/runner/.oci",
+        })
+        assert res_forbidden.status_code == 403
+
+
 
 
 
