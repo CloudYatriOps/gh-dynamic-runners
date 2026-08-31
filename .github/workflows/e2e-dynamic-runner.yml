@@ -5,7 +5,7 @@ on:
 jobs:
   dynamic-oci:
     name: E2E Job - Capability Tag 'oci-dyn'
-    runs-on: [self-hosted, oci-dyn]
+    runs-on: [oci-dyn]
     steps:
       - uses: actions/checkout@v4
       - name: Report the runner that picked this job up
@@ -39,7 +39,7 @@ jobs:
 
   dynamic-winfotest:
     name: E2E Job - Capability Tag 'winfotest-dyn'
-    runs-on: [self-hosted, winfotest-dyn]
+    runs-on: [winfotest-dyn]
     steps:
       - uses: actions/checkout@v4
       - name: Report the runner that picked this job up
@@ -73,7 +73,7 @@ jobs:
 
   dynamic-winfo-runner:
     name: E2E Job - Capability Tag 'winfo-runner'
-    runs-on: [self-hosted, winfo-runner]
+    runs-on: [winfo-runner]
     steps:
       - uses: actions/checkout@v4
       - name: Report the runner that picked this job up
