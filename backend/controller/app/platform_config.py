@@ -177,6 +177,15 @@ def load_platform_config(path: str, host_home: str) -> PlatformConfig:
             for cred in spec.get(key) or []:
                 if cred not in credentials:
                     raise ConfigError(f"profile '{name}' references undefined credential '{cred}'")
+        runner_group = spec.get("runner_group", "")
+        if not runner_group:
+            for g_name, g_spec in (raw.get("groups") or {}).items():
+                if (g_spec or {}).get("profile") == name:
+                    runner_group = g_name
+                    break
+        if not runner_group:
+            runner_group = "winfo-rg"
+
         profiles[name] = Profile(
             name=name,
             image=str(spec["image"]),
@@ -185,6 +194,9 @@ def load_platform_config(path: str, host_home: str) -> PlatformConfig:
             cpu_limit=float(spec.get("cpu_limit", 1.0)),
             memory_limit=str(spec.get("memory_limit", "2g")),
             pids_limit=int(spec.get("pids_limit", 512)),
+            runner_group=runner_group,
+            runner_tags=list(spec.get("runner_tags") or []),
+            is_active=bool(spec.get("is_active", True)),
         )
     if not profiles:
         raise ConfigError("configuration defines no profiles")
