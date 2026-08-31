@@ -1,62 +1,55 @@
 # Architecture
 
 ```text
-Developer / Claude
-        |
-        | git push
-        v
+Developer
+    │
+    │ git push
+    ▼
 GitHub Actions (deploy.yml)
-        |
-        | runs on the EXISTING static bootstrap runner
-        v
+    │
+    │ runs on winfodevops01 host runner
+    ▼
 winfodevops01: Docker Engine, PostgreSQL, controller, frontend
-        |
-        | workflow_job (queued/in_progress/completed) webhook, HMAC-verified
-        v
-Dynamic Runner Controller
-        |
-        +--> GitHub App: installation token, runner-group lookup, JIT config
-        +--> PostgreSQL: execution record, audit, capacity, schedules
-        +--> Docker: ephemeral runner container (no socket, no cloud CLIs
-        |            bundled by default, credentials mounted per-profile)
-        v
-Ephemeral runner registers, GitHub assigns the job, job executes,
-runner exits, container reaped, execution/logs remain queryable.
+    │
+    │ Outbound REST Polling (every 15s, App JWT / Installation Token)
+    ▼
+Dynamic Runner Controller (app/poller.py)
+    │
+    ├──► Check Provisioning Pause State (database.is_provisioning_paused)
+    ├──► Resolve Capability Tags -> Active Admin UI Profiles (app/routing.py)
+    ├──► Target Runner Group: winfo-rg (app/routing.py)
+    ├──► Deterministic Naming: <actor>-<group>-<tag>-<ts> (app/runners.py)
+    ├──► GitHub App: installation token, runner-group lookup, JIT config (app/github_client.py)
+    ├──► PostgreSQL: execution records, audit logs, profiles, credentials (app/database.py)
+    └──► Docker: ephemeral runner container with read-only credential mounts (app/runners.py)
+            │ (no Docker socket exposed, non-privileged UID 1000, cap_drop: ALL)
+            ▼
+Ephemeral runner registers via single-use JIT config, executes workflow job,
+exits immediately upon job completion, container is reaped by reaper thread.
 
-Frontend (nginx, static) --proxies /api--> Controller
+Frontend (Nginx SPA) ──proxies /api/ and /healthz──► Controller Flask Backend
 ```
 
-The controller is not a runner and never provisions itself into a runner
-group - `docs/adr/0001-bootstrap-runtime-architecture.md` §G. It validates
-the webhook signature, deduplicates deliveries (database-backed, survives a
-restart), resolves group/profile from labels against `config/runners.yml`
-and GitHub's live runner-group list, provisions via JIT config (not a
-long-lived registration token), and reaps exited/stale/idle containers on a
-background loop plus operator-configured schedules.
+## Module Layout (`backend/controller/app/`)
 
-## Module layout (`backend/controller/app/`)
-
-Acyclic by construction:
-`platform_config` → `metrics` → `github_client` → `routing` → `runners` →
-`webhook`/`api` → `main`. Verified with Graphify at every structural change
-- no import cycles.
+Acyclic architecture:
+`platform_config` → `metrics` → `github_client` → `routing` → `runners` → `api` → `main`.
 
 | Module | Responsibility |
 |---|---|
-| `platform_config.py` | env-based `Settings`, YAML-based `PlatformConfig` (groups/profiles/credentials), logger |
-| `routing.py` | pure label → (validated GitHub group, Docker profile) resolution; credential planning |
-| `github_client.py` | App JWT → installation token (cached); runner-groups list; JIT config; org runner list/delete |
-| `runners.py` | lazy Docker client; provisioning; reaper; orphan reconciliation; idle cleanup |
-| `database.py` | connection pool; forward-only migrations; executions/audit/capacity/schedules |
-| `execution_log.py` | per-execution classified, redacted log files |
-| `redact.py` | key-name and value-shape secret redaction, used on every write and read |
-| `webhook.py` | `/github/webhook` - signature, dedup, routes to `runners.start_runner` |
-| `api.py` | operator API the frontend consumes; admin routes fail closed without a token |
-| `main.py` | Flask app wiring, background lifecycle (metrics port, reaper thread) |
+| `platform_config.py` | Environment `Settings`, `PlatformConfig` data classes, structured logging |
+| `poller.py` | Outbound GitHub API poller checking for queued workflow jobs across active repositories |
+| `routing.py` | Pure capability tag → active Admin UI profile resolution; target runner group (`winfo-rg`) assignment |
+| `github_client.py` | App JWT → installation token; runner groups; single-use JIT token generation (`generate-jitconfig`) |
+| `runners.py` | Docker container lifecycle; deterministic naming; credential planning & host mounts; reaper thread; storage cleanup |
+| `database.py` | Connection pool; forward-only schema migrations; execution lifecycle; audit log; users & sessions; profiles catalog |
+| `execution_log.py` | Per-execution classified, redacted structured log files |
+| `redact.py` | Secret redaction (tokens, private keys, passwords) across logs and audit events |
+| `api.py` | REST API for Operator Console (Auth, RBAC, Profiles, Storage, Pause/Resume, Health) |
+| `main.py` | Application wiring, background thread management (`reaper`, `poller`, Prometheus metrics) |
 
-## Routing model
+## Routing Model
 
-Labels are the only signal GitHub gives a webhook-driven controller at queue
-time - it never exposes the requested runner group. Full rationale and the
-validation model: `docs/adr/0002-runner-group-routing.md`. Concrete
-group/label/profile contract for this deployment: `docs/CONFIGURATION.md`.
+1. **Admin UI is Single Source of Truth**: Capability tags (`oci`, `oci-dyn`, `winfotest`, `winfotest-dyn`, `winfo-runner`) are defined in the database profile catalog with their assigned runner group (`winfo-rg`), container image, and credential mounts.
+2. **Simple Label Matching**: The poller reads requested labels from queued jobs, ignores generic labels (`self-hosted`, `linux`, `x64`), and matches against active configured capability tags.
+3. **Deterministic Runner Naming**: `<actor>-<group>-<tag>-<timestamp>` (e.g. `productit-winfo-winfo-rg-oci-dyn-20260831-150259`), guaranteeing actor preservation up to GitHub's 64-character limit.

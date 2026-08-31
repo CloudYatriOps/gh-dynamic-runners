@@ -45,7 +45,7 @@ jobs:
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
-          gh repo view WinfoSolutions/gh-dynamic-runners --json name,visibility
+          gh repo view "${GITHUB_REPOSITORY}" --json name,visibility
 
   dynamic-winfotest:
     name: E2E Job - Capability Tag 'winfotest-dyn'
@@ -89,7 +89,7 @@ jobs:
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
-          gh repo view WinfoSolutions/gh-dynamic-runners --json name,visibility
+          gh repo view "${GITHUB_REPOSITORY}" --json name,visibility
 
   dynamic-winfo-runner:
     name: E2E Job - Capability Tag 'winfo-runner'
@@ -118,5 +118,5 @@ jobs:
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
-          gh repo view WinfoSolutions/gh-dynamic-runners --json name,visibility
+          gh repo view "${GITHUB_REPOSITORY}" --json name,visibility
 

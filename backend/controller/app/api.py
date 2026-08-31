@@ -494,17 +494,22 @@ def admin_reset_user_password(username):
 
 @bp.get("/healthz")
 def healthz():
-    """Liveness. Degraded rather than failed when a dependency is down, so an
-    operator can tell 'controller broken' from 'Docker broken'."""
+    """Liveness & readiness: Validates actual controller dependencies (Docker, DB, GitHub App)."""
     docker_ok, docker_reason = True, None
     try:
         runners.client_().ping()
-    except DockerException as exc:
+    except Exception as exc:
         docker_ok, docker_reason = False, type(exc).__name__
 
     db = database.health()
     storage = runners.get_storage_health()
-    status = "ok" if docker_ok and (not db.get("configured") or db.get("connected")) else "degraded"
+    gh = github_client.verify_app_credentials()
+
+    db_ok = not db.get("configured") or bool(db.get("connected"))
+    gh_ok = not gh.get("configured") or bool(gh.get("connected"))
+    is_ok = docker_ok and db_ok and gh_ok
+    status = "ok" if is_ok else "degraded"
+
     body = {
         "status": status,
         "version": VERSION,
@@ -512,9 +517,10 @@ def healthz():
         "provisioning_paused": database.is_provisioning_paused(),
         "docker": {"available": docker_ok, "reason": docker_reason},
         "database": db,
+        "github_app": gh,
         "storage": storage,
     }
-    return jsonify(body), 200 if status == "ok" else 503
+    return jsonify(body), 200 if is_ok else 503
 
 
 @bp.get("/api/status")
