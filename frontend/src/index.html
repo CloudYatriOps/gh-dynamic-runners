@@ -271,9 +271,13 @@
         </div>
         
         <div id="cred-modal-path-section">
-          <label for="cred-modal-source-path" class="small muted">Host Source Path (Path on winfodevops01 host)</label>
-          <input id="cred-modal-source-path" name="source_path" placeholder="/home/runner/.kube or ${HOST_HOME}/.kube">
-          <p class="muted small" style="margin-top:0.25rem;">Bind-mounted directly from the host into the runner container.</p>
+          <label for="cred-modal-source-path" class="small muted">Host Source Path (Path on controller host, e.g. /home/runner/.kube)</label>
+          <div style="display:flex; gap:0.5rem; align-items:center;">
+            <input id="cred-modal-source-path" name="source_path" placeholder="/home/runner/.kube or ${HOST_HOME}/.kube">
+            <button type="button" class="ghost btn-sm" id="btn-validate-host-path" style="white-space:nowrap;">Validate Path</button>
+          </div>
+          <div id="cred-modal-path-status" style="margin-top:0.35rem;"></div>
+          <p class="muted small" style="margin-top:0.25rem;">Bind-mounted directly from the host into ephemeral runner containers during job provisioning.</p>
         </div>
         
         <div id="cred-modal-upload-section" hidden>

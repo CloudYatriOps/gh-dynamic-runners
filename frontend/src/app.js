@@ -407,6 +407,32 @@ views.config = async () => {
   let tabContent = '';
   if (configActiveTab === 'profiles') {
     tabContent = `
+      <div class="flow-banner">
+        <div class="flow-step">
+          <span class="flow-step-num">1</span>
+          <span class="flow-step-title">Capability Tag</span>
+          <span class="flow-step-desc">Workflow specifies <code>runs-on: [self-hosted, tag]</code></span>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step">
+          <span class="flow-step-num">2</span>
+          <span class="flow-step-title">Runner Profile</span>
+          <span class="flow-step-desc">Resolves image, CPU, memory, credentials</span>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step">
+          <span class="flow-step-num">3</span>
+          <span class="flow-step-title">GitHub Runner Group</span>
+          <span class="flow-step-desc">Targets configured group (e.g. <code>winfo-rg</code>)</span>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step">
+          <span class="flow-step-num">4</span>
+          <span class="flow-step-title">Ephemeral JIT Runner</span>
+          <span class="flow-step-desc">Docker container created & reaped after job</span>
+        </div>
+      </div>
+
       <div class="section-card">
         <div class="section-card-head">
           <div>
@@ -517,10 +543,13 @@ views.config = async () => {
           { label: 'Mode', key: 'mode', render: (c) => `<span class="pill pill-unknown">${esc(c.mode || 'ro')}</span>` },
           {
             label: 'Host Availability', key: 'availability_status', render: (c) => {
+              if (c.source_type === 'uploaded' || c.source_type === 'pasted' || c.has_content) {
+                return `<span class="pill pill-ok">${esc(c.availability_detail || 'Content Stored')}</span>`;
+              }
               const st = c.availability_status || (c.available ? 'available' : 'missing');
-              if (st === 'available') return '<span class="pill pill-ok">Available</span>';
-              if (st === 'inaccessible') return '<span class="pill pill-warn">Inaccessible / Permission Denied</span>';
-              return '<span class="pill pill-err">Missing on Host</span>';
+              if (st === 'available') return `<span class="pill pill-ok">${esc(c.availability_detail || 'Available')}</span>`;
+              if (st === 'inaccessible') return `<span class="pill pill-warn">${esc(c.availability_detail || 'Permission Denied')}</span>`;
+              return `<span class="pill pill-err">${esc(c.availability_detail || 'Missing on Host')}</span>`;
             }
           },
           {
@@ -1248,6 +1277,77 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  // Validate Host Path Button
+  if (event.target.id === 'btn-validate-host-path') {
+    const pathInput = $('#cred-modal-source-path');
+    const pathVal = pathInput ? pathInput.value.trim() : '';
+    const statusEl = $('#cred-modal-path-status');
+    if (!pathVal) {
+      if (statusEl) statusEl.innerHTML = '<span class="pill pill-warn">Please enter a host path to validate.</span>';
+      return;
+    }
+    if (statusEl) statusEl.innerHTML = '<span class="muted small">Validating path on host…</span>';
+    try {
+      const res = await api('/api/credentials/validate-path', {
+        method: 'POST',
+        body: JSON.stringify({ source: pathVal }),
+      });
+      if (res.valid && res.exists) {
+        statusEl.innerHTML = `<span class="pill pill-ok">${esc(res.message || '✓ Path exists and is valid')}</span>`;
+      } else {
+        statusEl.innerHTML = `<span class="pill pill-err">${esc(res.error || res.message || 'Path does not exist on host')}</span>`;
+      }
+    } catch (err) {
+      if (statusEl) statusEl.innerHTML = `<span class="pill pill-err">${esc(err.message || 'Validation failed')}</span>`;
+    }
+    return;
+  }
+
+  // System Status Indicator Click -> Show Health Drawer
+  if (event.target.closest('#system-status-indicator')) {
+    try {
+      const status = await api('/api/status');
+      const drawer = $('#drawer');
+      const drawerTitle = $('#drawer-title');
+      const drawerBadge = $('#drawer-badge');
+      const drawerBody = $('#drawer-body');
+
+      drawerBadge.className = 'pill pill-ok';
+      drawerBadge.textContent = status.status || 'operational';
+      drawerTitle.textContent = 'Platform Health & Infrastructure';
+
+      const ghOk = status.github_app && status.github_app.connected;
+      const dbOk = status.database && status.database.connected;
+      const dkOk = status.docker && status.docker.available;
+      const cfgOk = status.config && status.config.loaded;
+
+      drawerBody.innerHTML = `
+        <div style="margin-bottom:1rem;">
+          <h4 style="margin:0 0 0.5rem;">Infrastructure Health Status</h4>
+          <p class="muted small">Live connectivity and operational readiness of platform daemons.</p>
+        </div>
+        <dl class="kv">
+          <dt>GitHub App Integration</dt>
+          <dd><span class="pill ${ghOk ? 'pill-ok' : 'pill-err'}">${ghOk ? 'Connected' : 'Error'}</span> ${esc((status.github_app && status.github_app.error) || 'Authenticated via Private Key')}</dd>
+          <dt>PostgreSQL Database</dt>
+          <dd><span class="pill ${dbOk ? 'pill-ok' : 'pill-err'}">${dbOk ? 'Connected' : 'Unavailable'}</span> ${esc(`Schema Version ${status.database && status.database.schema_version}`)}</dd>
+          <dt>Docker Engine Daemon</dt>
+          <dd><span class="pill ${dkOk ? 'pill-ok' : 'pill-err'}">${dkOk ? 'Reachable' : 'Unavailable'}</span> ${esc(status.docker && status.docker.version ? `Docker v${status.docker.version}` : 'Local socket connected')}</dd>
+          <dt>Runner Configuration</dt>
+          <dd><span class="pill ${cfgOk ? 'pill-ok' : 'pill-err'}">${cfgOk ? 'Loaded' : 'Error'}</span> ${esc((status.config && status.config.dynamic_label) || 'winfo-runner')}</dd>
+          <dt>Controller Host</dt>
+          <dd><strong>winfodevops01</strong> (Private Network)</dd>
+          <dt>Controller Version</dt>
+          <dd>${esc(status.version || 'production')} (Commit: ${esc((status.git_sha || '').slice(0, 7) || 'latest')})</dd>
+        </dl>
+      `;
+      drawer.hidden = false;
+    } catch (err) {
+      alert(`Failed to load health details: ${err.message}`);
+    }
+    return;
+  }
+
   // Manual cleanup trigger
   if (event.target.id === 'btn-trigger-cleanup') {
     const msg = $('#cleanup-msg');
@@ -1466,6 +1566,7 @@ document.addEventListener('submit', async (event) => {
     let content = undefined;
     let file_name = undefined;
     let file_type = undefined;
+    let clear_content = false;
 
     if (credInputMode === 'path') {
       const pathVal = $('#cred-modal-source-path') ? $('#cred-modal-source-path').value.trim() : '';
@@ -1475,6 +1576,7 @@ document.addEventListener('submit', async (event) => {
         return;
       }
       source = pathVal;
+      clear_content = true;
     } else if (credInputMode === 'upload') {
       if (selectedCredContent) {
         content = selectedCredContent;
@@ -1502,6 +1604,7 @@ document.addEventListener('submit', async (event) => {
       if (content !== undefined) payload.content = content;
       if (file_name !== undefined) payload.file_name = file_name;
       if (file_type !== undefined) payload.file_type = file_type;
+      if (clear_content) payload.clear_content = true;
 
       await api('/api/credentials', {
         method: 'PUT',

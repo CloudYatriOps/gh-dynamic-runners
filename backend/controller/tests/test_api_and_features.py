@@ -621,6 +621,92 @@ def test_credential_remote_server_path_validation_and_rbac(monkeypatch):
         assert res_forbidden.status_code == 403
 
 
+def test_validate_path_endpoint_validation_and_rbac(monkeypatch, tmp_path):
+    from flask import Flask
+    from app.api import bp
+    import app.database as db
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    # 1. Reject missing / empty source
+    res_empty = client.post("/api/credentials/validate-path", json={})
+    assert res_empty.status_code == 400
+
+    # 2. Reject traversal path
+    res_trav = client.post("/api/credentials/validate-path", json={"source": "/etc/../../shadow"})
+    assert res_trav.status_code == 400
+    assert "directory traversal" in res_trav.json["error"]
+
+    # 3. Existing directory returns valid=True, exists=True, kind=Directory
+    test_dir = tmp_path / "kube_dir"
+    test_dir.mkdir()
+    res_dir = client.post("/api/credentials/validate-path", json={"source": str(test_dir)})
+    assert res_dir.status_code == 200
+    assert res_dir.json["valid"] is True
+    assert res_dir.json["exists"] is True
+    assert res_dir.json["kind"] == "Directory"
+    assert res_dir.json["readable"] is True
+
+    # 4. Non-existent path returns valid=False, exists=False
+    non_existent = tmp_path / "missing_dir"
+    res_missing = client.post("/api/credentials/validate-path", json={"source": str(non_existent)})
+    assert res_missing.status_code == 200
+    assert res_missing.json["valid"] is False
+    assert res_missing.json["exists"] is False
+
+    # 5. RBAC: non-admin forbidden
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: {"username": "viewer", "role": "read"})
+    res_forbidden = client.post("/api/credentials/validate-path", json={"source": str(test_dir)})
+    assert res_forbidden.status_code == 403
+
+
+def test_credential_switching_upload_to_path_clears_content(monkeypatch):
+    from flask import Flask
+    from app.api import bp
+    import app.database as db
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    saved_creds = {}
+    monkeypatch.setattr(db, "upsert_credential_config", lambda **kwargs: saved_creds.update({kwargs["name"]: kwargs}))
+    monkeypatch.setattr(db, "audit", lambda *args, **kwargs: None)
+
+    # 1. Save uploaded content
+    res_upload = client.put("/api/credentials", json={
+        "name": "kube-switch",
+        "target": "/home/runner/.kube/config",
+        "content": "apiVersion: v1\nclusters: []",
+        "file_name": "config",
+    })
+    assert res_upload.status_code == 200
+    assert saved_creds["kube-switch"]["content"] == "apiVersion: v1\nclusters: []"
+    assert saved_creds["kube-switch"]["file_name"] == "config"
+
+    # 2. Switch to remote host path with clear_content=True
+    res_switch = client.put("/api/credentials", json={
+        "name": "kube-switch",
+        "source": "/home/runner/.kube",
+        "target": "/home/runner/.kube",
+        "mode": "ro",
+        "clear_content": True,
+    })
+    assert res_switch.status_code == 200
+    assert saved_creds["kube-switch"]["source"] == "/home/runner/.kube"
+    assert saved_creds["kube-switch"]["content"] is None
+    assert saved_creds["kube-switch"]["file_name"] is None
+
+
+
 
 
 

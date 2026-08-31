@@ -815,6 +815,55 @@ def validate_credential_source_path(source: str) -> Optional[str]:
     return None
 
 
+@bp.post("/api/credentials/validate-path")
+@require_admin
+def validate_credential_path_endpoint():
+    body = request.get_json(silent=True) or {}
+    source = str(body.get("source", "")).strip()
+    if not source:
+        return jsonify({"valid": False, "error": "Source path is required"}), 400
+
+    path_err = validate_credential_source_path(source)
+    if path_err:
+        return jsonify({"valid": False, "error": path_err}), 400
+
+    host_home = os.getenv("HOST_HOME", "/home/runner")
+    expanded = source.replace("${HOST_HOME}", host_home)
+    p = Path(expanded)
+
+    try:
+        if p.exists():
+            kind = "Directory" if p.is_dir() else ("File" if p.is_file() else "Item")
+            is_readable = os.access(str(p), os.R_OK)
+            return jsonify({
+                "valid": True,
+                "exists": True,
+                "kind": kind,
+                "readable": is_readable,
+                "expanded_path": expanded,
+                "message": f"✓ Path exists ({kind}) and is {'readable' if is_readable else 'not readable'}",
+            })
+        else:
+            return jsonify({
+                "valid": False,
+                "exists": False,
+                "expanded_path": expanded,
+                "error": f"Path does not exist on controller host: {expanded}",
+            })
+    except PermissionError:
+        return jsonify({
+            "valid": False,
+            "exists": True,
+            "readable": False,
+            "error": f"Permission denied accessing path on controller host: {expanded}",
+        })
+    except Exception as e:
+        return jsonify({
+            "valid": False,
+            "error": f"Error validating path: {str(e)}",
+        })
+
+
 @bp.get("/api/credentials")
 @require_auth
 def get_credentials():
@@ -828,23 +877,24 @@ def get_credentials():
             if cred_name in (p.required_credentials or []) or cred_name in (p.optional_credentials or [])
         ])
 
-    def check_availability(source: str) -> Tuple[bool, str]:
+    def check_availability(source: str) -> Tuple[bool, str, str]:
         if not source:
-            return False, "missing"
+            return False, "missing", "Source path not specified"
         expanded = source.replace("${HOST_HOME}", host_home)
         try:
             p = Path(expanded)
             if p.exists():
-                return True, "available"
-            return False, "missing"
+                kind = "Directory" if p.is_dir() else ("File" if p.is_file() else "Item")
+                return True, "available", f"Available ({kind}: {expanded})"
+            return False, "missing", f"Missing on host ({expanded})"
         except PermissionError:
-            return False, "inaccessible"
+            return False, "inaccessible", f"Permission Denied ({expanded})"
         except Exception:
-            return False, "missing"
+            return False, "missing", f"Missing ({expanded})"
 
     yaml_creds = []
     for c in cfg.credentials.values():
-        is_avail, avail_status = check_availability(c.source)
+        is_avail, avail_status, avail_detail = check_availability(c.source)
         yaml_creds.append({
             "name": c.name,
             "source": c.source,
@@ -852,6 +902,7 @@ def get_credentials():
             "mode": c.mode,
             "available": is_avail,
             "availability_status": avail_status,
+            "availability_detail": avail_detail,
             "origin": "yaml",
             "source_type": "host_path",
             "is_active": True,
@@ -869,10 +920,12 @@ def get_credentials():
         has_content = bool(row.get("has_content"))
         if has_content:
             is_avail = True
-            avail_status = "available"
-            source_type = "uploaded" if row.get("file_name") else "pasted"
+            avail_status = "stored"
+            f_name = row.get("file_name")
+            avail_detail = f"Content Stored ({f_name})" if f_name else "Content Stored (Pasted)"
+            source_type = "uploaded" if f_name else "pasted"
         else:
-            is_avail, avail_status = check_availability(source_path)
+            is_avail, avail_status, avail_detail = check_availability(source_path)
             source_type = "host_path"
 
         env_dict = row.get("env") or {}
@@ -889,6 +942,7 @@ def get_credentials():
             "mode": row.get("mode", "ro"),
             "available": is_avail,
             "availability_status": avail_status,
+            "availability_detail": avail_detail,
             "origin": "database",
             "source_type": source_type,
             "is_active": row.get("is_active", True),
@@ -931,6 +985,12 @@ def put_credential():
     for k, v in env.items():
         if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", str(k)):
             return jsonify({"error": "invalid_env_key", "detail": f"Invalid environment variable name: {k}"}), 400
+
+    clear_content = bool(body.get("clear_content", False))
+    if clear_content:
+        content = None
+        file_name = None
+        file_type = None
 
     if content is not None:
         content_str = str(content)
