@@ -10,10 +10,21 @@ jobs:
         run: |
           echo "=== Pruning stopped managed containers ==="
           docker container prune -f --filter "label=com.winfosolutions.runner.managed=true" || true
-          echo "=== Docker PS ==="
-          docker ps
+          echo "=== Docker PS (all) ==="
+          docker ps -a
           echo "=== Controller Logs ==="
-          docker logs --tail 150 gh-dynamic-runners-controller || true
+          docker logs --tail 200 gh-dynamic-runners-controller || true
+          echo "=== Frontend Logs ==="
+          docker logs --tail 100 gh-dynamic-runners-frontend || true
           echo "=== Controller Health ==="
-          curl -s http://127.0.0.1:8889/healthz || true
+          curl -sv http://127.0.0.1:8889/healthz 2>&1 || true
+          echo "=== Frontend Health ==="
+          curl -sv http://127.0.0.1:3000/ 2>&1 | head -30 || true
+          echo "=== Docker Compose Status ==="
+          cd /opt/gh-dynamic-runners && docker compose ps 2>/dev/null || docker-compose ps 2>/dev/null || true
+          echo "=== Nginx / Reverse Proxy Check ==="
+          sudo nginx -t 2>&1 || true
+          sudo cat /etc/nginx/sites-enabled/gha.winfosolutions.com 2>/dev/null || sudo cat /etc/nginx/conf.d/gha.conf 2>/dev/null || echo "No nginx site config found"
+          echo "=== Systemctl nginx status ==="
+          sudo systemctl status nginx --no-pager 2>&1 || true
 
