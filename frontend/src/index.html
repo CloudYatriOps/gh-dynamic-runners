@@ -142,6 +142,30 @@
   </div>
 </div>
 
+<!-- Runner Group Limit Modal -->
+<div id="limit-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="limit-modal-title">Edit Runner Limit</h3>
+      <button type="button" class="icon-btn-close" id="limit-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p id="limit-modal-desc" class="muted small">Set the maximum concurrency ceiling for this runner group. Setting to 0 disables provisioning for this group.</p>
+    
+    <form id="limit-modal-form">
+      <input type="hidden" id="limit-modal-scope" name="scope">
+      <div class="field-group">
+        <label for="limit-modal-max">Max Concurrent Runners (0 – 100)</label>
+        <input id="limit-modal-max" name="max_runners" type="number" min="0" max="100" required>
+      </div>
+      <div id="limit-modal-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="limit-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="limit-modal-submit-btn">Save Limit</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Main Application (Shown when authenticated) -->
 <div id="app-view" class="app" hidden>
   <aside class="sidebar">
@@ -149,7 +173,7 @@
       <span class="brand-mark" aria-hidden="true">◎</span>
       <div class="brand-text">
         <span class="brand-name">Dynamic Runners</span>
-        <span class="brand-badge">Controller</span>
+        <span class="brand-subtitle">Ephemeral Runner Platform</span>
       </div>
     </div>
     
@@ -204,15 +228,15 @@
   <div class="main-col">
     <header class="topbar">
       <div class="topbar-title">
-        <span class="topbar-breadcrumb">Platform /</span>
         <h1 id="page-title">Dashboard</h1>
       </div>
       
       <div class="topbar-actions">
         <div class="health-cluster">
-          <span id="health-controller" class="status-chip" title="Controller health">Controller: ok</span>
-          <span id="health-docker" class="status-chip" title="Docker daemon availability">Docker: ok</span>
-          <span id="health-github" class="status-chip" title="GitHub App connectivity">GitHub App: ok</span>
+          <div class="system-status-indicator" id="system-status-indicator" title="System Operational (Controller: ok, Docker: ok, GitHub App: ok)">
+            <span class="status-pulse-dot" id="system-status-dot"></span>
+            <span class="status-text" id="system-status-label">Operational</span>
+          </div>
         </div>
         
         <button id="refresh-btn" class="icon-btn" type="button" title="Refresh this view" aria-label="Refresh">⟳</button>

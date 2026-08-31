@@ -159,6 +159,27 @@ MIGRATIONS: List[tuple] = [
     CREATE INDEX IF NOT EXISTS password_reset_tokens_username_idx ON password_reset_tokens (username);
     CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_idx ON password_reset_tokens (expires_at);
     """),
+    (4, "credential file content storage and runner profile catalog", """
+    ALTER TABLE credential_configs ADD COLUMN IF NOT EXISTS content TEXT;
+    ALTER TABLE credential_configs ADD COLUMN IF NOT EXISTS file_name TEXT;
+    ALTER TABLE credential_configs ADD COLUMN IF NOT EXISTS file_type TEXT;
+
+    CREATE TABLE IF NOT EXISTS runner_profiles (
+        name                 TEXT PRIMARY KEY,
+        runner_group         TEXT NOT NULL DEFAULT 'winfo-rg',
+        runner_tags          JSONB NOT NULL DEFAULT '[]'::jsonb,
+        image                TEXT NOT NULL,
+        cpu_limit            NUMERIC(4, 2) NOT NULL DEFAULT 1.0,
+        memory_limit         TEXT NOT NULL DEFAULT '2g',
+        pids_limit           INTEGER NOT NULL DEFAULT 512,
+        required_credentials JSONB NOT NULL DEFAULT '[]'::jsonb,
+        optional_credentials JSONB NOT NULL DEFAULT '[]'::jsonb,
+        env                  JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS runner_profiles_group_idx ON runner_profiles (runner_group);
+    """),
 ]
 
 
@@ -303,6 +324,17 @@ def get_execution(execution_id: str) -> Optional[Dict]:
         return None
     with cursor() as cur:
         cur.execute("SELECT * FROM executions WHERE execution_id = %s", (execution_id,))
+        return cur.fetchone()
+
+
+def get_execution_by_runner_name(runner_name: str) -> Optional[Dict]:
+    if not available() or not runner_name:
+        return None
+    with cursor() as cur:
+        cur.execute(
+            "SELECT * FROM executions WHERE runner_name = %s ORDER BY created_at DESC LIMIT 1",
+            (runner_name,),
+        )
         return cur.fetchone()
 
 
@@ -867,19 +899,22 @@ def list_credential_configs() -> List[Dict]:
         return []
     try:
         with cursor() as cur:
-            cur.execute("SELECT name, source, target, mode, env, is_active, updated_at FROM credential_configs ORDER BY name")
+            cur.execute("SELECT name, source, target, mode, env, is_active, file_name, file_type, (content IS NOT NULL AND content != '') AS has_content, updated_at FROM credential_configs ORDER BY name")
             return list(cur.fetchall())
     except Exception:
         logger.exception("credential_configs_read_failed", extra={"component": "database"})
         return []
 
 
-def get_credential_config(name: str) -> Optional[Dict]:
+def get_credential_config(name: str, include_secret: bool = False) -> Optional[Dict]:
     if not available() or not name:
         return None
     try:
         with cursor() as cur:
-            cur.execute("SELECT name, source, target, mode, env, is_active, updated_at FROM credential_configs WHERE name = %s", (name,))
+            if include_secret:
+                cur.execute("SELECT name, source, target, mode, env, is_active, file_name, file_type, content, updated_at FROM credential_configs WHERE name = %s", (name,))
+            else:
+                cur.execute("SELECT name, source, target, mode, env, is_active, file_name, file_type, (content IS NOT NULL AND content != '') AS has_content, updated_at FROM credential_configs WHERE name = %s", (name,))
             return cur.fetchone()
     except Exception:
         logger.exception("credential_config_read_failed", extra={"component": "database"})
@@ -887,24 +922,47 @@ def get_credential_config(name: str) -> Optional[Dict]:
 
 
 def upsert_credential_config(name: str, source: str, target: str, mode: str = "ro",
-                             env: Optional[Dict] = None, is_active: bool = True) -> None:
+                             env: Optional[Dict] = None, is_active: bool = True,
+                             content: Optional[str] = None, file_name: Optional[str] = None,
+                             file_type: Optional[str] = None) -> None:
     if not available():
         return
     with cursor(commit=True) as cur:
-        cur.execute(
-            """
-            INSERT INTO credential_configs (name, source, target, mode, env, is_active, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, now())
-            ON CONFLICT (name) DO UPDATE SET
-                source = EXCLUDED.source,
-                target = EXCLUDED.target,
-                mode = EXCLUDED.mode,
-                env = EXCLUDED.env,
-                is_active = EXCLUDED.is_active,
-                updated_at = now()
-            """,
-            (name, source, target, mode, json.dumps(env or {}), is_active),
-        )
+        if content is not None:
+            cur.execute(
+                """
+                INSERT INTO credential_configs (name, source, target, mode, env, is_active, content, file_name, file_type, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                ON CONFLICT (name) DO UPDATE SET
+                    source = EXCLUDED.source,
+                    target = EXCLUDED.target,
+                    mode = EXCLUDED.mode,
+                    env = EXCLUDED.env,
+                    is_active = EXCLUDED.is_active,
+                    content = EXCLUDED.content,
+                    file_name = COALESCE(EXCLUDED.file_name, credential_configs.file_name),
+                    file_type = COALESCE(EXCLUDED.file_type, credential_configs.file_type),
+                    updated_at = now()
+                """,
+                (name, source, target, mode, json.dumps(env or {}), is_active, content, file_name, file_type),
+            )
+        else:
+            cur.execute(
+                """
+                INSERT INTO credential_configs (name, source, target, mode, env, is_active, file_name, file_type, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now())
+                ON CONFLICT (name) DO UPDATE SET
+                    source = EXCLUDED.source,
+                    target = EXCLUDED.target,
+                    mode = EXCLUDED.mode,
+                    env = EXCLUDED.env,
+                    is_active = EXCLUDED.is_active,
+                    file_name = COALESCE(EXCLUDED.file_name, credential_configs.file_name),
+                    file_type = COALESCE(EXCLUDED.file_type, credential_configs.file_type),
+                    updated_at = now()
+                """,
+                (name, source, target, mode, json.dumps(env or {}), is_active, file_name, file_type),
+            )
 
 
 def delete_credential_config(name: str) -> bool:
@@ -912,4 +970,109 @@ def delete_credential_config(name: str) -> bool:
         return False
     with cursor(commit=True) as cur:
         cur.execute("DELETE FROM credential_configs WHERE name = %s", (name,))
+        return (cur.rowcount or 0) > 0
+
+
+# --------------------------------------------------------------------------
+# Runner Profiles (Catalog & Tag Mapping)
+# --------------------------------------------------------------------------
+
+
+def list_runner_profiles() -> List[Dict]:
+    if not available():
+        return []
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, created_at, updated_at FROM runner_profiles ORDER BY name")
+            rows = []
+            for r in cur.fetchall():
+                row = dict(r)
+                if isinstance(row.get("runner_tags"), str):
+                    try: row["runner_tags"] = json.loads(row["runner_tags"])
+                    except Exception: row["runner_tags"] = []
+                if isinstance(row.get("required_credentials"), str):
+                    try: row["required_credentials"] = json.loads(row["required_credentials"])
+                    except Exception: row["required_credentials"] = []
+                if isinstance(row.get("optional_credentials"), str):
+                    try: row["optional_credentials"] = json.loads(row["optional_credentials"])
+                    except Exception: row["optional_credentials"] = []
+                if isinstance(row.get("env"), str):
+                    try: row["env"] = json.loads(row["env"])
+                    except Exception: row["env"] = {}
+                row["cpu_limit"] = float(row.get("cpu_limit") or 1.0)
+                rows.append(row)
+            return rows
+    except Exception:
+        logger.exception("runner_profiles_read_failed", extra={"component": "database"})
+        return []
+
+
+def get_runner_profile(name: str) -> Optional[Dict]:
+    if not available() or not name:
+        return None
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, created_at, updated_at FROM runner_profiles WHERE name = %s", (name,))
+            r = cur.fetchone()
+            if not r:
+                return None
+            row = dict(r)
+            if isinstance(row.get("runner_tags"), str):
+                try: row["runner_tags"] = json.loads(row["runner_tags"])
+                except Exception: row["runner_tags"] = []
+            if isinstance(row.get("required_credentials"), str):
+                try: row["required_credentials"] = json.loads(row["required_credentials"])
+                except Exception: row["required_credentials"] = []
+            if isinstance(row.get("optional_credentials"), str):
+                try: row["optional_credentials"] = json.loads(row["optional_credentials"])
+                except Exception: row["optional_credentials"] = []
+            if isinstance(row.get("env"), str):
+                try: row["env"] = json.loads(row["env"])
+                except Exception: row["env"] = {}
+            row["cpu_limit"] = float(row.get("cpu_limit") or 1.0)
+            return row
+    except Exception:
+        logger.exception("runner_profile_get_failed", extra={"component": "database"})
+        return None
+
+
+def upsert_runner_profile(name: str, runner_group: str, runner_tags: List[str], image: str,
+                          cpu_limit: float = 1.0, memory_limit: str = "2g", pids_limit: int = 512,
+                          required_credentials: Optional[List[str]] = None,
+                          optional_credentials: Optional[List[str]] = None,
+                          env: Optional[Dict] = None) -> None:
+    if not available():
+        return
+    with cursor(commit=True) as cur:
+        cur.execute(
+            """
+            INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+            ON CONFLICT (name) DO UPDATE SET
+                runner_group = EXCLUDED.runner_group,
+                runner_tags = EXCLUDED.runner_tags,
+                image = EXCLUDED.image,
+                cpu_limit = EXCLUDED.cpu_limit,
+                memory_limit = EXCLUDED.memory_limit,
+                pids_limit = EXCLUDED.pids_limit,
+                required_credentials = EXCLUDED.required_credentials,
+                optional_credentials = EXCLUDED.optional_credentials,
+                env = EXCLUDED.env,
+                updated_at = now()
+            """,
+            (
+                name, runner_group, json.dumps(runner_tags or []), image,
+                cpu_limit, memory_limit, pids_limit,
+                json.dumps(required_credentials or []),
+                json.dumps(optional_credentials or []),
+                json.dumps(env or {}),
+            ),
+        )
+
+
+def delete_runner_profile(name: str) -> bool:
+    if not available() or not name:
+        return False
+    with cursor(commit=True) as cur:
+        cur.execute("DELETE FROM runner_profiles WHERE name = %s", (name,))
         return (cur.rowcount or 0) > 0

@@ -17,7 +17,7 @@ from docker.errors import DockerException
 from app import database, execution_log
 from app.github_client import delete_org_runner, generate_jit_config, list_org_runners, list_runner_groups
 from app.metrics import ACTIVE, RUNNERS_STARTED, START_TIME
-from app.platform_config import Credential, PlatformConfig, logger, platform, settings
+from app.platform_config import Credential, PlatformConfig, Profile, logger, platform, settings
 from app.routing import Rejection, labels_from_job, plan_credentials, resolve
 
 # Docker label namespace. Configurable, but the default is generic.
@@ -111,6 +111,7 @@ def effective_max(group_name: str, configured_max: int) -> int:
 
 def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, Credential]:
     """Merge YAML-configured credentials with database-configured credentials."""
+    from pathlib import Path
     result = dict(base_credentials)
     for row in database.list_credential_configs():
         if not row.get("is_active", True):
@@ -122,9 +123,24 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
                 env_vars = json.loads(env_vars)
             except Exception:
                 env_vars = {}
+        source_path = row["source"]
+        if row.get("has_content"):
+            try:
+                full_row = database.get_credential_config(name, include_secret=True)
+                if full_row and full_row.get("content"):
+                    p = Path(source_path)
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    if not p.exists() or p.read_text(encoding="utf-8") != full_row["content"]:
+                        p.write_text(full_row["content"], encoding="utf-8")
+                        try:
+                            p.chmod(0o600)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
         result[name] = Credential(
             name=name,
-            source=row["source"],
+            source=source_path,
             target=row["target"],
             mode=row.get("mode", "ro"),
             env=env_vars,
@@ -132,12 +148,45 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
     return result
 
 
+def effective_profiles(base_profiles: Dict[str, Profile]) -> Dict[str, Profile]:
+    """Merge YAML-configured profiles with database-configured profiles."""
+    result = dict(base_profiles)
+    for row in database.list_runner_profiles():
+        name = row["name"]
+        result[name] = Profile(
+            name=name,
+            image=row["image"],
+            required_credentials=row.get("required_credentials") or [],
+            optional_credentials=row.get("optional_credentials") or [],
+            cpu_limit=float(row.get("cpu_limit") or 1.0),
+            memory_limit=str(row.get("memory_limit") or "2g"),
+            pids_limit=int(row.get("pids_limit") or 512),
+            runner_group=str(row.get("runner_group") or "winfo-rg"),
+            runner_tags=list(row.get("runner_tags") or []),
+        )
+    return result
+
+
 def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optional[Dict] = None) -> Dict:
     """Provision one ephemeral runner for a queued job."""
     cfg = platform()
+    all_creds = effective_credentials(cfg.credentials)
+    all_profiles = effective_profiles(cfg.profiles)
+    effective_cfg = PlatformConfig(
+        dynamic_label=cfg.dynamic_label,
+        group_prefix=cfg.group_prefix,
+        default_group=cfg.default_group,
+        max_runners_total=cfg.max_runners_total,
+        default_max_runners=cfg.default_max_runners,
+        default_min_runners=cfg.default_min_runners,
+        default_profile=cfg.default_profile,
+        profiles=all_profiles,
+        groups=cfg.groups,
+        credentials=all_creds,
+    )
     labels = labels_from_job(job)
 
-    outcome = resolve(labels, cfg, known_runner_groups())
+    outcome = resolve(labels, effective_cfg, known_runner_groups())
     if isinstance(outcome, Rejection):
         return {"started": False, "reason": outcome.reason, **(outcome.detail or {})}
 
@@ -216,18 +265,36 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
         }
 
     # Clean, human-readable, sanitized runner naming
-    # Format: <github-user>-<runner-group>-<runner-tags>-<timestamp>
-    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor or "runner")[:16].lower()
-    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group.name)[:16].lower()
+    # Format: <github-user>-<runner-group>-<meaningful-tag>-<timestamp>
+    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor or "runner")[:14].lower()
+    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group.name)[:14].lower()
     
-    # Filter out internal/system labels and dynamic-group markers for clean tag representation
+    # Meaningful tag resolution:
+    # 1. Look for user-requested labels (excluding 'self-hosted', group prefix, and literal 'base')
     filtered_tags = [
         re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
         for l in labels
-        if l and l not in (cfg.dynamic_label, f"{cfg.group_prefix}{group.name}", "self-hosted")
+        if l and l not in (f"{cfg.group_prefix}{group.name}", "self-hosted", "base")
     ]
-    tag_str = "-".join(sorted(set(filtered_tags)))
-    sanitized_tags = (tag_str[:20] if tag_str else "base").lower()
+    if filtered_tags:
+        tag_str = "-".join(sorted(set(filtered_tags)))
+    else:
+        # Check profile runner_tags if any
+        prof_tags = [
+            re.sub(r"[^a-zA-Z0-9_\-]", "", t).lower()
+            for t in (getattr(profile, "runner_tags", None) or [])
+            if t and t not in (f"{cfg.group_prefix}{group.name}", "self-hosted", "base")
+        ]
+        if prof_tags:
+            tag_str = "-".join(sorted(set(prof_tags)))
+        elif cfg.dynamic_label and cfg.dynamic_label != "base":
+            tag_str = re.sub(r"[^a-zA-Z0-9_\-]", "", cfg.dynamic_label).lower()
+        elif profile.name and profile.name != "base":
+            tag_str = re.sub(r"[^a-zA-Z0-9_\-]", "", profile.name).lower()
+        else:
+            tag_str = "runner"
+
+    sanitized_tags = (tag_str[:18]).lower()
     timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
 
@@ -405,9 +472,10 @@ def reap_once() -> int:
 def reconcile_offline_runners() -> int:
     """Delete GitHub runner registrations we manage that have no container.
 
-    Only touches runners whose name carries our namespace prefix and that
-    GitHub reports offline - never an active runner, never a foreign one
-    (the static bootstrap runner does not match the prefix).
+    Only touches runners whose name matches our managed naming patterns or is
+    tracked in our execution database, and that GitHub reports offline - never
+    an active runner, never a foreign one (the static bootstrap runner does
+    not match).
     """
     removed = 0
     try:
@@ -416,7 +484,19 @@ def reconcile_offline_runners() -> int:
         return 0
     for runner in list_org_runners():
         name = runner.get("name", "")
-        if not name.startswith(f"{NS}-"):
+        # Protect bootstrap and static runners
+        if not name or "bootstrap" in name.lower() or "static" in name.lower():
+            continue
+        # Check if it is a managed runner (starts with NS-, or has timestamp pattern, or in DB)
+        is_managed = name.startswith(f"{NS}-")
+        if not is_managed:
+            if re.search(r"-\d{8}-\d{6}$", name):
+                is_managed = True
+            elif database.available():
+                exec_rec = database.get_execution_by_runner_name(name)
+                if exec_rec:
+                    is_managed = True
+        if not is_managed:
             continue
         if runner.get("status") != "offline" or runner.get("busy"):
             continue
@@ -488,19 +568,26 @@ def reaper() -> None:
 
 
 def active_summary() -> Dict:
-    """Live Docker view for the dashboard."""
+    """Live Docker view for the dashboard and runners page."""
     try:
         containers = managed_containers(all_items=True)
     except DockerException:
         return {"available": False, "runners": []}
     runners = []
     for c in containers:
+        exec_id = c.labels.get(LABEL_EXECUTION)
+        exec_record = database.get_execution(exec_id) if exec_id else None
         runners.append({
             "name": c.name,
             "status": c.status,
             "group": c.labels.get(LABEL_GROUP),
             "profile": c.labels.get(LABEL_PROFILE),
-            "execution_id": c.labels.get(LABEL_EXECUTION),
+            "execution_id": exec_id,
             "created_at": c.labels.get(LABEL_CREATED),
+            "actor": (exec_record or {}).get("actor") or "system",
+            "repository": (exec_record or {}).get("repository") or "",
+            "workflow_name": (exec_record or {}).get("workflow_name") or "",
+            "job_name": (exec_record or {}).get("job_name") or "",
+            "labels": (exec_record or {}).get("labels") or [],
         })
     return {"available": True, "runners": runners}

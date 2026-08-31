@@ -91,12 +91,32 @@ def resolve(
     default=True - every GitHub org has exactly one, so this works with zero
     configuration.
     """
-    if cfg.dynamic_label not in labels:
+    # 1. Check for configured runner profile matching requested user tags
+    user_tags = set(l for l in labels if l != "self-hosted" and not (cfg.group_prefix and l.startswith(cfg.group_prefix)))
+    matched_profile = None
+    matching_profiles = []
+    for prof in cfg.profiles.values():
+        p_tags = getattr(prof, "runner_tags", None) or []
+        if p_tags and set(p_tags).issubset(user_tags):
+            matching_profiles.append(prof)
+
+    if len(matching_profiles) == 1:
+        matched_profile = matching_profiles[0]
+    elif len(matching_profiles) > 1:
+        exact = [p for p in matching_profiles if set(getattr(p, "runner_tags", [])) == user_tags]
+        if len(exact) == 1:
+            matched_profile = exact[0]
+        else:
+            return Rejection("ambiguous_profile_match", {"matching": [p.name for p in matching_profiles], "labels": labels})
+
+    if not matched_profile and cfg.dynamic_label not in labels:
         return Rejection("missing_dynamic_label")
 
     requested = _requested_group_name(labels, cfg.group_prefix)
     if requested:
         group_name = requested
+    elif matched_profile and getattr(matched_profile, "runner_group", None) and matched_profile.runner_group in known_groups:
+        group_name = matched_profile.runner_group
     elif cfg.default_group:
         group_name = cfg.default_group
     elif "winfo-rg" in known_groups and (cfg.dynamic_label == "winfo-runner" or "winfo-runner" in labels):
@@ -116,7 +136,7 @@ def resolve(
     if group.max_runners <= 0:
         return Rejection("group_disabled", {"group": group_name})
 
-    profile = cfg.profiles.get(group.profile)
+    profile = matched_profile or cfg.profiles.get(group.profile) or next(iter(cfg.profiles.values()), None)
     if profile is None:
         # Only reachable via a malformed config - load_platform_config already
         # validates every group's profile reference exists.

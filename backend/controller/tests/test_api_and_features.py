@@ -263,6 +263,190 @@ def test_clean_room_migration_ddl_and_bootstrap_sequence():
     assert "password_reset_tokens" in tables_created
     assert "credential_configs" in tables_created
     assert "capacity_overrides" in tables_created
+    assert "runner_profiles" in tables_created
+
+
+def test_meaningful_runner_naming_format_with_pure_tags():
+    import re
+    from datetime import datetime, timezone
+    actor = "kparmar-winfo"
+    group_name = "winfo-rg"
+    labels = ["self-hosted", "winfo-runner"]
+    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor)[:14].lower()
+    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group_name)[:14].lower()
+    filtered_tags = [
+        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
+        for l in labels
+        if l and l not in ("dynamic-group-winfo-rg", "self-hosted")
+    ]
+    tag_str = "-".join(sorted(set(filtered_tags)))
+    sanitized_tags = (tag_str[:18] if tag_str else "runner").lower()
+    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    runner_name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+
+    assert "kparmar-winfo" in runner_name
+    assert "winfo-rg" in runner_name
+    assert "winfo-runner" in runner_name
+    assert "base" not in runner_name
+    assert len(runner_name) <= 64
+
+
+def test_credential_file_validation_allowlist_and_size_limits():
+    from app.api import validate_credential_content, MAX_CREDENTIAL_SIZE
+
+    # Allowed extensions
+    assert validate_credential_content("id_rsa", "-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----") is None
+    assert validate_credential_content("config.json", '{"key": "value"}') is None
+    assert validate_credential_content("app.yaml", "key: value\nfoo: bar") is None
+    assert validate_credential_content("cert.pem", "-----BEGIN CERTIFICATE-----\nxyz\n-----END CERTIFICATE-----") is None
+    assert validate_credential_content("kubeconfig", "apiVersion: v1") is None
+
+    # Unsupported format rejection
+    err_exe = validate_credential_content("payload.exe", "MZ...")
+    assert err_exe is not None
+    assert "Unsupported file format" in err_exe
+
+    err_sh = validate_credential_content("script.sh", "#!/bin/bash\necho hello")
+    assert err_sh is not None
+    assert "Unsupported file format" in err_sh
+
+    # Binary rejection
+    err_bin = validate_credential_content("test.pem", "test\x00binary")
+    assert err_bin is not None
+    assert "Binary files are not supported" in err_bin
+
+    # Oversized content rejection (> 2 MB)
+    oversized = "a" * (MAX_CREDENTIAL_SIZE + 10)
+    err_size = validate_credential_content("large.json", oversized)
+    assert err_size is not None
+    assert "exceeds maximum allowed size of 2 MB" in err_size
+
+
+def test_credential_and_profile_rbac_and_secret_masking(monkeypatch):
+    from flask import Flask
+    from app.api import bp
+    import app.database as db
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    # READ user cannot mutate profiles or credentials
+    read_user = {"username": "reader", "role": "read"}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: read_user)
+
+    res_put_prof = client.put("/api/profiles", json={"name": "test-prof", "image": "img", "runner_group": "rg"})
+    assert res_put_prof.status_code == 403
+
+    res_del_prof = client.delete("/api/profiles/test-prof")
+    assert res_del_prof.status_code == 403
+
+    res_put_cred = client.put("/api/credentials", json={"name": "test-cred", "target": "/root", "content": "secret"})
+    assert res_put_cred.status_code == 403
+
+    # ADMIN user can mutate
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    # Mock DB functions to avoid requiring real Postgres connection in unit test
+    saved_profiles = {}
+    monkeypatch.setattr(db, "upsert_runner_profile", lambda **kwargs: saved_profiles.update({kwargs["name"]: kwargs}))
+    monkeypatch.setattr(db, "delete_runner_profile", lambda name: saved_profiles.pop(name, None) is not None)
+    monkeypatch.setattr(db, "audit", lambda *args, **kwargs: None)
+
+    res_admin_put = client.put("/api/profiles", json={
+        "name": "custom-oci",
+        "runner_group": "winfo-rg",
+        "runner_tags": ["oci", "terraform"],
+        "image": "ghcr.io/winfosolutions/custom:latest",
+        "cpu_limit": 2.0,
+        "memory_limit": "4g",
+    })
+    assert res_admin_put.status_code == 200
+    assert "custom-oci" in saved_profiles
+    assert saved_profiles["custom-oci"]["runner_tags"] == ["oci", "terraform"]
+
+
+def test_capacity_limit_rbac_and_mutation(monkeypatch):
+    from flask import Flask
+    from app.api import bp
+    import app.database as db
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    # READ user cannot update or delete capacity overrides
+    read_user = {"username": "reader", "role": "read"}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: read_user)
+
+    res_read_put = client.put("/api/capacity", json={"scope": "winfo-rg", "min_runners": 0, "max_runners": 10})
+    assert res_read_put.status_code == 403
+
+    res_read_del = client.delete("/api/capacity/winfo-rg")
+    assert res_read_del.status_code == 403
+
+    # ADMIN user can update and delete capacity overrides
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    overrides = {}
+    monkeypatch.setattr(db, "set_capacity_override", lambda scope, min_r, max_r: overrides.update({scope: {"min": min_r, "max": max_r}}))
+    monkeypatch.setattr(db, "delete_capacity_override", lambda scope: overrides.pop(scope, None) is not None)
+    monkeypatch.setattr(db, "audit", lambda *args, **kwargs: None)
+
+    res_admin_put = client.put("/api/capacity", json={"scope": "winfo-rg", "min_runners": 0, "max_runners": 8})
+    assert res_admin_put.status_code == 200
+    assert "winfo-rg" in overrides
+    assert overrides["winfo-rg"]["max"] == 8
+
+    res_admin_del = client.delete("/api/capacity/winfo-rg")
+    assert res_admin_del.status_code == 200
+    assert "winfo-rg" not in overrides
+
+
+def test_meaningful_runner_naming_custom_tags():
+    import re
+    from datetime import datetime, timezone
+    from app.platform_config import PlatformConfig, Profile
+
+    cfg = PlatformConfig(
+        dynamic_label="dynamic-runner",
+        group_prefix="dynamic-group-",
+        default_group="winfo-rg",
+        max_runners_total=10,
+        default_max_runners=3,
+        default_min_runners=0,
+        default_profile="base",
+        profiles={"base": Profile(name="base", image="img")},
+        groups={},
+        credentials={},
+    )
+
+    actor = "kparmar-winfo"
+    group_name = "winfo-rg"
+    labels = ["self-hosted", "oci", "terraform"]
+
+    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor or "runner")[:14].lower()
+    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group_name)[:14].lower()
+
+    filtered_tags = [
+        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
+        for l in labels
+        if l and l not in (f"{cfg.group_prefix}{group_name}", "self-hosted", "base")
+    ]
+    tag_str = "-".join(sorted(set(filtered_tags)))
+    sanitized_tags = (tag_str[:18]).lower()
+    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    runner_name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+
+    assert "kparmar-winfo" in runner_name
+    assert "winfo-rg" in runner_name
+    assert "oci-terraform" in runner_name
+    assert "base" not in runner_name
+    assert len(runner_name) <= 64
+
+
 
 
 

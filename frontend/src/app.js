@@ -88,209 +88,370 @@ function table(columns, rows, rowAttrs) {
 
 const views = {};
 
+let runnerFilterQuery = '';
+let configActiveTab = 'profiles';
+let credInputMode = 'upload';
+
 views.dashboard = async () => {
-  const [data, status] = await Promise.all([api('/api/dashboard'), api('/api/status')]);
+  const [data, status, execData] = await Promise.all([
+    api('/api/dashboard'),
+    api('/api/status'),
+    api('/api/executions?limit=5'),
+  ]);
+
+  const activeCount = (data.runners || []).filter((r) => r.status === 'running').length;
+  const maxTotal = (status.config && status.config.max_runners_total) || 10;
   const cards = [
-    ['Provisioning', data.queued], ['Running', data.running],
-    ['Completed', data.completed], ['Failed', data.failed],
-    ['Active runners', (data.runners || []).filter((r) => r.status === 'running').length],
-    ['Total Containers', (data.runners || []).length],
+    ['Active Runners', activeCount, '⚡'],
+    ['Running Jobs', data.running || 0, '▶️'],
+    ['Queued Jobs', data.queued || 0, '⏳'],
+    ['Completed (24h)', data.completed || 0, '✓'],
+    ['Failed (24h)', data.failed || 0, '✗'],
+    ['Capacity Usage', `${activeCount} / ${maxTotal}`, '📊'],
   ];
 
   const dep = (name, ok, detail) =>
-    `<dt>${esc(name)}</dt><dd><span class="pill ${ok ? 'pill-ok' : 'pill-err'}">${ok ? 'ok' : 'unavailable'}</span> ${esc(detail || '')}</dd>`;
+    `<dt>${esc(name)}</dt><dd><span class="pill ${ok ? 'pill-ok' : 'pill-err'}">${ok ? 'Operational' : 'Unavailable'}</span> ${esc(detail || '')}</dd>`;
 
   return `
     <div class="cards">
-      ${cards.map(([k, n]) => `<div class="card"><div class="n">${esc(n ?? 0)}</div><div class="k">${esc(k)}</div></div>`).join('')}
+      ${cards.map(([k, n, icon]) => `
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-size:1.2rem;">${icon}</span>
+            <div class="n">${esc(n ?? 0)}</div>
+          </div>
+          <div class="k">${esc(k)}</div>
+        </div>
+      `).join('')}
     </div>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:1.5rem;">
+      <h2>Active Ephemeral Runners</h2>
+      <button type="button" class="ghost btn-sm" id="dash-view-runners-btn">View All Runners →</button>
+    </div>
+    ${table([
+      { label: 'Runner Name', key: 'name', render: (r) => `<span class="mono"><strong>${esc(r.name)}</strong></span>` },
+      { label: 'Requester', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">👤 @${esc(r.actor)}</span>` : '<span class="muted">—</span>' },
+      { label: 'Runner Group', key: 'group', render: (r) => `<span class="pill pill-run">${esc(r.group || 'default')}</span>` },
+      { label: 'Requested Tags', key: 'labels', render: (r) => (r.labels && r.labels.length) ? r.labels.map((l) => `<span class="tag-pill">${esc(l)}</span>`).join(' ') : '<span class="tag-pill">winfo-runner</span>' },
+      { label: 'Status', key: 'status', render: (r) => pill(r.status) },
+      { label: 'Job / Repository', key: 'repository', render: (r) => r.repository ? `${esc(r.repository)} ${r.job_name ? `<span class="muted">(${esc(r.job_name)})</span>` : ''}` : '<span class="muted">—</span>' },
+      { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '—' },
+    ], (data.runners || []).slice(0, 8), (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '')}
+
+    <h2>Recent Job Executions</h2>
+    ${table([
+      { label: 'Execution ID', key: 'execution_id', render: (r) => `<span class="mono">${esc((r.execution_id || '').slice(0, 12))}</span>` },
+      { label: 'State', key: 'state', render: (r) => pill(r.state) },
+      { label: 'Requester', key: 'actor', render: (r) => r.actor ? `@${esc(r.actor)}` : '<span class="muted">—</span>' },
+      { label: 'Repository', key: 'repository' },
+      { label: 'Workflow', key: 'workflow_name' },
+      { label: 'Group', key: 'runner_group' },
+      { label: 'Created', key: 'created_at', render: (r) => when(r.created_at) },
+      { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
+    ], (execData.executions || []).slice(0, 5), (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`)}
+
     <h2>Platform Health & Dependencies</h2>
     <dl class="kv">
-      ${dep('GitHub App Auth', status.github_app && status.github_app.connected, status.github_app && status.github_app.error)}
+      ${dep('GitHub App Authentication', status.github_app && status.github_app.connected, status.github_app && status.github_app.error)}
       ${dep('PostgreSQL Database', status.database && status.database.connected, `schema v${status.database && status.database.schema_version}`)}
-      ${dep('Docker Engine', status.docker && status.docker.available, '')}
-      ${dep('Runner Model YAML', status.config && status.config.loaded, status.config && status.config.error)}
-      <dt>Dynamic opt-in label</dt><dd><span class="pill pill-unknown">${esc(status.config && status.config.dynamic_label)}</span></dd>
-      <dt>Group prefix</dt><dd>${esc(status.config && status.config.group_prefix)}</dd>
-      <dt>Default runner group</dt><dd>${esc(status.config && status.config.default_group)}</dd>
-      <dt>Effective Total Max Runners</dt><dd><strong>${esc(status.config && status.config.max_runners_total)}</strong></dd>
+      ${dep('Docker Engine Host', status.docker && status.docker.available, '')}
+      ${dep('Runner Catalog Model', status.config && status.config.loaded, status.config && status.config.error)}
+      <dt>Dynamic Runner Tag</dt><dd><span class="tag-pill">${esc(status.config && status.config.dynamic_label)}</span></dd>
+      <dt>Default Runner Group</dt><dd><strong>${esc((status.config && status.config.default_group) || 'winfo-rg')}</strong></dd>
+      <dt>Effective Total Max Capacity</dt><dd><strong>${esc(status.config && status.config.max_runners_total)}</strong> runners</dd>
     </dl>
-    <h2>Live Containers</h2>
-    ${table([
-      { label: 'Runner Name', key: 'name' },
-      { label: 'Status', key: 'status', render: (r) => pill(r.status) },
-      { label: 'Group', key: 'group' },
-      { label: 'Profile', key: 'profile' },
-      { label: 'Execution ID', key: 'execution_id', render: (r) => `<span class="mono">${esc((r.execution_id || '').slice(0, 12))}</span>` },
-      { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '—' },
-    ], data.runners || [])}`;
+  `;
 };
 
 views.runners = async () => {
   const data = await api('/api/runners');
-  if (!data.available) return '<p class="muted">Docker is unavailable, so live runners cannot be listed.</p>';
+  if (!data.available) return '<p class="muted">Docker daemon is unavailable, so live runners cannot be listed.</p>';
+
+  const allRunners = data.runners || [];
+  const filtered = allRunners.filter((r) => {
+    if (!runnerFilterQuery) return true;
+    const q = runnerFilterQuery.toLowerCase();
+    return (
+      (r.name || '').toLowerCase().includes(q) ||
+      (r.actor || '').toLowerCase().includes(q) ||
+      (r.group || '').toLowerCase().includes(q) ||
+      (r.status || '').toLowerCase().includes(q) ||
+      (r.repository || '').toLowerCase().includes(q) ||
+      (r.labels || []).some((l) => l.toLowerCase().includes(q))
+    );
+  });
+
   return `
-    <h2>Runner Containers</h2>
-    <p class="muted small">Ephemeral runner instances currently created by the controller on winfodevops01.</p>
+    <div class="table-toolbar">
+      <div>
+        <h2>Active Ephemeral Runners</h2>
+        <p class="muted small">Live ephemeral runner containers dynamically provisioned on winfodevops01.</p>
+      </div>
+      <input type="search" id="runner-search-filter" class="table-search" placeholder="Filter runners by name, user, group, tags…" value="${esc(runnerFilterQuery)}">
+    </div>
+
     ${table([
-      { label: 'Runner', key: 'name' },
+      { label: 'Runner Name', key: 'name', render: (r) => `<span class="mono"><strong>${esc(r.name)}</strong></span>` },
+      { label: 'GitHub User', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">👤 @${esc(r.actor)}</span>` : '<span class="muted">—</span>' },
+      { label: 'Runner Group', key: 'group', render: (r) => `<span class="pill pill-run">${esc(r.group || 'winfo-rg')}</span>` },
+      { label: 'Requested Tags', key: 'labels', render: (r) => (r.labels && r.labels.length) ? r.labels.map((l) => `<span class="tag-pill">${esc(l)}</span>`).join(' ') : '<span class="tag-pill">winfo-runner</span>' },
       { label: 'Status', key: 'status', render: (r) => pill(r.status) },
-      { label: 'Group', key: 'group' },
-      { label: 'Profile', key: 'profile' },
+      { label: 'Repository / Job', key: 'repository', render: (r) => r.repository ? `${esc(r.repository)} ${r.job_name ? `<span class="muted">(${esc(r.job_name)})</span>` : ''}` : '<span class="muted">—</span>' },
       { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '—' },
-      { label: 'Execution', key: 'execution_id', render: (r) => `<span class="mono">${esc((r.execution_id || '').slice(0, 12))}</span>` },
-    ], data.runners || [], (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '')}`;
+      { label: 'Duration', key: 'created_at', render: (r) => r.created_at ? duration(Math.max(0, Math.floor((Date.now() / 1000) - Number(r.created_at)))) : '—' },
+    ], filtered, (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '')}
+  `;
 };
 
-let execFilterState = 'all';
-
 views.executions = async () => {
-  const url = execFilterState === 'all' ? '/api/executions?limit=100' : `/api/executions?limit=100&state=${encodeURIComponent(execFilterState)}`;
+  const url = execFilterState ? `/api/executions?limit=100&state=${encodeURIComponent(execFilterState)}` : '/api/executions?limit=100';
   const data = await api(url);
-  const states = ['all', 'provisioning', 'running', 'completed', 'failed'];
+  const executions = data.executions || [];
 
-  const filterButtons = states.map((s) =>
-    `<button type="button" class="${s === execFilterState ? 'primary' : 'ghost'} btn-sm filter-state-btn" data-state="${s}">${s.toUpperCase()}</button>`
-  ).join(' ');
+  const filterStates = ['', 'running', 'provisioning', 'completed', 'failed'];
 
   return `
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
-      <h2>Executions History</h2>
-      <div class="state-filters">${filterButtons}</div>
+    <div class="table-toolbar">
+      <div>
+        <h2>Workflow Job Executions</h2>
+        <p class="muted small">Complete execution history, routing decisions, and container logs.</p>
+      </div>
+      <div class="filter-btn-group">
+        ${filterStates.map((st) => `
+          <button type="button" class="filter-state-btn ${execFilterState === st ? 'active' : ''}" data-state="${esc(st)}">
+            ${st ? st.charAt(0).toUpperCase() + st.slice(1) : 'All Executions'}
+          </button>
+        `).join('')}
+      </div>
     </div>
-    <p class="muted small">Click any row to view execution logs, metadata, and container lifecycle details.</p>
+
     ${table([
-      { label: 'Execution ID', key: 'execution_id', render: (r) => `<span class="mono">${esc(r.execution_id.slice(0, 12))}</span>` },
+      { label: 'Execution ID', key: 'execution_id', render: (r) => `<span class="mono">${esc((r.execution_id || '').slice(0, 12))}</span>` },
       { label: 'State', key: 'state', render: (r) => pill(r.state) },
-      { label: 'Actor', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">👤 @${esc(r.actor)}</span>` : '<span class="muted">—</span>' },
+      { label: 'Requester', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">👤 @${esc(r.actor)}</span>` : '<span class="muted">—</span>' },
       { label: 'Repository', key: 'repository' },
       { label: 'Workflow', key: 'workflow_name' },
-      { label: 'Job', key: 'job_name' },
-      { label: 'Group', key: 'runner_group' },
+      { label: 'Job Name', key: 'job_name' },
+      { label: 'Runner Group', key: 'runner_group', render: (r) => `<span class="pill pill-run">${esc(r.runner_group || 'winfo-rg')}</span>` },
+      { label: 'Runner Name', key: 'runner_name', render: (r) => r.runner_name ? `<span class="mono small">${esc(r.runner_name)}</span>` : '<span class="muted">—</span>' },
       { label: 'Created', key: 'created_at', render: (r) => when(r.created_at) },
       { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
-    ], data.executions || [], (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`)}`;
+    ], executions, (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`)}
+  `;
 };
 
 views.config = async () => {
-  const [cfg, credsData] = await Promise.all([api('/api/config'), api('/api/credentials')]);
+  const [cfg, credsData, profilesData] = await Promise.all([
+    api('/api/config'),
+    api('/api/credentials'),
+    api('/api/profiles'),
+  ]);
 
-  const groupsRows = (cfg.groups || []).map((g) => {
-    const override = (cfg.capacity_overrides || {})[g.name];
-    const maxVal = override ? override.max_runners : g.max_runners;
-    return {
-      group: g.name,
-      profile: g.profile,
-      effective_max: maxVal,
-      is_overridden: !!override,
-      raw_group: g,
-    };
-  });
+  const isAdmin = currentUserRole === 'admin';
+  const profilesList = (profilesData && profilesData.profiles) || cfg.profiles || [];
 
-  const groupsTable = table([
-    { label: 'Group Name', key: 'group' },
-    { label: 'Assigned Profile', key: 'profile' },
-    { label: 'Effective Max Runners', key: 'effective_max', render: (r) => `<strong>${esc(r.effective_max)}</strong> ${r.is_overridden ? '<span class="pill pill-warn">Override</span>' : '<span class="pill pill-unknown">YAML</span>'}` },
-    { label: 'Actions', key: 'group', render: (r) => `
-      <button type="button" class="ghost btn-sm edit-group-cap" data-group="${esc(r.group)}" data-max="${esc(r.effective_max)}">Edit Limit</button>
-      ${r.is_overridden ? `<button type="button" class="danger btn-sm delete-group-cap" data-group="${esc(r.group)}">Reset to Default</button>` : ''}
-    ` },
-  ], groupsRows);
-
-  const credsTable = table([
-    { label: 'Credential Name', key: 'name' },
-    { label: 'Container Mount Target', key: 'target' },
-    { label: 'Mode', key: 'mode', render: (c) => `<span class="pill pill-unknown">${esc(c.mode)}</span>` },
-    { label: 'Present on Host', key: 'available', render: (c) => `<span class="pill ${c.available ? 'pill-ok' : 'pill-err'}">${c.available ? 'yes' : 'missing'}</span>` },
-    { label: 'Origin', key: 'origin', render: (c) => `<span class="pill ${c.origin === 'database' ? 'pill-run' : 'pill-unknown'}">${esc(c.origin || 'yaml')}</span>` },
-    { label: 'Actions', key: 'name', render: (c) => c.origin === 'database' ? `<button type="button" class="danger btn-sm delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : '<span class="muted small">Managed in YAML</span>' },
-  ], credsData.credentials || []);
-
-  return `
-    <h2>Capacity & Runner Limits</h2>
-    <p class="muted small">Configure global and per-group runner limits. Overrides are enforced directly by the controller during provisioning.</p>
-    
-    <div class="cards" style="margin-bottom:1.5rem;">
-      <div class="card">
-        <div class="n">${esc(cfg.effective_max_runners_total)}</div>
-        <div class="k">Global Max Runners Ceiling</div>
-      </div>
-      <div class="card">
-        <div class="n">${esc(cfg.defaults.max_runners)}</div>
-        <div class="k">Default Group Max</div>
-      </div>
+  // Tab Navigation
+  const navTabs = `
+    <div class="subnav-tabs">
+      <button type="button" class="${configActiveTab === 'profiles' ? 'active' : ''}" data-config-tab="profiles">Runner Profiles & Tags</button>
+      <button type="button" class="${configActiveTab === 'groups' ? 'active' : ''}" data-config-tab="groups">Runner Groups & Limits</button>
+      <button type="button" class="${configActiveTab === 'credentials' ? 'active' : ''}" data-config-tab="credentials">Runner Credentials & Mounts</button>
     </div>
-
-    <form id="global-capacity-form" class="styled-box">
-      <h3>Set Runner Limit Override</h3>
-      <div class="form-grid-2">
-        <div class="field-group">
-          <label for="cap-scope">Scope (Enter "global" or group name e.g. winfo-rg)</label>
-          <input id="cap-scope" name="scope" placeholder="global or winfo-rg" required>
-        </div>
-        <div class="field-group">
-          <label for="cap-max">Maximum Concurrent Runners</label>
-          <input id="cap-max" name="max_runners" type="number" min="1" max="100" value="5" required>
-        </div>
-      </div>
-      <div class="form-actions">
-        <button class="primary" type="submit">Save Runner Limit</button>
-        <span id="capacity-msg" class="msg"></span>
-      </div>
-    </form>
-
-    <h2>Runner Profiles & Tag Catalogs</h2>
-    <p class="muted small">Profiles configure runner container images, resource limits, required credential mappings, and allowed runner tags.</p>
-    ${table([
-      { label: 'Profile Name', key: 'name' },
-      { label: 'Container Image', key: 'image' },
-      { label: 'CPU Limit', key: 'cpu_limit', render: (p) => `${p.cpu_limit} cores` },
-      { label: 'Memory Limit', key: 'memory_limit' },
-      { label: 'Required Credentials', key: 'required_credentials', render: (p) => (p.required_credentials && p.required_credentials.length) ? p.required_credentials.join(', ') : 'none' },
-    ], cfg.profiles || [])}
-
-    <h2>Runner Groups & Limits</h2>
-    ${groupsTable}
-
-    <h2>Runner Credentials & Volume Mounts</h2>
-    <p class="muted small">Configure host secrets and credential directories to mount into ephemeral runners. Secret values are never displayed.</p>
-    ${credsTable}
-
-    <form id="credential-form" class="styled-box">
-      <h3>Add / Update Runner Credential Mount</h3>
-      <div class="form-grid-2">
-        <div class="field-group">
-          <label for="cred-name">Credential Name (e.g. oci, aws, custom-certs)</label>
-          <input id="cred-name" name="name" placeholder="custom-auth" required pattern="^[a-zA-Z0-9_-]+$">
-        </div>
-        <div class="field-group">
-          <label for="cred-mode">Mount Mode</label>
-          <select id="cred-mode" name="mode">
-            <option value="ro">ro (Read-Only - Recommended)</option>
-            <option value="rw">rw (Read-Write)</option>
-          </select>
-        </div>
-      </div>
-      <div class="form-grid-2">
-        <div class="field-group">
-          <label for="cred-source">Host Source Path (Absolute path on winfodevops01)</label>
-          <input id="cred-source" name="source" placeholder="/home/runner/.custom" required>
-        </div>
-        <div class="field-group">
-          <label for="cred-target">Container Target Path (Absolute path in runner)</label>
-          <input id="cred-target" name="target" placeholder="/home/runner/.custom" required>
-        </div>
-      </div>
-      <div class="field-group">
-        <label for="cred-env">Environment Variables (JSON object, optional)</label>
-        <input id="cred-env" name="env" placeholder='{"CUSTOM_CONFIG": "/home/runner/.custom/config"}'>
-      </div>
-      <div class="form-actions">
-        <button class="primary" type="submit">Save Credential Mount</button>
-        <span id="credential-msg" class="msg"></span>
-      </div>
-    </form>
   `;
+
+  if (configActiveTab === 'profiles') {
+    const profilesTable = table([
+      { label: 'Profile Name', key: 'name', render: (p) => `<strong>${esc(p.name)}</strong>` },
+      { label: 'Target Runner Group', key: 'runner_group', render: (p) => `<span class="pill pill-run">${esc(p.runner_group || 'winfo-rg')}</span>` },
+      { label: 'Workflow Tags', key: 'runner_tags', render: (p) => (p.runner_tags && p.runner_tags.length) ? p.runner_tags.map((t) => `<span class="tag-pill">${esc(t)}</span>`).join(' ') : '<span class="tag-pill">winfo-runner</span>' },
+      { label: 'Container Image', key: 'image', render: (p) => `<span class="mono">${esc(p.image)}</span>` },
+      { label: 'Resources', key: 'cpu_limit', render: (p) => `${p.cpu_limit} CPU · ${esc(p.memory_limit || '2g')}` },
+      { label: 'Required Credentials', key: 'required_credentials', render: (p) => (p.required_credentials && p.required_credentials.length) ? p.required_credentials.join(', ') : '<span class="muted">none</span>' },
+      { label: 'Actions', key: 'name', render: (p) => isAdmin ? `
+        <button type="button" class="ghost btn-sm edit-profile-btn" data-name="${esc(p.name)}" data-group="${esc(p.runner_group || 'winfo-rg')}" data-tags="${esc((p.runner_tags || []).join(', '))}" data-image="${esc(p.image)}" data-cpu="${esc(p.cpu_limit)}" data-mem="${esc(p.memory_limit)}" data-creds="${esc((p.required_credentials || []).join(', '))}">Edit</button>
+        ${p.name !== 'base' ? `<button type="button" class="danger btn-sm delete-profile-btn" data-name="${esc(p.name)}">Delete</button>` : ''}
+      ` : '<span class="muted small">Read-only</span>' },
+    ], profilesList);
+
+    const profileForm = isAdmin ? `
+      <form id="profile-form" class="styled-box" style="margin-top:2rem;">
+        <h3 id="profile-form-title">Add / Update Runner Profile</h3>
+        <p class="muted small">Profiles configure runner images, resource limits, target runner groups, and workflow self-hosted tags.</p>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="prof-name">Profile Name (e.g. oci-runner, k8s-builder)</label>
+            <input id="prof-name" name="name" placeholder="oci-runner" required pattern="^[a-zA-Z0-9_-]+$">
+          </div>
+          <div class="field-group">
+            <label for="prof-group">Target Runner Group (e.g. winfo-rg)</label>
+            <input id="prof-group" name="runner_group" value="winfo-rg" required>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="prof-tags">Workflow Runner Tags (comma-separated, e.g. winfo-runner, oci, terraform)</label>
+            <input id="prof-tags" name="runner_tags" placeholder="winfo-runner, oci, terraform" required>
+          </div>
+          <div class="field-group">
+            <label for="prof-image">Container Image</label>
+            <input id="prof-image" name="image" value="ghcr.io/winfosolutions/runner-base:latest" required>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="prof-cpu">CPU Limit (cores)</label>
+            <input id="prof-cpu" name="cpu_limit" type="number" step="0.25" min="0.25" max="32" value="1.0" required>
+          </div>
+          <div class="field-group">
+            <label for="prof-mem">Memory Limit (e.g. 2g, 4g, 8g)</label>
+            <input id="prof-mem" name="memory_limit" value="2g" required pattern="^[0-9]+[mMgG]$">
+          </div>
+        </div>
+        <div class="field-group">
+          <label for="prof-creds">Required Credentials (comma-separated names e.g. oci, aws)</label>
+          <input id="prof-creds" name="required_credentials" placeholder="oci">
+        </div>
+        <div class="form-actions">
+          <button class="primary" type="submit">Save Runner Profile</button>
+          <button class="ghost" type="button" id="prof-reset-btn">Clear</button>
+          <span id="profile-msg" class="msg"></span>
+        </div>
+      </form>
+    ` : '';
+
+    return `
+      ${navTabs}
+      <h2>Runner Profiles & Tag Catalogs</h2>
+      <p class="muted small">Define runner configurations and map standard workflow tags to runner groups.</p>
+      ${profilesTable}
+      ${profileForm}
+    `;
+  }
+
+  if (configActiveTab === 'groups') {
+    const groupsRows = (cfg.groups || []).map((g) => {
+      const override = (cfg.capacity_overrides || {})[g.name];
+      const maxVal = override ? override.max_runners : g.max_runners;
+      return {
+        group: g.name,
+        profile: g.profile,
+        effective_max: maxVal,
+        is_overridden: !!override,
+        raw_group: g,
+      };
+    });
+
+    const groupsTable = table([
+      { label: 'Runner Group', key: 'group', render: (r) => `<strong>${esc(r.group)}</strong>` },
+      { label: 'Assigned Profile', key: 'profile', render: (r) => `<span class="pill pill-unknown">${esc(r.profile)}</span>` },
+      { label: 'Effective Max Runners', key: 'effective_max', render: (r) => `<strong>${esc(r.effective_max)}</strong> ${r.is_overridden ? '<span class="pill pill-warn">Override</span>' : '<span class="pill pill-ok">Configured</span>'}` },
+      { label: 'Actions', key: 'group', render: (r) => isAdmin ? `
+        <button type="button" class="ghost btn-sm edit-group-cap" data-group="${esc(r.group)}" data-max="${esc(r.effective_max)}">Edit Limit</button>
+        ${r.is_overridden ? `<button type="button" class="danger btn-sm delete-group-cap" data-group="${esc(r.group)}">Reset to Default</button>` : ''}
+      ` : '<span class="muted small">Read-only</span>' },
+    ], groupsRows);
+
+    return `
+      ${navTabs}
+      <h2>Runner Groups & Capacity Limits</h2>
+      <p class="muted small">Manage runner groups and concurrency limits. Concurrency limits are strictly enforced during provisioning.</p>
+      
+      <div class="cards" style="margin-bottom:1.5rem;">
+        <div class="card">
+          <div class="n">${esc(cfg.effective_max_runners_total)}</div>
+          <div class="k">Global Concurrency Ceiling</div>
+          ${isAdmin ? `<button type="button" class="ghost btn-sm" id="edit-global-cap-btn" data-current="${esc(cfg.effective_max_runners_total)}" style="margin-top:0.5rem;">Edit Global Limit</button>` : ''}
+        </div>
+        <div class="card">
+          <div class="n">${esc(cfg.defaults.max_runners)}</div>
+          <div class="k">Default Per-Group Max</div>
+        </div>
+      </div>
+
+      <h2>Configured Runner Groups</h2>
+      ${groupsTable}
+    `;
+  }
+
+  if (configActiveTab === 'credentials') {
+    const credsTable = table([
+      { label: 'Credential Name', key: 'name', render: (c) => `<strong>${esc(c.name)}</strong>` },
+      { label: 'Container Mount Target', key: 'target', render: (c) => `<span class="mono">${esc(c.target)}</span>` },
+      { label: 'Mode', key: 'mode', render: (c) => `<span class="pill pill-unknown">${esc(c.mode)}</span>` },
+      { label: 'Stored Secret', key: 'has_content', render: (c) => c.has_content ? `<span class="pill pill-ok">Stored Secret (${esc(c.file_name || 'custom')})</span>` : '<span class="muted small">Host Mount Only</span>' },
+      { label: 'Host Present', key: 'available', render: (c) => `<span class="pill ${c.available ? 'pill-ok' : 'pill-err'}">${c.available ? 'Available' : 'Missing'}</span>` },
+      { label: 'Actions', key: 'name', render: (c) => isAdmin ? `
+        <button type="button" class="ghost btn-sm edit-cred-btn" data-name="${esc(c.name)}" data-target="${esc(c.target)}" data-mode="${esc(c.mode)}" data-env='${esc(JSON.stringify(c.env || {}))}'>Edit / Replace</button>
+        ${c.origin === 'database' ? `<button type="button" class="danger btn-sm delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : ''}
+      ` : '<span class="muted small">Read-only</span>' },
+    ], credsData.credentials || []);
+
+    const credForm = isAdmin ? `
+      <form id="credential-form" class="styled-box" style="margin-top:2rem;">
+        <h3 id="cred-form-title">Add / Update Runner Credential Mount</h3>
+        <p class="muted small">Configure secrets, configuration files, and volume mounts into ephemeral runners. Secret contents are encrypted and never shown in the UI.</p>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="cred-name">Credential Name (e.g. oci, aws, kube, custom-certs)</label>
+            <input id="cred-name" name="name" placeholder="custom-auth" required pattern="^[a-zA-Z0-9_-]+$">
+          </div>
+          <div class="field-group">
+            <label for="cred-mode">Mount Mode</label>
+            <select id="cred-mode" name="mode">
+              <option value="ro">ro (Read-Only - Recommended)</option>
+              <option value="rw">rw (Read-Write)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-group">
+          <label for="cred-target">Container Target Path (Absolute path in runner, e.g. /home/runner/.oci)</label>
+          <input id="cred-target" name="target" placeholder="/home/runner/.oci" required pattern="^/.*$">
+        </div>
+        
+        <div class="field-group">
+          <label>Secret Input Method</label>
+          <div style="display:flex; gap:1rem; margin-bottom:0.5rem;">
+            <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
+              <input type="radio" name="cred-mode-select" value="upload" ${credInputMode === 'upload' ? 'checked' : ''} id="cred-mode-upload">
+              Upload File (Max 2 MB)
+            </label>
+            <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
+              <input type="radio" name="cred-mode-select" value="paste" ${credInputMode === 'paste' ? 'checked' : ''} id="cred-mode-paste">
+              Paste Content
+            </label>
+          </div>
+          <div id="cred-upload-section" ${credInputMode === 'upload' ? '' : 'hidden'}>
+            <input type="file" id="cred-file-input" accept=".pem,.key,.pub,.crt,.cert,.json,.yaml,.yml,.conf,.config,.cfg,.ini,.env,.txt">
+            <p class="muted small" style="margin-top:0.25rem;">Supported formats: .pem, .key, .json, .yaml, .conf, .config, .ini, .env, id_rsa, kubeconfig. Max size: 2 MB.</p>
+          </div>
+          <div id="cred-paste-section" ${credInputMode === 'paste' ? '' : 'hidden'}>
+            <textarea id="cred-paste-content" rows="6" placeholder="Paste PEM private key, JSON configuration, or YAML content here..."></textarea>
+            <p class="muted small" style="margin-top:0.25rem;">Secret contents are stored securely and never visible in GET APIs or UI.</p>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="cred-env">Environment Variables (JSON object, optional)</label>
+          <input id="cred-env" name="env" placeholder='{"OCI_CONFIG_FILE": "/home/runner/.oci/config"}'>
+        </div>
+        <div class="form-actions">
+          <button class="primary" type="submit">Save Credential Mount</button>
+          <button class="ghost" type="button" id="cred-reset-btn">Clear</button>
+          <span id="credential-msg" class="msg"></span>
+        </div>
+      </form>
+    ` : '';
+
+    return `
+      ${navTabs}
+      <h2>Runner Credentials & Secret Mounts</h2>
+      <p class="muted small">Host secrets and configuration files securely mounted into ephemeral runners.</p>
+      ${credsTable}
+      ${credForm}
+    `;
+  }
 };
 
 views.cleanup = async () => {
@@ -604,6 +765,31 @@ function showChangePasswordModal(isForced = false, message = '') {
   if (msgEl) { msgEl.textContent = ''; msgEl.style.display = 'none'; }
 }
 
+function showLimitModal(scope, currentMax = 5) {
+  const modal = $('#limit-modal');
+  if (!modal) return;
+  modal.hidden = false;
+  $('#limit-modal-scope').value = scope;
+  $('#limit-modal-max').value = currentMax;
+  $('#limit-modal-title').textContent = scope === 'global' ? 'Edit Global Concurrency Limit' : `Edit Limit for Group: ${scope}`;
+  $('#limit-modal-desc').textContent = scope === 'global'
+    ? 'Set the total maximum number of concurrent ephemeral runners allowed across all runner groups.'
+    : `Set the maximum concurrency ceiling for runner group "${scope}". Setting to 0 disables provisioning for this group.`;
+  const msg = $('#limit-modal-msg');
+  if (msg) { msg.textContent = ''; msg.style.display = 'none'; }
+  $('#limit-modal-max').focus();
+}
+
+const VIEW_TITLES = {
+  dashboard: 'Dashboard',
+  runners: 'Runners',
+  executions: 'Executions',
+  config: 'Configuration',
+  users: 'Users',
+  cleanup: 'Cleanup',
+  audit: 'Audit Trail',
+};
+
 async function render(view) {
   // Prevent unauthorized view navigation on frontend
   if (currentUserRole === 'read' && ['config', 'users', 'cleanup', 'audit'].includes(view)) {
@@ -615,7 +801,7 @@ async function render(view) {
   currentView = view;
   document.querySelectorAll('#tabs button').forEach((b) =>
     b.classList.toggle('active', b.dataset.view === view));
-  $('#page-title').textContent = view.toUpperCase();
+  $('#page-title').textContent = VIEW_TITLES[view] || view;
   $('#main').innerHTML = '<div class="loading-state"><div class="spinner"></div><p class="muted">Loading...</p></div>';
 
   try {
@@ -635,17 +821,18 @@ async function refreshHealth() {
   if (!getToken()) return;
   try {
     const health = await api('/healthz');
-    const chipCtrl = $('#health-controller');
-    if (chipCtrl) {
-      chipCtrl.textContent = `Controller: ${health.status}`;
-      chipCtrl.className = `status-chip ${health.status === 'ok' ? 'ok' : 'err'}`;
-    }
+    const statusIndicator = $('#system-status-indicator');
+    const statusLabel = $('#system-status-label');
+    const ctrlOk = health.status === 'ok';
+    const dockerOk = health.docker && health.docker.available;
+    const allOk = ctrlOk && dockerOk;
 
-    const chipDocker = $('#health-docker');
-    if (chipDocker) {
-      const dockerOk = health.docker && health.docker.available;
-      chipDocker.textContent = `Docker: ${dockerOk ? 'ok' : 'offline'}`;
-      chipDocker.className = `status-chip ${dockerOk ? 'ok' : 'err'}`;
+    if (statusIndicator) {
+      statusIndicator.className = `system-status-indicator ${allOk ? 'ok' : 'err'}`;
+      statusIndicator.title = `Platform Status: ${allOk ? 'All Systems Operational' : 'Degraded Services'}\n• Controller: ${health.status}\n• Docker: ${dockerOk ? 'Connected' : 'Offline'}`;
+    }
+    if (statusLabel) {
+      statusLabel.textContent = allOk ? 'Operational' : 'Degraded';
     }
 
     const versionEl = $('#version');
@@ -653,8 +840,10 @@ async function refreshHealth() {
       versionEl.textContent = `v${health.version || 'dev'} · ${(health.git_sha || '').slice(0, 8)}`;
     }
   } catch {
-    const chipCtrl = $('#health-controller');
-    if (chipCtrl) chipCtrl.className = 'status-chip err';
+    const statusIndicator = $('#system-status-indicator');
+    const statusLabel = $('#system-status-label');
+    if (statusIndicator) statusIndicator.className = 'system-status-indicator err';
+    if (statusLabel) statusLabel.textContent = 'Unreachable';
   }
 }
 
@@ -679,18 +868,94 @@ async function checkAuthSession() {
 
 // --- Event Listeners -----------------------------------------------------
 
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'runner-search-filter') {
+    runnerFilterQuery = event.target.value;
+    const rows = document.querySelectorAll('main tbody tr');
+    const q = runnerFilterQuery.toLowerCase().trim();
+    rows.forEach((row) => {
+      if (!q) {
+        row.style.display = '';
+        return;
+      }
+      const text = row.textContent.toLowerCase();
+      row.style.display = text.includes(q) ? '' : 'none';
+    });
+  }
+});
+
+document.addEventListener('change', (event) => {
+  // Credential input radio change
+  if (event.target.name === 'cred-mode-select') {
+    credInputMode = event.target.value;
+    const upSec = $('#cred-upload-section');
+    const pasteSec = $('#cred-paste-section');
+    if (upSec) upSec.hidden = credInputMode !== 'upload';
+    if (pasteSec) pasteSec.hidden = credInputMode !== 'paste';
+  }
+
+  // File upload input change
+  if (event.target.id === 'cred-file-input') {
+    const file = event.target.files && event.target.files[0];
+    const statusEl = $('#cred-file-status');
+    selectedCredContent = null;
+    selectedCredFileName = null;
+    selectedCredFileType = null;
+
+    if (!file) {
+      if (statusEl) statusEl.textContent = '';
+      return;
+    }
+
+    if (file.size > 2 * 1024 * 1024) {
+      if (statusEl) {
+        statusEl.innerHTML = `<span class="pill pill-err">File exceeds 2 MB limit (${(file.size / (1024 * 1024)).toFixed(2)} MB)</span>`;
+      }
+      event.target.value = '';
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      selectedCredContent = e.target.result;
+      selectedCredFileName = file.name;
+      selectedCredFileType = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')) : 'custom';
+      if (statusEl) {
+        statusEl.innerHTML = `<span class="pill pill-ok">Selected: ${esc(file.name)} (${(file.size / 1024).toFixed(1)} KB)</span>`;
+      }
+    };
+    reader.onerror = () => {
+      if (statusEl) statusEl.innerHTML = '<span class="pill pill-err">Could not read file</span>';
+    };
+    reader.readAsText(file);
+  }
+});
+
 document.addEventListener('click', async (event) => {
   // Navigation tabs
   const tab = event.target.closest('#tabs button');
   if (tab) return render(tab.dataset.view);
 
+  // Configuration subnav tabs
+  const configTabBtn = event.target.closest('button[data-config-tab]');
+  if (configTabBtn) {
+    configActiveTab = configTabBtn.dataset.configTab;
+    return render('config');
+  }
+
+  // Quick navigation buttons
+  if (event.target.id === 'dash-view-runners-btn') return render('runners');
+  if (event.target.id === 'dash-view-execs-btn') return render('executions');
+
   // Execution row click
   const execRow = event.target.closest('tr[data-execution]');
-  if (execRow) return openExecution(execRow.dataset.execution);
+  if (execRow && !event.target.closest('button')) {
+    return openExecution(execRow.dataset.execution);
+  }
 
   // Audit row click
   const auditRow = event.target.closest('tr[data-audit-row]');
-  if (auditRow) {
+  if (auditRow && !event.target.closest('button')) {
     try {
       const obj = JSON.parse(auditRow.dataset.auditRow);
       return openAuditDetail(obj);
@@ -705,6 +970,143 @@ document.addEventListener('click', async (event) => {
 
   // Drawer close
   if (event.target.id === 'drawer-close') { $('#drawer').hidden = true; return; }
+
+  // Limit modal triggers
+  const editCapBtn = event.target.closest('.edit-group-cap');
+  if (editCapBtn) {
+    showLimitModal(editCapBtn.dataset.group, Number(editCapBtn.dataset.max || 5));
+    return;
+  }
+  if (event.target.id === 'edit-global-cap-btn') {
+    showLimitModal('global', Number(event.target.dataset.current || 10));
+    return;
+  }
+  if (event.target.id === 'limit-modal-close' || event.target.id === 'limit-modal-cancel') {
+    $('#limit-modal').hidden = true;
+    return;
+  }
+
+  // Delete group capacity override button
+  const delCapBtn = event.target.closest('.delete-group-cap');
+  if (delCapBtn) {
+    const scope = delCapBtn.dataset.group;
+    if (confirm(`Reset limit for group "${scope}" back to defaults?`)) {
+      try {
+        await api(`/api/capacity/${encodeURIComponent(scope)}`, { method: 'DELETE' });
+        render('config');
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+    return;
+  }
+
+  // Edit Profile button
+  const editProfBtn = event.target.closest('.edit-profile-btn');
+  if (editProfBtn) {
+    const form = $('#profile-form');
+    if (form) {
+      $('#prof-name').value = editProfBtn.dataset.name || '';
+      $('#prof-group').value = editProfBtn.dataset.group || 'winfo-rg';
+      $('#prof-tags').value = editProfBtn.dataset.tags || '';
+      $('#prof-image').value = editProfBtn.dataset.image || '';
+      $('#prof-cpu').value = editProfBtn.dataset.cpu || '1.0';
+      $('#prof-mem').value = editProfBtn.dataset.mem || '2g';
+      $('#prof-creds').value = editProfBtn.dataset.creds || '';
+      $('#profile-form-title').textContent = `Edit Runner Profile: ${editProfBtn.dataset.name}`;
+      form.scrollIntoView({ behavior: 'smooth' });
+    }
+    return;
+  }
+
+  // Clear Profile Form button
+  if (event.target.id === 'prof-reset-btn') {
+    const form = $('#profile-form');
+    if (form) {
+      form.reset();
+      $('#profile-form-title').textContent = 'Add / Update Runner Profile';
+      $('#prof-group').value = 'winfo-rg';
+      $('#prof-cpu').value = '1.0';
+      $('#prof-mem').value = '2g';
+    }
+    return;
+  }
+
+  // Delete Profile button
+  const delProfBtn = event.target.closest('.delete-profile-btn');
+  if (delProfBtn) {
+    const name = delProfBtn.dataset.name;
+    if (confirm(`Delete runner profile "${name}"?`)) {
+      try {
+        await api(`/api/profiles/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        render('config');
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+    return;
+  }
+
+  // Edit / Replace Credential button
+  const editCredBtn = event.target.closest('.edit-cred-btn');
+  if (editCredBtn) {
+    const form = $('#credential-form');
+    if (form) {
+      const name = editCredBtn.dataset.name || '';
+      $('#cred-name').value = name;
+      $('#cred-target').value = editCredBtn.dataset.target || '';
+      $('#cred-mode').value = editCredBtn.dataset.mode || 'ro';
+      try {
+        const parsedEnv = JSON.parse(editCredBtn.dataset.env || '{}');
+        $('#cred-env').value = Object.keys(parsedEnv).length ? JSON.stringify(parsedEnv) : '';
+      } catch {
+        $('#cred-env').value = '';
+      }
+      $('#cred-form-title').textContent = `Edit Credential Mount: ${name}`;
+      const pasteArea = $('#cred-paste-content');
+      if (pasteArea) pasteArea.value = '';
+      const fileInp = $('#cred-file-input');
+      if (fileInp) fileInp.value = '';
+      const fileStatus = $('#cred-file-status');
+      if (fileStatus) fileStatus.innerHTML = '<span class="pill pill-unknown">Leave empty to keep existing secret, or upload/paste new content to replace</span>';
+      selectedCredContent = null;
+      selectedCredFileName = null;
+      selectedCredFileType = null;
+      form.scrollIntoView({ behavior: 'smooth' });
+    }
+    return;
+  }
+
+  // Clear Credential Form button
+  if (event.target.id === 'cred-reset-btn') {
+    const form = $('#credential-form');
+    if (form) {
+      form.reset();
+      $('#cred-form-title').textContent = 'Add / Update Runner Credential Mount';
+      $('#cred-mode').value = 'ro';
+      const fileStatus = $('#cred-file-status');
+      if (fileStatus) fileStatus.textContent = '';
+      selectedCredContent = null;
+      selectedCredFileName = null;
+      selectedCredFileType = null;
+    }
+    return;
+  }
+
+  // Delete credential button
+  const delCredBtn = event.target.closest('.delete-cred-btn');
+  if (delCredBtn) {
+    const name = delCredBtn.dataset.name;
+    if (confirm(`Delete database credential configuration for "${name}"?`)) {
+      try {
+        await api(`/api/credentials/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        render('config');
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+    return;
+  }
 
   // Forgot password triggers
   if (event.target.id === 'forgot-password-trigger') {
@@ -745,45 +1147,6 @@ document.addEventListener('click', async (event) => {
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
-    }
-    return;
-  }
-
-  // Edit group capacity button
-  const editCapBtn = event.target.closest('.edit-group-cap');
-  if (editCapBtn) {
-    $('#cap-scope').value = editCapBtn.dataset.group;
-    $('#cap-max').value = editCapBtn.dataset.max;
-    $('#cap-max').focus();
-    return;
-  }
-
-  // Delete group capacity override button
-  const delCapBtn = event.target.closest('.delete-group-cap');
-  if (delCapBtn) {
-    const scope = delCapBtn.dataset.group;
-    if (confirm(`Reset limit for group "${scope}" back to defaults?`)) {
-      try {
-        await api(`/api/capacity/${encodeURIComponent(scope)}`, { method: 'DELETE' });
-        render('config');
-      } catch (err) {
-        alert(err.message);
-      }
-    }
-    return;
-  }
-
-  // Delete credential button
-  const delCredBtn = event.target.closest('.delete-cred-btn');
-  if (delCredBtn) {
-    const name = delCredBtn.dataset.name;
-    if (confirm(`Delete database credential configuration for "${name}"?`)) {
-      try {
-        await api(`/api/credentials/${encodeURIComponent(name)}`, { method: 'DELETE' });
-        render('config');
-      } catch (err) {
-        alert(err.message);
-      }
     }
     return;
   }
@@ -887,6 +1250,134 @@ document.addEventListener('submit', async (event) => {
     return;
   }
 
+  // Profile form submit
+  if (event.target.id === 'profile-form') {
+    const msg = $('#profile-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Saving runner profile…';
+    msg.style.display = 'block';
+
+    const name = $('#prof-name').value.trim();
+    const runner_group = $('#prof-group').value.trim();
+    const runner_tags = $('#prof-tags').value.split(',').map((t) => t.trim()).filter(Boolean);
+    const image = $('#prof-image').value.trim();
+    const cpu_limit = Number($('#prof-cpu').value);
+    const memory_limit = $('#prof-mem').value.trim();
+    const required_credentials = $('#prof-creds').value.split(',').map((c) => c.trim()).filter(Boolean);
+
+    try {
+      await api('/api/profiles', {
+        method: 'PUT',
+        body: JSON.stringify({
+          name, runner_group, runner_tags, image, cpu_limit, memory_limit,
+          required_credentials, optional_credentials: [], pids_limit: 512,
+        }),
+      });
+      msg.className = 'msg ok';
+      msg.textContent = `Profile "${name}" saved successfully.`;
+      setTimeout(() => render('config'), 800);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+    return;
+  }
+
+  // Credential form submit
+  if (event.target.id === 'credential-form') {
+    const msg = $('#credential-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Saving credential mount…';
+    msg.style.display = 'block';
+
+    const name = $('#cred-name').value.trim();
+    const target = $('#cred-target').value.trim();
+    const mode = $('#cred-mode').value;
+    
+    let envObj = {};
+    const rawEnv = $('#cred-env').value.trim();
+    if (rawEnv) {
+      try { envObj = JSON.parse(rawEnv); }
+      catch {
+        msg.className = 'msg err';
+        msg.textContent = 'Environment variables must be a valid JSON object.';
+        return;
+      }
+    }
+
+    let content = undefined;
+    let file_name = undefined;
+    let file_type = undefined;
+
+    if (credInputMode === 'upload') {
+      if (selectedCredContent) {
+        content = selectedCredContent;
+        file_name = selectedCredFileName;
+        file_type = selectedCredFileType;
+      }
+    } else if (credInputMode === 'paste') {
+      const pasteText = $('#cred-paste-content').value;
+      if (pasteText && pasteText.trim()) {
+        content = pasteText;
+        file_name = `${name}-secret.txt`;
+        file_type = '.txt';
+      }
+    }
+
+    try {
+      const payload = {
+        name,
+        target,
+        mode,
+        env: envObj,
+        is_active: true,
+      };
+      if (content !== undefined) payload.content = content;
+      if (file_name !== undefined) payload.file_name = file_name;
+      if (file_type !== undefined) payload.file_type = file_type;
+
+      await api('/api/credentials', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      msg.className = 'msg ok';
+      msg.textContent = `Credential "${name}" saved securely.`;
+      setTimeout(() => render('config'), 800);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+    return;
+  }
+
+  // Limit modal form submit
+  if (event.target.id === 'limit-modal-form') {
+    const msg = $('#limit-modal-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Saving limit…';
+    msg.style.display = 'block';
+
+    const scope = $('#limit-modal-scope').value.trim();
+    const max_runners = Number($('#limit-modal-max').value);
+
+    try {
+      await api('/api/capacity', {
+        method: 'PUT',
+        body: JSON.stringify({ scope, min_runners: 0, max_runners }),
+      });
+      msg.className = 'msg ok';
+      msg.textContent = `Limit updated to ${max_runners}.`;
+      setTimeout(() => {
+        $('#limit-modal').hidden = true;
+        render('config');
+      }, 700);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+    return;
+  }
+
   // Create user form submit
   if (event.target.id === 'create-user-form') {
     const msg = $('#create-user-msg');
@@ -962,68 +1453,6 @@ document.addEventListener('submit', async (event) => {
     return;
   }
 
-  // Global capacity form submit
-  if (event.target.id === 'global-capacity-form') {
-    const msg = $('#capacity-msg');
-    msg.className = 'msg';
-    msg.textContent = 'Saving limit…';
-    msg.style.display = 'block';
-
-    const scope = $('#cap-scope').value.trim();
-    const max_runners = Number($('#cap-max').value);
-
-    try {
-      await api('/api/capacity', {
-        method: 'PUT',
-        body: JSON.stringify({ scope, min_runners: 0, max_runners }),
-      });
-      msg.className = 'msg ok';
-      msg.textContent = `Limit for "${scope}" updated to ${max_runners}.`;
-      setTimeout(() => render('config'), 800);
-    } catch (err) {
-      msg.className = 'msg err';
-      msg.textContent = err.message;
-    }
-    return;
-  }
-
-  // Credential form submit
-  if (event.target.id === 'credential-form') {
-    const msg = $('#credential-msg');
-    msg.className = 'msg';
-    msg.textContent = 'Saving credential mount…';
-    msg.style.display = 'block';
-
-    const name = $('#cred-name').value.trim();
-    const source = $('#cred-source').value.trim();
-    const target = $('#cred-target').value.trim();
-    const mode = $('#cred-mode').value;
-    let envObj = {};
-    const rawEnv = $('#cred-env').value.trim();
-    if (rawEnv) {
-      try { envObj = JSON.parse(rawEnv); }
-      catch {
-        msg.className = 'msg err';
-        msg.textContent = 'Environment variables must be a valid JSON object.';
-        return;
-      }
-    }
-
-    try {
-      await api('/api/credentials', {
-        method: 'PUT',
-        body: JSON.stringify({ name, source, target, mode, env: envObj, is_active: true }),
-      });
-      msg.className = 'msg ok';
-      msg.textContent = `Credential "${name}" saved.`;
-      setTimeout(() => render('config'), 800);
-    } catch (err) {
-      msg.className = 'msg err';
-      msg.textContent = err.message;
-    }
-    return;
-  }
-
   // Schedule form submit
   if (event.target.id === 'schedule-form') {
     const msg = $('#schedule-msg');
@@ -1041,7 +1470,7 @@ document.addEventListener('submit', async (event) => {
         body: JSON.stringify({ name, enabled: true, idle_threshold_secs, interval_secs }),
       });
       msg.className = 'msg ok';
-      msg.textContent = 'Schedule saved.';
+      msg.textContent = 'Schedule saved successfully.';
       setTimeout(() => render('cleanup'), 800);
     } catch (err) {
       msg.className = 'msg err';
@@ -1094,6 +1523,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     $('#drawer').hidden = true;
     $('#forgot-modal').hidden = true;
+    $('#limit-modal').hidden = true;
     if ($('#change-pwd-close') && !$('#change-pwd-close').hidden) {
       $('#change-pwd-modal').hidden = true;
     }

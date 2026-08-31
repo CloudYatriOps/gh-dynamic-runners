@@ -13,6 +13,7 @@ import secrets
 from pathlib import Path
 from typing import Callable, Optional, Dict
 
+import yaml
 from docker.errors import DockerException
 from flask import Blueprint, jsonify, request
 
@@ -636,12 +637,14 @@ def get_config():
         "profiles": [
             {
                 "name": p.name, "image": p.image,
+                "runner_group": getattr(p, "runner_group", "winfo-rg"),
+                "runner_tags": getattr(p, "runner_tags", ["winfo-runner"]),
                 "required_credentials": p.required_credentials,
                 "optional_credentials": p.optional_credentials,
                 "cpu_limit": p.cpu_limit, "memory_limit": p.memory_limit,
                 "pids_limit": p.pids_limit,
             }
-            for p in cfg.profiles.values()
+            for p in runners.effective_profiles(cfg.profiles).values()
         ],
         "groups": [
             {"name": g.name, "max_runners": g.max_runners,
@@ -750,6 +753,103 @@ def list_credentials():
     return jsonify({"credentials": combined})
 
 
+ALLOWED_CREDENTIAL_EXTENSIONS = {
+    ".pem", ".key", ".pub", ".crt", ".cert", ".json", ".yaml", ".yml",
+    ".conf", ".config", ".cfg", ".ini", ".env", ".txt"
+}
+ALLOWED_CREDENTIAL_FILENAMES = {
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "config", "credentials",
+    "kubeconfig", "known_hosts", "authorized_keys"
+}
+MAX_CREDENTIAL_SIZE = 2 * 1024 * 1024  # 2 MB
+
+
+def validate_credential_content(file_name: str, content: str) -> Optional[str]:
+    """Validates file format, size, and content. Returns error message if invalid, None if valid."""
+    # Size check (2MB)
+    if len(content.encode("utf-8")) > MAX_CREDENTIAL_SIZE:
+        return "Credential file or content exceeds maximum allowed size of 2 MB"
+
+    # Reject binary files (null bytes)
+    if "\x00" in content:
+        return "Binary files are not supported. Upload a text-based configuration or key file."
+
+    if file_name:
+        ext = os.path.splitext(file_name)[1].lower()
+        base_name = os.path.basename(file_name).lower()
+        if ext not in ALLOWED_CREDENTIAL_EXTENSIONS and base_name not in ALLOWED_CREDENTIAL_FILENAMES:
+            return f"Unsupported file format '{ext or base_name}'. Allowed extensions: {', '.join(sorted(ALLOWED_CREDENTIAL_EXTENSIONS))} or standard files: {', '.join(sorted(ALLOWED_CREDENTIAL_FILENAMES))}"
+
+        # Content validation
+        if ext == ".json":
+            try:
+                json.loads(content)
+            except Exception as e:
+                return f"Invalid JSON content: {e}"
+        elif ext in (".yaml", ".yml"):
+            try:
+                yaml.safe_load(content)
+            except Exception as e:
+                return f"Invalid YAML content: {e}"
+        elif ext in (".pem", ".key") and "BEGIN" in content:
+            if not ("-----BEGIN " in content and "-----END " in content):
+                return "Malformed PEM key: must contain matching -----BEGIN and -----END headers"
+
+    return None
+
+
+@bp.get("/api/credentials")
+@require_auth
+def get_credentials():
+    cfg = platform()
+    yaml_creds = [
+        {
+            "name": c.name,
+            "source": c.source,
+            "target": c.target,
+            "mode": c.mode,
+            "available": c.available(),
+            "origin": "yaml",
+            "is_active": True,
+            "has_content": False,
+            "file_name": None,
+            "file_type": None,
+            "env_keys": sorted(c.env.keys()),
+        }
+        for c in cfg.credentials.values()
+    ]
+    db_creds = []
+    for row in database.list_credential_configs():
+        source_path = row.get("source")
+        is_avail = Path(source_path).exists() if source_path else False
+        if row.get("has_content"):
+            is_avail = True
+        env_dict = row.get("env") or {}
+        if isinstance(env_dict, str):
+            try:
+                env_dict = json.loads(env_dict)
+            except Exception:
+                env_dict = {}
+        db_creds.append({
+            "name": row["name"],
+            "source": row["source"],
+            "target": row["target"],
+            "mode": row.get("mode", "ro"),
+            "available": is_avail,
+            "origin": "database",
+            "is_active": row.get("is_active", True),
+            "has_content": bool(row.get("has_content")),
+            "file_name": row.get("file_name"),
+            "file_type": row.get("file_type"),
+            "env_keys": sorted(env_dict.keys()),
+            "updated_at": str(row.get("updated_at", "")),
+        })
+
+    db_names = {c["name"] for c in db_creds}
+    combined = db_creds + [c for c in yaml_creds if c["name"] not in db_names]
+    return jsonify({"credentials": combined})
+
+
 @bp.put("/api/credentials")
 @require_admin
 def put_credential():
@@ -760,11 +860,12 @@ def put_credential():
     mode = str(body.get("mode", "ro")).strip().lower()
     env = body.get("env") or {}
     is_active = bool(body.get("is_active", True))
+    content = body.get("content")
+    file_name = body.get("file_name")
+    file_type = body.get("file_type")
 
     if not name or not re.match(r"^[a-zA-Z0-9_\-]+$", name):
         return jsonify({"error": "invalid_name", "detail": "Name must contain only letters, numbers, hyphens, and underscores"}), 400
-    if not source or ".." in source:
-        return jsonify({"error": "invalid_source", "detail": "Source path is required and cannot contain '..'"}), 400
     if not target or not target.startswith("/"):
         return jsonify({"error": "invalid_target", "detail": "Target path must be an absolute path starting with '/'"}), 400
     if mode not in ("ro", "rw"):
@@ -775,10 +876,36 @@ def put_credential():
         if not re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*$", str(k)):
             return jsonify({"error": "invalid_env_key", "detail": f"Invalid environment variable name: {k}"}), 400
 
-    database.upsert_credential_config(name, source, target, mode, env, is_active)
+    if content is not None:
+        content_str = str(content)
+        content_err = validate_credential_content(file_name or "", content_str)
+        if content_err:
+            return jsonify({"error": "invalid_credential_file", "detail": content_err}), 400
+        if not source:
+            source = f"/home/runner/.credentials/{name}"
+    elif not source:
+        # If no new source or content provided, check if existing record has source
+        existing = database.get_credential_config(name)
+        if existing and existing.get("source"):
+            source = existing["source"]
+        else:
+            source = f"/home/runner/.credentials/{name}"
+
+    if ".." in source:
+        return jsonify({"error": "invalid_source", "detail": "Source path is required and cannot contain '..'"}), 400
+
+    database.upsert_credential_config(
+        name=name, source=source, target=target, mode=mode, env=env,
+        is_active=is_active, content=content, file_name=file_name, file_type=file_type
+    )
+    # Mask secrets in audit trail: never log plaintext content
     database.audit("admin_api", "credential_configured", target=name,
-                   detail={"name": name, "target": target, "mode": mode, "env_keys": list(env.keys()), "is_active": is_active})
-    return jsonify({"name": name, "source": source, "target": target, "mode": mode, "is_active": is_active})
+                   detail={"name": name, "target": target, "mode": mode, "env_keys": list(env.keys()),
+                           "has_content": bool(content), "file_name": file_name, "is_active": is_active})
+    return jsonify({
+        "name": name, "source": source, "target": target, "mode": mode,
+        "is_active": is_active, "has_content": bool(content), "file_name": file_name
+    })
 
 
 @bp.delete("/api/credentials/<name>")
@@ -791,6 +918,88 @@ def remove_credential(name):
     if not success:
         return jsonify({"error": "not_found", "detail": f"Database credential '{name}' not found"}), 404
     database.audit("admin_api", "credential_deleted", target=name)
+    return jsonify({"deleted": name})
+
+
+# --------------------------------------------------------------------------
+# Runner Profiles Catalog
+# --------------------------------------------------------------------------
+
+
+@bp.get("/api/profiles")
+@require_auth
+def list_profiles():
+    cfg = platform()
+    all_profs = runners.effective_profiles(cfg.profiles)
+    result = []
+    for p in all_profs.values():
+        result.append({
+            "name": p.name,
+            "runner_group": getattr(p, "runner_group", "winfo-rg"),
+            "runner_tags": getattr(p, "runner_tags", ["winfo-runner"]),
+            "image": p.image,
+            "cpu_limit": p.cpu_limit,
+            "memory_limit": p.memory_limit,
+            "pids_limit": p.pids_limit,
+            "required_credentials": p.required_credentials,
+            "optional_credentials": p.optional_credentials,
+        })
+    return jsonify({"profiles": result})
+
+
+@bp.put("/api/profiles")
+@require_admin
+def put_profile():
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name", "")).strip()
+    runner_group = str(body.get("runner_group", "winfo-rg")).strip()
+    image = str(body.get("image", "")).strip()
+    runner_tags = body.get("runner_tags") or []
+    if isinstance(runner_tags, str):
+        runner_tags = [t.strip() for t in runner_tags.split(",") if t.strip()]
+    try:
+        cpu_limit = float(body.get("cpu_limit", 1.0))
+    except (ValueError, TypeError):
+        return jsonify({"error": "invalid_cpu_limit", "detail": "CPU limit must be a valid number"}), 400
+    memory_limit = str(body.get("memory_limit", "2g")).strip()
+    try:
+        pids_limit = int(body.get("pids_limit", 512))
+    except (ValueError, TypeError):
+        return jsonify({"error": "invalid_pids_limit", "detail": "PIDs limit must be a valid integer"}), 400
+    required_credentials = body.get("required_credentials") or []
+    optional_credentials = body.get("optional_credentials") or []
+    env = body.get("env") or {}
+
+    if not name or not re.match(r"^[a-zA-Z0-9_\-]+$", name):
+        return jsonify({"error": "invalid_name", "detail": "Profile name must contain only letters, numbers, hyphens, and underscores"}), 400
+    if not image:
+        return jsonify({"error": "invalid_image", "detail": "Container image is required"}), 400
+    if not runner_group:
+        return jsonify({"error": "invalid_group", "detail": "Runner group is required"}), 400
+
+    database.upsert_runner_profile(
+        name=name, runner_group=runner_group, runner_tags=runner_tags, image=image,
+        cpu_limit=cpu_limit, memory_limit=memory_limit, pids_limit=pids_limit,
+        required_credentials=required_credentials, optional_credentials=optional_credentials,
+        env=env,
+    )
+    database.audit("admin_api", "runner_profile_saved", target=name,
+                   detail={"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image})
+    return jsonify({"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image})
+
+
+@bp.delete("/api/profiles/<name>")
+@require_admin
+def delete_profile(name):
+    name = str(name).strip()
+    if not name:
+        return jsonify({"error": "name_required"}), 400
+    if name == "base":
+        return jsonify({"error": "cannot_delete_default", "detail": "Cannot delete default profile 'base'"}), 400
+    success = database.delete_runner_profile(name)
+    if not success:
+        return jsonify({"error": "not_found", "detail": f"Profile '{name}' not found in database"}), 404
+    database.audit("admin_api", "runner_profile_deleted", target=name)
     return jsonify({"deleted": name})
 
 

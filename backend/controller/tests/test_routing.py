@@ -236,3 +236,58 @@ def test_missing_dynamic_tag_fails_safely(cfg):
     assert isinstance(outcome, Rejection)
     assert outcome.reason == "missing_dynamic_label"
 
+
+def test_tag_to_profile_routes_to_custom_runner_group(cfg):
+    """Admin-configured profile maps custom tags to a specific non-default runner group."""
+    from app.platform_config import Profile, PlatformConfig
+
+    custom_prof = Profile(
+        name="k8s-profile",
+        image="k8s-runner:latest",
+        runner_group="example-build",
+        runner_tags=["kubernetes", "helm"],
+    )
+    custom_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner",
+        group_prefix="dynamic-group-",
+        default_group="",
+        max_runners_total=10,
+        default_max_runners=3,
+        default_min_runners=0,
+        default_profile="base",
+        profiles={"base": cfg.profiles["base"], "k8s-profile": custom_prof},
+        groups=cfg.groups,
+        credentials=cfg.credentials,
+    )
+
+    # Workflow requests only standard self-hosted tags: no group name, no dynamic-group-*
+    outcome = resolve(["self-hosted", "kubernetes", "helm"], custom_cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "example-build"
+    assert outcome.github_group_id == 2
+    assert outcome.profile.name == "k8s-profile"
+
+
+def test_ambiguous_tags_fail_closed(cfg):
+    """When tags match multiple conflicting profiles with no single exact match, fail closed."""
+    from app.platform_config import Profile, PlatformConfig
+
+    prof1 = Profile(name="p1", image="img1", runner_group="example-build", runner_tags=["tag-a"])
+    prof2 = Profile(name="p2", image="img2", runner_group="Default", runner_tags=["tag-a"])
+    ambiguous_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner",
+        group_prefix="dynamic-group-",
+        default_group="",
+        max_runners_total=10,
+        default_max_runners=3,
+        default_min_runners=0,
+        default_profile="base",
+        profiles={"p1": prof1, "p2": prof2},
+        groups=cfg.groups,
+        credentials=cfg.credentials,
+    )
+
+    outcome = resolve(["self-hosted", "tag-a"], ambiguous_cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "ambiguous_profile_match"
+

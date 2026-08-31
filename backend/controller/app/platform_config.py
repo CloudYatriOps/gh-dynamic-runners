@@ -99,6 +99,8 @@ class Profile:
     cpu_limit: float = 1.0
     memory_limit: str = "2g"
     pids_limit: int = 512
+    runner_group: str = "winfo-rg"
+    runner_tags: List[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
