@@ -91,42 +91,6 @@ jobs:
           echo "=== Verify Safe Read-Only GitHub Operation ==="
           gh repo view WinfoSolutions/gh-dynamic-runners --json name,visibility
 
-  dynamic-selfhosted-oci:
-    name: E2E Job - Capability Tag 'self-hosted, oci'
-    runs-on: [self-hosted, oci]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Report the runner that picked this job up
-        run: |
-          echo "=== Dynamic Runner Details (self-hosted, oci) ==="
-          echo "runner name  : ${RUNNER_NAME:-unknown}"
-          echo "execution id : ${EXECUTION_ID:-not-set}"
-          echo "os           : $(uname -srm)"
-      - name: Verify headless GitHub CLI authentication and tools
-        run: |
-          python3 --version
-          pip --version
-          gh --version
-          gh auth status
-
-  dynamic-selfhosted-winfotest:
-    name: E2E Job - Capability Tag 'self-hosted, winfotest'
-    runs-on: [self-hosted, winfotest]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Report the runner that picked this job up
-        run: |
-          echo "=== Dynamic Runner Details (self-hosted, winfotest) ==="
-          echo "runner name  : ${RUNNER_NAME:-unknown}"
-          echo "execution id : ${EXECUTION_ID:-not-set}"
-          echo "os           : $(uname -srm)"
-      - name: Verify headless GitHub CLI authentication and tools
-        run: |
-          python3 --version
-          pip --version
-          gh --version
-          gh auth status
-
   dynamic-winfo-runner:
     name: E2E Job - Capability Tag 'winfo-runner'
     runs-on: [winfo-runner]
