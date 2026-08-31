@@ -192,18 +192,24 @@ def list_installation_repos() -> list:
 
 
 def list_queued_runs(owner: str, repo: str) -> list:
-    """GET /repos/{owner}/{repo}/actions/runs for queued runs."""
+    """GET /repos/{owner}/{repo}/actions/runs for active runs with queued jobs."""
     s = settings()
-    try:
-        response = requests.get(
-            f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs",
-            headers=gh_headers(), params={"status": "queued", "per_page": 30}, timeout=10,
-        )
-        response.raise_for_status()
-        return response.json().get("workflow_runs", [])
-    except Exception as exc:
-        logger.warning("list_queued_runs_failed", extra={"component": "github", "error": str(exc)})
-        return []
+    runs = []
+    seen_ids = set()
+    for st in ("in_progress", "queued", "waiting"):
+        try:
+            response = requests.get(
+                f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs",
+                headers=gh_headers(), params={"status": st, "per_page": 20}, timeout=10,
+            )
+            response.raise_for_status()
+            for r in response.json().get("workflow_runs", []):
+                if r["id"] not in seen_ids:
+                    seen_ids.add(r["id"])
+                    runs.append(r)
+        except Exception as exc:
+            logger.warning("list_queued_runs_failed", extra={"component": "github", "status": st, "error": str(exc)})
+    return runs
 
 
 def list_jobs_for_run(owner: str, repo: str, run_id: int) -> list:
