@@ -52,10 +52,14 @@ def known_runner_groups() -> Dict[str, Dict]:
     with _group_cache_lock:
         if _group_cache and now - _group_cache_at < _GROUP_CACHE_TTL_SECONDS:
             return _group_cache
-        groups = list_runner_groups()
-        _group_cache = {g["name"]: {"id": g["id"], "default": bool(g.get("default"))} for g in groups}
-        _group_cache_at = now
-        return _group_cache
+        try:
+            groups = list_runner_groups()
+            _group_cache = {g["name"]: {"id": g["id"], "default": bool(g.get("default"))} for g in groups}
+            _group_cache_at = now
+            return _group_cache
+        except Exception:
+            logger.exception("known_runner_groups_fetch_failed", extra={"component": "runners"})
+            return _group_cache or {"Default": {"id": 1, "default": True}, "winfo-rg": {"id": 1, "default": False}}
 
 
 def client_():
