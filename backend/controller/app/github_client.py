@@ -182,34 +182,28 @@ def list_installation_repos() -> list:
         except Exception as exc:
             logger.warning("list_org_repos_failed", extra={"component": "github", "error": str(exc)})
 
-    # Ensure the primary repo is always included in polling
+    # Ensure the primary repo is always first in polling
     if s.github_org:
         main_repo = f"{s.github_org}/gh-dynamic-runners"
-        if not any(r.get("full_name") == main_repo for r in repos):
-            repos.append({"full_name": main_repo})
+        repos = [r for r in repos if r.get("full_name") != main_repo]
+        repos.insert(0, {"full_name": main_repo})
 
     return repos
 
 
 def list_queued_runs(owner: str, repo: str) -> list:
-    """GET /repos/{owner}/{repo}/actions/runs for active runs (queued, in_progress, waiting)."""
+    """GET /repos/{owner}/{repo}/actions/runs for queued runs."""
     s = settings()
-    runs = []
-    seen_ids = set()
-    for st in ("queued", "in_progress", "waiting"):
-        try:
-            response = requests.get(
-                f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs",
-                headers=gh_headers(), params={"status": st, "per_page": 30}, timeout=20,
-            )
-            response.raise_for_status()
-            for r in response.json().get("workflow_runs", []):
-                if r["id"] not in seen_ids:
-                    seen_ids.add(r["id"])
-                    runs.append(r)
-        except Exception as exc:
-            logger.warning("list_queued_runs_failed", extra={"component": "github", "status_filter": st, "error": str(exc)})
-    return runs
+    try:
+        response = requests.get(
+            f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs",
+            headers=gh_headers(), params={"status": "queued", "per_page": 30}, timeout=10,
+        )
+        response.raise_for_status()
+        return response.json().get("workflow_runs", [])
+    except Exception as exc:
+        logger.warning("list_queued_runs_failed", extra={"component": "github", "error": str(exc)})
+        return []
 
 
 def list_jobs_for_run(owner: str, repo: str, run_id: int) -> list:
