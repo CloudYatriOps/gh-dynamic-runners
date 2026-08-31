@@ -943,6 +943,7 @@ def list_profiles():
             "pids_limit": p.pids_limit,
             "required_credentials": p.required_credentials,
             "optional_credentials": p.optional_credentials,
+            "is_active": getattr(p, "is_active", True),
         })
     return jsonify({"profiles": result})
 
@@ -955,6 +956,7 @@ def put_profile():
     runner_group = str(body.get("runner_group", "winfo-rg")).strip()
     image = str(body.get("image", "")).strip()
     runner_tags = body.get("runner_tags") or []
+    is_active = bool(body.get("is_active", True))
     if isinstance(runner_tags, str):
         runner_tags = [t.strip() for t in runner_tags.split(",") if t.strip()]
     try:
@@ -981,11 +983,45 @@ def put_profile():
         name=name, runner_group=runner_group, runner_tags=runner_tags, image=image,
         cpu_limit=cpu_limit, memory_limit=memory_limit, pids_limit=pids_limit,
         required_credentials=required_credentials, optional_credentials=optional_credentials,
-        env=env,
+        env=env, is_active=is_active,
     )
     database.audit("admin_api", "runner_profile_saved", target=name,
-                   detail={"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image})
-    return jsonify({"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image})
+                   detail={"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image, "is_active": is_active})
+    return jsonify({"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image, "is_active": is_active})
+
+
+@bp.post("/api/profiles/<name>/toggle")
+@require_admin
+def toggle_profile(name):
+    name = str(name).strip()
+    body = request.get_json(silent=True) or {}
+    is_active = bool(body.get("is_active", True))
+    
+    # Check if profile exists in DB
+    prof = database.get_runner_profile(name)
+    if not prof:
+        # If profile exists in YAML but not in DB, upsert it into DB first
+        cfg = platform()
+        yaml_prof = cfg.profiles.get(name)
+        if not yaml_prof:
+            return jsonify({"error": "not_found", "detail": f"Profile '{name}' not found"}), 404
+        database.upsert_runner_profile(
+            name=name,
+            runner_group=getattr(yaml_prof, "runner_group", "winfo-rg"),
+            runner_tags=getattr(yaml_prof, "runner_tags", ["winfo-runner"]),
+            image=yaml_prof.image,
+            cpu_limit=yaml_prof.cpu_limit,
+            memory_limit=yaml_prof.memory_limit,
+            pids_limit=yaml_prof.pids_limit,
+            required_credentials=yaml_prof.required_credentials,
+            optional_credentials=yaml_prof.optional_credentials,
+            is_active=is_active,
+        )
+    else:
+        database.set_runner_profile_active(name, is_active)
+
+    database.audit("admin_api", "runner_profile_toggled", target=name, detail={"is_active": is_active})
+    return jsonify({"name": name, "is_active": is_active})
 
 
 @bp.delete("/api/profiles/<name>")

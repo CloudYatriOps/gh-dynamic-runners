@@ -447,6 +447,115 @@ def test_meaningful_runner_naming_custom_tags():
     assert len(runner_name) <= 64
 
 
+def test_profile_toggle_enable_disable_rbac(monkeypatch):
+    from flask import Flask
+    from app.api import bp
+    import app.database as db
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    # READ user cannot toggle profile status
+    read_user = {"username": "reader", "role": "read"}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: read_user)
+
+    res_toggle_forbidden = client.post("/api/profiles/test-prof/toggle", json={"is_active": False})
+    assert res_toggle_forbidden.status_code == 403
+
+    # ADMIN user can toggle profile status
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    profiles = {"test-prof": {"name": "test-prof", "is_active": True}}
+    monkeypatch.setattr(db, "get_runner_profile", lambda name: profiles.get(name))
+    monkeypatch.setattr(db, "set_runner_profile_active", lambda name, is_active: profiles.setdefault(name, {}) and profiles[name].update({"is_active": is_active}))
+    monkeypatch.setattr(db, "audit", lambda *args, **kwargs: None)
+
+    res_toggle = client.post("/api/profiles/test-prof/toggle", json={"is_active": False})
+    assert res_toggle.status_code == 200
+    assert profiles["test-prof"]["is_active"] is False
+
+
+def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
+    """Full lifecycle: Admin configures custom tags in DB -> Resolves to correct group -> Generates meaningful runner name."""
+    import re
+    from datetime import datetime, timezone
+    from app.platform_config import PlatformConfig, Profile, Group
+    from app.routing import resolve, Resolution
+    from app.runners import effective_profiles
+
+    # 1. Simulate DB profiles containing custom admin configuration
+    db_profiles = [
+        {
+            "name": "k8s-builder",
+            "runner_group": "production-k8s-rg",
+            "runner_tags": ["k8s", "helm", "arm64"],
+            "image": "ghcr.io/winfosolutions/k8s-runner:latest",
+            "cpu_limit": 4.0,
+            "memory_limit": "8g",
+            "pids_limit": 1024,
+            "required_credentials": ["kubeconfig"],
+            "optional_credentials": [],
+            "is_active": True,
+        }
+    ]
+    monkeypatch.setattr("app.database.list_runner_profiles", lambda: db_profiles)
+
+    base_profiles = {"base": Profile(name="base", image="base-img:latest")}
+    merged_profiles = effective_profiles(base_profiles)
+    assert "k8s-builder" in merged_profiles
+    assert merged_profiles["k8s-builder"].runner_group == "production-k8s-rg"
+
+    # 2. Build platform config with known GitHub runner groups
+    known_groups = {
+        "Default": {"id": 1, "default": True},
+        "production-k8s-rg": {"id": 105, "default": False},
+    }
+    cfg = PlatformConfig(
+        dynamic_label="dynamic-runner",
+        group_prefix="dynamic-group-",
+        default_group="",
+        max_runners_total=20,
+        default_max_runners=5,
+        default_min_runners=0,
+        default_profile="base",
+        profiles=merged_profiles,
+        groups={"production-k8s-rg": Group(name="production-k8s-rg", max_runners=5, min_runners=0, profile="k8s-builder")},
+        credentials={},
+    )
+
+    # 3. User workflow requests only requested runner tags: [self-hosted, k8s, helm, arm64]
+    workflow_labels = ["self-hosted", "k8s", "helm", "arm64"]
+    outcome = resolve(workflow_labels, cfg, known_groups)
+    assert isinstance(outcome, Resolution)
+    assert outcome.group.name == "production-k8s-rg"
+    assert outcome.github_group_id == 105
+    assert outcome.profile.name == "k8s-builder"
+    assert outcome.profile.image == "ghcr.io/winfosolutions/k8s-runner:latest"
+
+    # 4. Meaningful runner name calculation
+    actor = "kparmar-admin"
+    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor)[:14].lower()
+    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", outcome.group.name)[:14].lower()
+    filtered_tags = [
+        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
+        for l in workflow_labels
+        if l and l not in ("dynamic-group-production-k8s-rg", "self-hosted", "base")
+    ]
+    tag_str = "-".join(sorted(set(filtered_tags)))
+    sanitized_tags = (tag_str[:18]).lower()
+    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    runner_name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+
+    assert "kparmar-admin" in runner_name
+    assert "production-k8s" in runner_name
+    assert "arm64-helm-k8s" in runner_name
+    assert "base" not in runner_name
+    assert len(runner_name) <= 64
+
+
+
 
 
 

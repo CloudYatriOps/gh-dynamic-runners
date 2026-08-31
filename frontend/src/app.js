@@ -264,14 +264,18 @@ views.config = async () => {
   if (configActiveTab === 'profiles') {
     const profilesTable = table([
       { label: 'Profile Name', key: 'name', render: (p) => `<strong>${esc(p.name)}</strong>` },
+      { label: 'Status', key: 'is_active', render: (p) => `<span class="pill ${p.is_active !== false ? 'pill-ok' : 'pill-warn'}">${p.is_active !== false ? 'Active' : 'Disabled'}</span>` },
       { label: 'Target Runner Group', key: 'runner_group', render: (p) => `<span class="pill pill-run">${esc(p.runner_group || 'winfo-rg')}</span>` },
       { label: 'Workflow Tags', key: 'runner_tags', render: (p) => (p.runner_tags && p.runner_tags.length) ? p.runner_tags.map((t) => `<span class="tag-pill">${esc(t)}</span>`).join(' ') : '<span class="tag-pill">winfo-runner</span>' },
       { label: 'Container Image', key: 'image', render: (p) => `<span class="mono">${esc(p.image)}</span>` },
       { label: 'Resources', key: 'cpu_limit', render: (p) => `${p.cpu_limit} CPU · ${esc(p.memory_limit || '2g')}` },
       { label: 'Required Credentials', key: 'required_credentials', render: (p) => (p.required_credentials && p.required_credentials.length) ? p.required_credentials.join(', ') : '<span class="muted">none</span>' },
       { label: 'Actions', key: 'name', render: (p) => isAdmin ? `
-        <button type="button" class="ghost btn-sm edit-profile-btn" data-name="${esc(p.name)}" data-group="${esc(p.runner_group || 'winfo-rg')}" data-tags="${esc((p.runner_tags || []).join(', '))}" data-image="${esc(p.image)}" data-cpu="${esc(p.cpu_limit)}" data-mem="${esc(p.memory_limit)}" data-creds="${esc((p.required_credentials || []).join(', '))}">Edit</button>
-        ${p.name !== 'base' ? `<button type="button" class="danger btn-sm delete-profile-btn" data-name="${esc(p.name)}">Delete</button>` : ''}
+        <div style="display:flex; gap:0.4rem;">
+          <button type="button" class="ghost btn-sm edit-profile-btn" data-name="${esc(p.name)}" data-group="${esc(p.runner_group || 'winfo-rg')}" data-tags="${esc((p.runner_tags || []).join(', '))}" data-image="${esc(p.image)}" data-cpu="${esc(p.cpu_limit)}" data-mem="${esc(p.memory_limit)}" data-creds="${esc((p.required_credentials || []).join(', '))}" data-active="${p.is_active !== false}">Edit</button>
+          <button type="button" class="ghost btn-sm toggle-profile-btn" data-name="${esc(p.name)}" data-active="${p.is_active !== false}">${p.is_active !== false ? 'Disable' : 'Enable'}</button>
+          ${p.name !== 'base' ? `<button type="button" class="danger btn-sm delete-profile-btn" data-name="${esc(p.name)}">Delete</button>` : ''}
+        </div>
       ` : '<span class="muted small">Read-only</span>' },
     ], profilesList);
 
@@ -312,6 +316,12 @@ views.config = async () => {
         <div class="field-group">
           <label for="prof-creds">Required Credentials (comma-separated names e.g. oci, aws)</label>
           <input id="prof-creds" name="required_credentials" placeholder="oci">
+        </div>
+        <div class="field-group">
+          <label class="radio-label">
+            <input type="checkbox" id="prof-active" name="is_active" checked>
+            Enable Runner Profile & Tags for Workflows
+          </label>
         </div>
         <div class="form-actions">
           <button class="primary" type="submit">Save Runner Profile</button>
@@ -1013,8 +1023,26 @@ document.addEventListener('click', async (event) => {
       $('#prof-cpu').value = editProfBtn.dataset.cpu || '1.0';
       $('#prof-mem').value = editProfBtn.dataset.mem || '2g';
       $('#prof-creds').value = editProfBtn.dataset.creds || '';
+      if ($('#prof-active')) $('#prof-active').checked = editProfBtn.dataset.active !== 'false';
       $('#profile-form-title').textContent = `Edit Runner Profile: ${editProfBtn.dataset.name}`;
       form.scrollIntoView({ behavior: 'smooth' });
+    }
+    return;
+  }
+
+  // Toggle Profile Enable/Disable button
+  const toggleProfBtn = event.target.closest('.toggle-profile-btn');
+  if (toggleProfBtn) {
+    const name = toggleProfBtn.dataset.name;
+    const currentActive = toggleProfBtn.dataset.active === 'true';
+    try {
+      await api(`/api/profiles/${encodeURIComponent(name)}/toggle`, {
+        method: 'POST',
+        body: JSON.stringify({ is_active: !currentActive }),
+      });
+      render('config');
+    } catch (err) {
+      alert(err.message);
     }
     return;
   }
@@ -1028,6 +1056,7 @@ document.addEventListener('click', async (event) => {
       $('#prof-group').value = 'winfo-rg';
       $('#prof-cpu').value = '1.0';
       $('#prof-mem').value = '2g';
+      if ($('#prof-active')) $('#prof-active').checked = true;
     }
     return;
   }
@@ -1264,6 +1293,7 @@ document.addEventListener('submit', async (event) => {
     const cpu_limit = Number($('#prof-cpu').value);
     const memory_limit = $('#prof-mem').value.trim();
     const required_credentials = $('#prof-creds').value.split(',').map((c) => c.trim()).filter(Boolean);
+    const is_active = $('#prof-active') ? $('#prof-active').checked : true;
 
     try {
       await api('/api/profiles', {
@@ -1271,6 +1301,7 @@ document.addEventListener('submit', async (event) => {
         body: JSON.stringify({
           name, runner_group, runner_tags, image, cpu_limit, memory_limit,
           required_credentials, optional_credentials: [], pids_limit: 512,
+          is_active,
         }),
       });
       msg.className = 'msg ok';

@@ -180,6 +180,9 @@ MIGRATIONS: List[tuple] = [
     );
     CREATE INDEX IF NOT EXISTS runner_profiles_group_idx ON runner_profiles (runner_group);
     """),
+    (5, "runner profile active flag for dynamic enablement", """
+    ALTER TABLE runner_profiles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+    """),
 ]
 
 
@@ -983,7 +986,7 @@ def list_runner_profiles() -> List[Dict]:
         return []
     try:
         with cursor() as cur:
-            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, created_at, updated_at FROM runner_profiles ORDER BY name")
+            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, created_at, updated_at FROM runner_profiles ORDER BY name")
             rows = []
             for r in cur.fetchall():
                 row = dict(r)
@@ -1000,6 +1003,7 @@ def list_runner_profiles() -> List[Dict]:
                     try: row["env"] = json.loads(row["env"])
                     except Exception: row["env"] = {}
                 row["cpu_limit"] = float(row.get("cpu_limit") or 1.0)
+                row["is_active"] = bool(row.get("is_active", True))
                 rows.append(row)
             return rows
     except Exception:
@@ -1012,7 +1016,7 @@ def get_runner_profile(name: str) -> Optional[Dict]:
         return None
     try:
         with cursor() as cur:
-            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, created_at, updated_at FROM runner_profiles WHERE name = %s", (name,))
+            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, created_at, updated_at FROM runner_profiles WHERE name = %s", (name,))
             r = cur.fetchone()
             if not r:
                 return None
@@ -1030,6 +1034,7 @@ def get_runner_profile(name: str) -> Optional[Dict]:
                 try: row["env"] = json.loads(row["env"])
                 except Exception: row["env"] = {}
             row["cpu_limit"] = float(row.get("cpu_limit") or 1.0)
+            row["is_active"] = bool(row.get("is_active", True))
             return row
     except Exception:
         logger.exception("runner_profile_get_failed", extra={"component": "database"})
@@ -1040,14 +1045,15 @@ def upsert_runner_profile(name: str, runner_group: str, runner_tags: List[str], 
                           cpu_limit: float = 1.0, memory_limit: str = "2g", pids_limit: int = 512,
                           required_credentials: Optional[List[str]] = None,
                           optional_credentials: Optional[List[str]] = None,
-                          env: Optional[Dict] = None) -> None:
+                          env: Optional[Dict] = None,
+                          is_active: bool = True) -> None:
     if not available():
         return
     with cursor(commit=True) as cur:
         cur.execute(
             """
-            INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+            INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
             ON CONFLICT (name) DO UPDATE SET
                 runner_group = EXCLUDED.runner_group,
                 runner_tags = EXCLUDED.runner_tags,
@@ -1058,6 +1064,7 @@ def upsert_runner_profile(name: str, runner_group: str, runner_tags: List[str], 
                 required_credentials = EXCLUDED.required_credentials,
                 optional_credentials = EXCLUDED.optional_credentials,
                 env = EXCLUDED.env,
+                is_active = EXCLUDED.is_active,
                 updated_at = now()
             """,
             (
@@ -1066,8 +1073,17 @@ def upsert_runner_profile(name: str, runner_group: str, runner_tags: List[str], 
                 json.dumps(required_credentials or []),
                 json.dumps(optional_credentials or []),
                 json.dumps(env or {}),
+                is_active,
             ),
         )
+
+
+def set_runner_profile_active(name: str, is_active: bool) -> bool:
+    if not available() or not name:
+        return False
+    with cursor(commit=True) as cur:
+        cur.execute("UPDATE runner_profiles SET is_active = %s, updated_at = now() WHERE name = %s", (is_active, name))
+        return (cur.rowcount or 0) > 0
 
 
 def delete_runner_profile(name: str) -> bool:
@@ -1076,3 +1092,4 @@ def delete_runner_profile(name: str) -> bool:
     with cursor(commit=True) as cur:
         cur.execute("DELETE FROM runner_profiles WHERE name = %s", (name,))
         return (cur.rowcount or 0) > 0
+

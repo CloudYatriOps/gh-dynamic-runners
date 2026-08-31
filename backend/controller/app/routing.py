@@ -96,6 +96,8 @@ def resolve(
     matched_profile = None
     matching_profiles = []
     for prof in cfg.profiles.values():
+        if not getattr(prof, "is_active", True):
+            continue
         p_tags = getattr(prof, "runner_tags", None) or []
         if p_tags and set(p_tags).issubset(user_tags):
             matching_profiles.append(prof)
@@ -110,18 +112,15 @@ def resolve(
             return Rejection("ambiguous_profile_match", {"matching": [p.name for p in matching_profiles], "labels": labels})
 
     if not matched_profile and cfg.dynamic_label not in labels:
-        return Rejection("missing_dynamic_label")
+        return Rejection("missing_dynamic_label", {"requested_tags": list(user_tags), "expected_dynamic_label": cfg.dynamic_label})
 
     requested = _requested_group_name(labels, cfg.group_prefix)
     if requested:
         group_name = requested
     elif matched_profile and getattr(matched_profile, "runner_group", None) and matched_profile.runner_group in known_groups:
         group_name = matched_profile.runner_group
-    elif cfg.default_group:
+    elif cfg.default_group and cfg.default_group in known_groups:
         group_name = cfg.default_group
-    elif "winfo-rg" in known_groups and (cfg.dynamic_label == "winfo-runner" or "winfo-runner" in labels):
-        # Deterministically map configured winfo-runner tags to winfo-rg
-        group_name = "winfo-rg"
     else:
         fallback = next((name for name, g in known_groups.items() if g.get("default")), None)
         if not fallback:

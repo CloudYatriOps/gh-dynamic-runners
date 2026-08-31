@@ -163,6 +163,7 @@ def effective_profiles(base_profiles: Dict[str, Profile]) -> Dict[str, Profile]:
             pids_limit=int(row.get("pids_limit") or 512),
             runner_group=str(row.get("runner_group") or "winfo-rg"),
             runner_tags=list(row.get("runner_tags") or []),
+            is_active=bool(row.get("is_active", True)),
         )
     return result
 

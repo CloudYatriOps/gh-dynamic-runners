@@ -237,6 +237,35 @@ def test_missing_dynamic_tag_fails_safely(cfg):
     assert outcome.reason == "missing_dynamic_label"
 
 
+def test_disabled_profile_is_skipped_and_fails_safely(cfg):
+    """When a profile is disabled by the admin, requesting its tags fails closed."""
+    from app.platform_config import Profile, PlatformConfig
+
+    disabled_prof = Profile(
+        name="disabled-profile",
+        image="img:latest",
+        runner_group="example-build",
+        runner_tags=["disabled-tag"],
+        is_active=False,
+    )
+    test_cfg = PlatformConfig(
+        dynamic_label="dynamic-runner",
+        group_prefix="dynamic-group-",
+        default_group="",
+        max_runners_total=10,
+        default_max_runners=3,
+        default_min_runners=0,
+        default_profile="base",
+        profiles={"base": cfg.profiles["base"], "disabled-profile": disabled_prof},
+        groups=cfg.groups,
+        credentials=cfg.credentials,
+    )
+
+    outcome = resolve(["self-hosted", "disabled-tag"], test_cfg, KNOWN_GROUPS)
+    assert isinstance(outcome, Rejection)
+    assert outcome.reason == "missing_dynamic_label"
+
+
 def test_tag_to_profile_routes_to_custom_runner_group(cfg):
     """Admin-configured profile maps custom tags to a specific non-default runner group."""
     from app.platform_config import Profile, PlatformConfig
@@ -290,4 +319,5 @@ def test_ambiguous_tags_fail_closed(cfg):
     outcome = resolve(["self-hosted", "tag-a"], ambiguous_cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Rejection)
     assert outcome.reason == "ambiguous_profile_match"
+
 

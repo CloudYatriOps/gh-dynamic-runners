@@ -101,6 +101,7 @@ class Profile:
     pids_limit: int = 512
     runner_group: str = "winfo-rg"
     runner_tags: List[str] = field(default_factory=list)
+    is_active: bool = True
 
 
 @dataclass(frozen=True)
