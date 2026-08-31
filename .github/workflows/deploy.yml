@@ -126,6 +126,8 @@ jobs:
       - name: Build and start controller and frontend
         working-directory: ${{ env.DEPLOY_ROOT }}
         run: |
+          docker ps -q --filter "label=gh-dynamic-runner.managed=true" | xargs -r docker rm -f || true
+          docker ps -q --filter "name=winfo-rg" | xargs -r docker rm -f || true
           docker container prune -f --filter "label=gh-dynamic-runner.managed=true" || true
           docker container prune -f --filter "label=com.winfosolutions.runner.managed=true" || true
           export DOCKER_SOCK_GID="$(stat -c '%g' /var/run/docker.sock)"

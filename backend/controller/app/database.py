@@ -227,11 +227,11 @@ MIGRATIONS: List[tuple] = [
     WHERE name = 'base';
     """),
     (9, "increase winfo-rg capacity to 20 and add tag aliases", """
-    INSERT INTO capacity_overrides (target_type, target_name, max_runners, updated_at)
+    INSERT INTO capacity_overrides (scope, min_runners, max_runners, updated_at)
     VALUES 
-        ('group', 'winfo-rg', 20, now()),
-        ('global', 'global', 20, now())
-    ON CONFLICT (target_type, target_name) DO UPDATE SET
+        ('winfo-rg', 0, 20, now()),
+        ('global', 0, 20, now())
+    ON CONFLICT (scope) DO UPDATE SET
         max_runners = 20,
         updated_at = now();
 
