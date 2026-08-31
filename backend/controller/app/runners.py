@@ -16,7 +16,7 @@ import docker
 from docker.errors import DockerException
 
 from app import database, execution_log
-from app.github_client import delete_org_runner, generate_jit_config, list_org_runners, list_runner_groups
+from app.github_client import api_token, delete_org_runner, generate_jit_config, list_org_runners, list_runner_groups
 from app.metrics import ACTIVE, RUNNERS_STARTED, START_TIME
 from app.platform_config import Credential, PlatformConfig, Profile, logger, platform, settings
 from app.routing import Rejection, labels_from_job, plan_credentials, resolve
@@ -332,9 +332,17 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     combined_labels = list(dict.fromkeys(list(labels) + prof_tags))
     jit = generate_jit_config(name, github_group_id, combined_labels)
 
+    gh_cli_token = ""
+    try:
+        gh_cli_token = api_token()
+    except Exception:
+        pass
+
     environment = {
         "JIT_CONFIG": jit["encoded_jit_config"],
         "EXECUTION_ID": execution_id,
+        "GH_TOKEN": gh_cli_token,
+        "GITHUB_TOKEN": gh_cli_token,
         **cred_env,
     }
 

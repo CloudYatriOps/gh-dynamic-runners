@@ -131,6 +131,7 @@ jobs:
           docker container prune -f --filter "label=com.winfosolutions.runner.managed=true" || true
           export DOCKER_SOCK_GID="$(stat -c '%g' /var/run/docker.sock)"
           docker compose -f infra/docker/docker-compose.yml up -d --build controller frontend
+          docker build -t ghcr.io/winfosolutions/gh-runner-base:latest runner/image/base/
 
       - name: Verify health and report deployment
         working-directory: ${{ env.DEPLOY_ROOT }}

@@ -823,6 +823,76 @@ def test_no_github_webhook_endpoint_exposed():
     assert res_post.status_code == 404
 
 
+def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
+    """Verify short-lived GH_TOKEN/GITHUB_TOKEN is injected for headless CLI auth without persistence."""
+    from app.runners import start_runner
+    import app.database as db
+    import app.runners as rn
+    import app.github_client as gh_client
+
+    recorded_executions = []
+    monkeypatch.setattr(db, "record_execution", lambda **kwargs: recorded_executions.append(kwargs))
+    monkeypatch.setattr(db, "available", lambda: True)
+    monkeypatch.setattr(db, "list_credential_configs", lambda: [])
+    monkeypatch.setattr(db, "list_runner_profiles", lambda: [{
+        "name": "oci-runner",
+        "runner_group": "winfo-rg",
+        "runner_tags": ["oci"],
+        "image": "ghcr.io/winfosolutions/gh-runner-base:latest",
+        "cpu_limit": 1.0,
+        "memory_limit": "2g",
+        "pids_limit": 512,
+        "required_credentials": [],
+        "optional_credentials": [],
+        "env": {},
+        "is_active": True,
+    }])
+    monkeypatch.setattr(db, "get_capacity_overrides", lambda: {})
+    monkeypatch.setattr(rn, "api_token", lambda: "ghs_test_shortlived_app_token_12345")
+    monkeypatch.setattr(rn, "managed_containers", lambda: [])
+    monkeypatch.setattr(rn, "known_runner_groups", lambda: {"winfo-rg": {"id": 4, "default": False}})
+    monkeypatch.setattr(rn, "generate_jit_config", lambda name, gid, labels: {"encoded_jit_config": "fake_jit_blob"})
+
+    captured_env = {}
+    class FakeContainers:
+        def list(self, **kwargs):
+            return []
+        def run(self, *args, **kwargs):
+            captured_env.update(kwargs.get("environment", {}))
+            class FakeContainer:
+                id = "cid-gh-token-test"
+                name = kwargs.get("name")
+            return FakeContainer()
+
+    class FakeClient:
+        containers = FakeContainers()
+        images = type("Images", (), {"get": lambda self, name: None, "pull": lambda self, name: None})()
+
+    monkeypatch.setattr(rn, "client_", lambda: FakeClient())
+
+    job_payload = {
+        "id": 123456,
+        "run_id": 654321,
+        "name": "headless-gh-job",
+        "labels": ["self-hosted", "oci"],
+        "triggering_actor": {"login": "testuser"},
+    }
+
+    res = start_runner(job_payload, delivery="deliv-999", repository="WinfoSolutions/gh-dynamic-runners")
+    assert res.get("started") is not False
+
+    # 1. Environment in Docker container MUST contain GH_TOKEN and GITHUB_TOKEN for headless gh CLI auth
+    assert captured_env.get("GH_TOKEN") == "ghs_test_shortlived_app_token_12345"
+    assert captured_env.get("GITHUB_TOKEN") == "ghs_test_shortlived_app_token_12345"
+
+    # 2. GH_TOKEN / GITHUB_TOKEN MUST NOT be persisted into database execution records
+    assert len(recorded_executions) == 1
+    exec_record = recorded_executions[0]
+    for key, val in exec_record.items():
+        assert "ghs_test_shortlived_app_token_12345" not in str(val)
+        assert key not in ("GH_TOKEN", "GITHUB_TOKEN", "token")
+
+
 
 
 

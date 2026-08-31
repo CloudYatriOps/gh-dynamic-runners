@@ -14,4 +14,11 @@ set -euo pipefail
 : "${JIT_CONFIG:?required}"
 
 cd /home/runner/actions-runner
+
+# Inject short-lived GH_TOKEN / GITHUB_TOKEN into runner .env so steps access gh headlessly
+if [ -n "${GH_TOKEN:-}" ]; then
+  echo "GH_TOKEN=${GH_TOKEN}" >> /home/runner/actions-runner/.env
+  echo "GITHUB_TOKEN=${GH_TOKEN}" >> /home/runner/actions-runner/.env
+fi
+
 exec ./run.sh --jitconfig "$JIT_CONFIG"
