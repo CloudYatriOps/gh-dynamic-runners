@@ -575,6 +575,7 @@ def reaper() -> None:
     while not stop_event.wait(interval):
         try:
             reap_once()
+            reconcile_offline_runners()
             refresh_metrics()
         except Exception:
             logger.exception("reaper_cycle_failed", extra={"component": "cleanup"})
