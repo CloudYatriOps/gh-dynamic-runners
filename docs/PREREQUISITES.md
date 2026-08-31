@@ -20,25 +20,9 @@ This project spans two machines with different roles:
    group GitHub itself reports as `default: true` at request time and places
    runners there. `docs/GITHUB_APP.md` §3 explains the mechanism.
 3. GitHub App installed on the organisation with organisation permission
-   **Self-hosted runners: Read and write** (only that - no Contents,
-   Packages, Administration or Members access). Full checklist including
-   exact endpoints called: `docs/GITHUB_APP.md`.
-4. Webhook configured **on the GitHub App itself**, not a separate
-   organisation webhook. Subscribe to **Workflow job** only. Payload URL:
-   `https://<controller-host>/github/webhook`.
-5. Six repository secrets set (`docs/GITHUB_APP.md` §4): the App's
-   ID/installation ID/private key, the webhook secret, the database
-   password, and the admin API token. Never guessed, never invented - each
-   comes from an actual GitHub-side value or `openssl rand -hex 32`.
-6. Public DNS and trusted TLS certificate for the webhook URL. GitHub must
-   be able to reach TCP 443 on `winfodevops01`.
-7. Docker and Docker Compose on `winfodevops01`. Not required on the
-   development machine.
-8. Application workflows request the dynamic runner with
-   `runs-on: [self-hosted, winfo-runner]` - see `docs/CONFIGURATION.md`.
-   Adding a second group later needs a config change, never a Python one.
-
-Runner groups are a GitHub access-control boundary the controller only ever
-reads (`GET /orgs/{org}/actions/runner-groups`) - it never creates one, so
-step 2 must happen in GitHub before any workflow using `winfo-runner` can
-succeed.
+   **Self-hosted runners: Read and write** and **Actions: Read**.
+4. Repository secrets set in GitHub Actions (`docs/GITHUB_APP.md`): the App's
+   ID, installation ID, private key PEM, database password, and admin API token.
+5. Docker and Docker Compose on `winfodevops01`.
+6. Application workflows request dynamic runners using configured capability tags
+   such as `runs-on: [oci-dyn]`, `[winfotest-dyn]`, or `[winfo-runner]`.

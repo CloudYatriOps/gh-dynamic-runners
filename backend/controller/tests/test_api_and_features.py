@@ -1091,6 +1091,74 @@ def test_cleanup_stale_storage_conservative(monkeypatch):
     assert c_stopped_stale.removed is True
 
 
+def test_runner_name_actor_preservation_productit_winfo():
+    """Verify productit-winfo is never truncated to productit-winf across multiple capability tags."""
+    from app.runners import generate_runner_name
+
+    actor = "productit-winfo"
+    group = "winfo-rg"
+    ts = "20260831-152234"
+
+    # Test standard capability tags
+    for tag in ["oci", "oci-dyn", "winfotest", "winfotest-dyn", "winfo-runner", "custom-infra-tag"]:
+        name = generate_runner_name(actor=actor, group_name=group, capability_tag=tag, timestamp_str=ts)
+        assert name.startswith("productit-winfo-"), f"Actor was truncated in name: {name}"
+        assert "productit-winf-" not in name
+        assert len(name) <= 64
+        assert name.endswith(f"-{ts}")
+
+    # Test long capability tag with boundary enforcement
+    long_tag = "extremely-long-capability-tag-name-for-specialized-hardware"
+    name_long = generate_runner_name(actor=actor, group_name=group, capability_tag=long_tag, timestamp_str=ts)
+    assert name_long.startswith("productit-winfo-"), f"Actor must be preserved even with long tag: {name_long}"
+    assert len(name_long) <= 64
+
+
+def test_queued_job_routing_matrix_with_configured_and_unconfigured_tags(monkeypatch):
+    """Verify full matrix:
+    1. Queued job with configured tag -> resolves to configured profile & runner group
+    2. Queued job without configured tag -> rejected (no runner created)
+    3. Queued job with disabled profile -> rejected (no runner created)
+    4. Queued job with multiple labels -> resolves matching active profile
+    """
+    from app.routing import resolve, labels_from_job, Rejection
+    from app.platform_config import PlatformConfig, Profile, Group
+
+    profiles = {
+        "oci": Profile(name="oci", image="img-oci", runner_group="winfo-rg", runner_tags=["oci", "oci-dyn"], is_active=True),
+        "winfotest": Profile(name="winfotest", image="img-test", runner_group="winfo-rg", runner_tags=["winfotest-dyn"], is_active=True),
+        "disabled-prof": Profile(name="disabled-prof", image="img-dis", runner_group="winfo-rg", runner_tags=["dis-dyn"], is_active=False),
+    }
+    groups = {"winfo-rg": Group(name="winfo-rg", max_runners=10, min_runners=0, profile="oci")}
+    cfg = PlatformConfig(
+        dynamic_label="dynamic", group_prefix="dynamic-group-",
+        default_group="winfo-rg", max_runners_total=10,
+        default_max_runners=10, default_min_runners=0,
+        default_profile="oci", profiles=profiles,
+        groups=groups, credentials={},
+    )
+    known_groups = {"winfo-rg": {"id": 1, "default": False}}
+
+    # 1. Configured active tag [oci-dyn] -> OK
+    res1 = resolve(["self-hosted", "oci-dyn"], cfg, known_groups)
+    assert not isinstance(res1, Rejection)
+    assert res1.profile.name == "oci"
+    assert res1.group.name == "winfo-rg"
+
+    # 2. Unconfigured tag [unknown-tag] -> Rejection
+    res2 = resolve(["self-hosted", "unknown-tag"], cfg, known_groups)
+    assert isinstance(res2, Rejection)
+    assert res2.reason == "no_matching_capability_tag"
+
+    # 3. Disabled profile tag [dis-dyn] -> Rejection
+    res3 = resolve(["self-hosted", "dis-dyn"], cfg, known_groups)
+    assert isinstance(res3, Rejection)
+
+    # 4. Only generic labels without capability tag -> Rejection
+    res4 = resolve(["self-hosted", "linux", "x64"], cfg, known_groups)
+    assert isinstance(res4, Rejection)
+
+
 
 
 

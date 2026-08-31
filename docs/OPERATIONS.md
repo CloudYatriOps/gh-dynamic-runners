@@ -14,14 +14,14 @@ direct host access is for emergencies.
 
 | Task | How |
 |---|---|
-| Deploy or update the platform | run `.github/workflows/deploy.yml` (or push to `main`) |
-| Inspect the host read-only | run `.github/workflows/remote-discovery.yml`, download the artifact |
-| Rebuild runner images | run `.github/workflows/build-runner-images.yml`; images land in GHCR and the job summary reports their size |
-| Change runner capacity | Configuration tab in the console, or `PUT /api/capacity` |
-| Change idle cleanup | Cleanup tab, or `PUT /api/schedules` |
-| Run cleanup immediately | Cleanup tab "Run cleanup now", or `POST /api/cleanup/run` |
-| Add a runner group | create the group in GitHub, grant repo access, use both `runs-on.group: <name>` and the `dynamic-group-<name>` label. No code or config change needed - see `docs/adr/0002-runner-group-routing.md`. |
-| Tune a group's capacity/profile | add an entry under `groups:` in `config/runners.yml` on the host, then redeploy |
+| Deploy or update the platform | Run `.github/workflows/deploy.yml` (or push to `main`) |
+| Rebuild runner images | Run `.github/workflows/build-runner-images.yml`; images land in GHCR |
+| Temporary Pause / Resume | Admin Console top banner, or `POST /api/platform/provisioning/pause` |
+| Prune Stale Storage / Images | Admin Console Storage widget, or `POST /api/platform/storage/cleanup` |
+| Manage Profiles & Capability Tags | Profiles tab in Admin Console, or `PUT /api/profiles` |
+| Manage Host Credential Mounts | Credentials tab in Admin Console, or `PUT /api/credentials` |
+| Change runner capacity | Configuration tab in Admin Console, or `PUT /api/capacity` |
+| Change idle cleanup schedules | Cleanup tab in Admin Console, or `PUT /api/schedules` |
 
 ## Containers
 
@@ -31,11 +31,11 @@ direct host access is for emergencies.
 
 ## Execution logs
 
-Per-execution, classified, redacted, under `LOG_HOST_PATH`:
+Per-execution, classified, redacted, under `LOG_DIR`:
 
 ```
 executions/YYYY/MM/DD/<execution_id>/
-  metadata.json  webhook.log  provisioning.log  runner.log  cleanup.log
+  metadata.json  provisioning.log  runner.log  cleanup.log
 ```
 
 Viewable in the console's Executions tab, or via

@@ -44,23 +44,6 @@ The workflow is idempotent — first run creates, later runs update:
 Nothing in the workflow deletes a volume, drops a schema, or prunes Docker
 resources.
 
-Install the NGINX server block from `infra/nginx/`, replace the hostname and
-configure TLS. Then create the GitHub App's webhook (see
-`docs/PREREQUISITES.md`).
+Configure the NGINX server block from `infra/nginx/runner-controller.conf` with TLS termination on your custom domain.
 
-Run `.github/workflows/e2e-dynamic-runner.yml` - `runs-on: [self-hosted,
-winfo-runner]`, the real production workflow shape - and confirm the
-temporary runner appears in `winfo-rg` and disappears after completion.
-`e2e-second-group.yml` proves the multi-group mechanism for whenever a
-second group is actually added; it doesn't need to pass for this deploy.
-See `docs/CONFIGURATION.md`.
-
-## Remote discovery (no SSH)
-
-`.github/workflows/remote-discovery.yml` runs
-`infra/scripts/discover-runtime-host.sh` on the same bootstrap runner and
-uploads the output as a workflow artifact — Docker/Compose versions,
-existing containers/images/volumes/networks, listening ports, disk/memory,
-and which credential directories are present under `/home/oci`. Read-only;
-nothing is modified. Trigger it manually from the Actions tab whenever you
-need current state without touching the host directly.
+Run `.github/workflows/e2e-dynamic-runner.yml` to execute end-to-end testing across capability tags (`oci-dyn`, `winfotest-dyn`, `winfo-runner`), confirming that ephemeral runners are created in `winfo-rg`, credentials mounted as read-only, and containers reaped upon completion.

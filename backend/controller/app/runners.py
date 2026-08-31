@@ -190,10 +190,10 @@ def generate_runner_name(
     """Build a deterministic, clean, human-readable runner name fitting within GitHub's 64-char limit.
 
     Format: <actor>-<group>-<tag>-<timestamp>
-    Example: productit-winfo-winfo-rg-oci-20260831-144350
+    Example: productit-winfo-winfo-rg-oci-dyn-20260831-152234
 
     Rules:
-    - Never arbitrarily truncate actor (e.g. preserves productit-winfo completely when it fits).
+    - Never truncate meaningful actor values (e.g. preserves productit-winfo completely).
     - If total length > 64 chars, dynamically shorten lower-priority components first (tag, then group, then actor).
     - Preserves timestamp for uniqueness.
     """
@@ -206,17 +206,25 @@ def generate_runner_name(
     if len(full_name) <= max_len:
         return full_name
 
-    fixed_overhead = len(ts) + 3
-    available = max_len - fixed_overhead
+    fixed_overhead = len(ts) + 3  # 3 hyphens
+    available = max(10, max_len - fixed_overhead)
 
-    tag_budget = max(3, available - len(clean_actor) - min(len(clean_group), 10))
-    short_tag = clean_tag[:tag_budget]
-    group_budget = max(4, available - len(clean_actor) - len(short_tag))
-    short_group = clean_group[:group_budget]
-    actor_budget = max(8, available - len(short_group) - len(short_tag))
-    short_actor = clean_actor[:actor_budget]
+    # Priority 1: Preserve full actor if possible
+    actor_len = min(len(clean_actor), max(len(clean_actor), available - 10))
+    if actor_len > available - 8:
+        actor_len = max(8, available - 8)
+    short_actor = clean_actor[:actor_len]
 
-    return f"{short_actor}-{short_group}-{short_tag}-{ts}"[:max_len]
+    # Priority 2: Allocate remaining space between group and tag
+    remaining = max(2, available - len(short_actor))
+    group_len = min(len(clean_group), max(4, remaining // 2))
+    short_group = clean_group[:group_len]
+
+    tag_len = min(len(clean_tag), max(2, available - len(short_actor) - len(short_group)))
+    short_tag = clean_tag[:tag_len]
+
+    res = f"{short_actor}-{short_group}-{short_tag}-{ts}"
+    return res[:max_len]
 
 
 def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optional[Dict] = None) -> Dict:

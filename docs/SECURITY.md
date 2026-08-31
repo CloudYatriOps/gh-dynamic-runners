@@ -3,9 +3,9 @@
 ## Trust boundaries
 
 ```
-Controller container    <- trusted. Holds the GitHub App key, the webhook
-                            secret, the database password, and the Docker
-                            socket (needs it to create runner containers).
+Controller container    <- trusted. Holds the GitHub App key, the database
+                            password, and the Docker socket (needs it to create
+                            runner containers). Outbound polling only.
 
 Dynamic runner container <- NOT trusted. Runs arbitrary workflow code. Gets
                             no Docker socket, no admin API token, no
@@ -19,9 +19,7 @@ Frontend container       <- serves static files and proxies /api with the
 
 ## What's enforced today
 
-- **Webhook**: HMAC-SHA256 verified before the body is parsed
-  (`app/webhook.py::verify_signature`); invalid or missing signatures get a
-  401 with nothing echoed back.
+- **Outbound-Only Polling**: The controller polls GitHub APIs outbound using GitHub App installation tokens, eliminating all inbound webhook attack surfaces.
 - **Role-Aware Password Expiration Policy**:
   - **ADMIN Accounts**: Passwords expire every 1 hour (`password_expires_at = now() + 3600s`). Upon expiration, the administrator must change their password via the UI, self-service SMTP reset, or the break-glass recovery CLI.
   - **READ and AUDIT Accounts**: Passwords do not expire automatically (`password_expires_at = NULL`). They remain valid indefinitely unless an administrator explicitly enables `force_reset=true`.
