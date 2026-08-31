@@ -64,38 +64,32 @@ def poll_once() -> dict:
                 existing = database.find_execution_by_job(job_id) if job_id else None
                 if existing:
                     state = existing.get("state")
-                    if state in ("running", "completed"):
-                        continue  # already active or finished
-                    if state == "provisioning":
-                        retries = int(existing.get("retry_count") or 0)
-                        container_id = existing.get("container_id")
-                        now_ts = time.time()
-                        queued_ts = None
-                        if existing.get("created_at"):
-                            try:
-                                queued_ts = existing["created_at"].timestamp()
-                            except Exception:
-                                pass
+                    if state == "completed":
+                        continue
 
-                        container_active = False
-                        if container_id:
-                            try:
-                                c = client_().containers.get(container_id)
-                                container_active = c.status in ("running", "created", "restarting")
-                            except Exception:
-                                container_active = False
+                    container_id = existing.get("container_id")
+                    container_active = False
+                    if container_id:
+                        try:
+                            c = client_().containers.get(container_id)
+                            container_active = c.status in ("running", "created", "restarting")
+                        except Exception:
+                            container_active = False
 
-                        is_stuck = not container_active or (queued_ts and (now_ts - queued_ts) > 90)
-                        if is_stuck and retries < 3:
-                            logger.warning("poll_reconciling_stuck_queued_job", extra={
-                                "component": "poller", "github_job_id": job_id, "retry_count": retries + 1,
-                                "reason": "container_inactive" if not container_active else "provisioning_timeout",
-                            })
-                            database.update_execution(existing["execution_id"], retry_count=retries + 1)
-                            database.audit("poller", "queued_job_reprovision_retry", target=str(job_id),
-                                           detail={"retry_count": retries + 1, "repository": full_name})
-                        else:
-                            continue  # Active container or exceeded max retries
+                    if container_active:
+                        continue
+
+                    # If container is not active, reconcile up to 3 times
+                    retries = int(existing.get("retry_count") or 0)
+                    if retries < 3:
+                        logger.warning("poll_reconciling_stuck_queued_job", extra={
+                            "component": "poller", "github_job_id": job_id, "retry_count": retries + 1,
+                        })
+                        database.update_execution(existing["execution_id"], retry_count=retries + 1)
+                        database.audit("poller", "queued_job_reprovision_retry", target=str(job_id),
+                                       detail={"retry_count": retries + 1, "repository": full_name})
+                    else:
+                        continue
                 try:
                     job_actor = (job.get("triggering_actor") or {}).get("login") or actor
                     metadata = {
