@@ -6,6 +6,7 @@ particular organisation's naming.
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -627,3 +628,84 @@ def active_summary() -> Dict:
             "labels": (exec_record or {}).get("labels") or [],
         })
     return {"available": True, "runners": runners}
+
+
+def get_storage_health(path: str = "/") -> Dict:
+    """Returns disk and container storage capacity metrics with health status."""
+    try:
+        total, used, free = shutil.disk_usage(path)
+        percent = round((used / total) * 100, 1) if total > 0 else 0.0
+        status = "healthy"
+        if percent >= 90.0:
+            status = "critical"
+        elif percent >= 80.0:
+            status = "warning"
+
+        docker_stats = {
+            "managed_containers": 0,
+            "running_containers": 0,
+            "stopped_containers": 0,
+            "dangling_images": 0,
+        }
+        try:
+            cli = client_()
+            managed = cli.containers.list(all=True, filters={"label": LABEL_MANAGED})
+            docker_stats["managed_containers"] = len(managed)
+            docker_stats["running_containers"] = len([c for c in managed if c.status in ("running", "restarting")])
+            docker_stats["stopped_containers"] = len([c for c in managed if c.status not in ("running", "restarting")])
+            try:
+                docker_stats["dangling_images"] = len(cli.images.list(filters={"dangling": True}))
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        return {
+            "path": path,
+            "total_bytes": total,
+            "used_bytes": used,
+            "free_bytes": free,
+            "total_gb": round(total / (1024**3), 2),
+            "used_gb": round(used / (1024**3), 2),
+            "free_gb": round(free / (1024**3), 2),
+            "percent_used": percent,
+            "status": status,
+            "warning_threshold_percent": 80,
+            "critical_threshold_percent": 90,
+            "docker": docker_stats,
+        }
+    except Exception as exc:
+        return {
+            "path": path,
+            "status": "unknown",
+            "error": str(exc),
+            "percent_used": 0.0,
+            "docker": {},
+        }
+
+
+def cleanup_stale_storage(max_stopped_age_seconds: int = 1800, prune_dangling_images: bool = True) -> Dict[str, int]:
+    """Conservative cleanup of stopped managed runner containers and dangling images."""
+    reaped_containers = 0
+    reaped_images = 0
+    now = int(time.time())
+    try:
+        cli = client_()
+        for container in cli.containers.list(all=True, filters={"label": LABEL_MANAGED}):
+            if container.status not in ("running", "restarting"):
+                created = int(container.labels.get(LABEL_CREATED, "0"))
+                if not created or (now - created) >= max_stopped_age_seconds:
+                    try:
+                        archive_and_remove(container, "stale_stopped_cleanup")
+                        reaped_containers += 1
+                    except Exception:
+                        logger.exception("cleanup_stale_container_failed", extra={"component": "storage", "container": container.name})
+        if prune_dangling_images:
+            try:
+                prune_res = cli.images.prune(filters={"dangling": True})
+                reaped_images = len(prune_res.get("ImagesDeleted") or [])
+            except Exception:
+                logger.exception("cleanup_dangling_images_failed", extra={"component": "storage"})
+    except Exception:
+        logger.exception("cleanup_stale_storage_failed", extra={"component": "storage"})
+    return {"containers_removed": reaped_containers, "images_pruned": reaped_images}

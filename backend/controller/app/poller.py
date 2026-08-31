@@ -19,6 +19,10 @@ stop_event = threading.Event()
 
 def poll_once() -> dict:
     """One pass over every installed repo's queued runs. Returns a summary."""
+    if database.is_provisioning_paused():
+        logger.info("poll_skipped_provisioning_paused", extra={"component": "poller"})
+        return {"started": 0, "seen": 0, "errors": 0, "paused": True}
+
     started, seen, errors = 0, 0, 0
     try:
         repos = list_installation_repos()

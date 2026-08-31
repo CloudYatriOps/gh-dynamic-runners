@@ -135,6 +135,62 @@ views.dashboard = async () => {
   const maxTotal = (status.config && status.config.max_runners_total) || 10;
   const availableCap = Math.max(0, maxTotal - activeCount);
 
+  const isPaused = Boolean(data.provisioning_paused || status.provisioning_paused);
+  const storage = data.storage || status.storage || {};
+  const isAdmin = currentUserRole === 'admin';
+
+  const pauseBanner = `
+    <div class="card" style="margin-bottom:1.5rem; display:flex; justify-content:space-between; align-items:center; border-left: 4px solid ${isPaused ? '#f59e0b' : '#10b981'}; background: ${isPaused ? 'rgba(245, 158, 11, 0.08)' : 'rgba(16, 185, 129, 0.06)'}; padding: 1rem 1.25rem;">
+      <div style="display:flex; align-items:center; gap:0.75rem;">
+        <span style="font-size:1.5rem;">${isPaused ? '⏸️' : '▶️'}</span>
+        <div>
+          <div style="font-weight:600; font-size:1rem; color:${isPaused ? '#d97706' : '#059669'};">
+            Provisioning State: ${isPaused ? 'PAUSED' : 'ACTIVE'}
+          </div>
+          <div class="muted small" style="margin-top:0.2rem;">
+            ${isPaused ? 'New queued workflow jobs are held in queue and will not start runners until resumed.' : 'Outbound poller is continuously scanning GitHub for eligible capability tags.'}
+          </div>
+        </div>
+      </div>
+      ${isAdmin ? `
+        <button type="button" class="btn ${isPaused ? 'btn-primary' : 'btn-warn'}" id="btn-toggle-provisioning" data-paused="${isPaused}">
+          ${isPaused ? '▶️ Resume Provisioning' : '⏸️ Pause Provisioning'}
+        </button>
+      ` : `<span class="pill ${isPaused ? 'pill-warn' : 'pill-ok'}">${isPaused ? 'Paused' : 'Active'}</span>`}
+    </div>
+  `;
+
+  const storagePercent = storage.percent_used != null ? storage.percent_used : 0;
+  const storageStatusClass = storage.status === 'critical' ? 'pill-err' : (storage.status === 'warning' ? 'pill-warn' : 'pill-ok');
+  const storageColor = storage.status === 'critical' ? '#ef4444' : (storage.status === 'warning' ? '#f59e0b' : '#10b981');
+  const dockerStats = storage.docker || {};
+
+  const storageSection = `
+    <div class="card" style="margin-top:1.5rem; padding:1.25rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
+        <div style="display:flex; align-items:center; gap:0.5rem;">
+          <span style="font-size:1.2rem;">💾</span>
+          <strong>Host Storage & Disk Capacity</strong>
+          <span class="pill ${storageStatusClass}">${esc(storage.status || 'healthy')}</span>
+        </div>
+        ${isAdmin ? `<button type="button" class="ghost btn-sm" id="btn-cleanup-storage">🧹 Clean Stale Storage</button>` : ''}
+      </div>
+      <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:1rem; margin-bottom:0.75rem;" class="small">
+        <div>Total: <strong>${storage.total_gb != null ? storage.total_gb + ' GB' : '—'}</strong></div>
+        <div>Used: <strong>${storage.used_gb != null ? storage.used_gb + ' GB' : '—'} (${storagePercent}%)</strong></div>
+        <div>Free: <strong>${storage.free_gb != null ? storage.free_gb + ' GB' : '—'}</strong></div>
+      </div>
+      <div style="background:rgba(255,255,255,0.08); border-radius:4px; height:8px; overflow:hidden; margin-bottom:0.75rem;">
+        <div style="width:${Math.min(100, Math.max(0, storagePercent))}%; background:${storageColor}; height:100%; transition: width 0.3s ease;"></div>
+      </div>
+      <div class="muted small" style="display:flex; gap:1.5rem;">
+        <span>Managed Containers: <strong>${dockerStats.managed_containers || 0}</strong></span>
+        <span>Stopped: <strong>${dockerStats.stopped_containers || 0}</strong></span>
+        <span>Dangling Images: <strong>${dockerStats.dangling_images || 0}</strong></span>
+      </div>
+    </div>
+  `;
+
   const cards = [
     { label: 'Active Runners', val: activeCount, icon: '⚡', highlight: activeCount > 0 ? 'accent' : '' },
     { label: 'Running Jobs', val: data.running || 0, icon: '▶️', highlight: '' },
@@ -148,6 +204,8 @@ views.dashboard = async () => {
     `<dt>${esc(name)}</dt><dd><span class="pill ${ok ? 'pill-ok' : 'pill-err'}">${ok ? 'Operational' : 'Unavailable'}</span> ${esc(detail || '')}</dd>`;
 
   return `
+    ${pauseBanner}
+
     <div class="cards">
       ${cards.map((c) => `
         <div class="card ${c.highlight ? 'card-' + c.highlight : ''}">
@@ -159,6 +217,8 @@ views.dashboard = async () => {
         </div>
       `).join('')}
     </div>
+
+    ${storageSection}
 
     <div class="section-head" style="margin-top:2rem;">
       <div>
@@ -202,6 +262,8 @@ views.dashboard = async () => {
       </div>
     </div>
     <dl class="kv">
+      ${dep('Runner Provisioning State', !isPaused, isPaused ? 'Paused by Administrator' : 'Active (Polling GitHub)')}
+      ${dep('Host Storage Capacity', storage.status !== 'critical', storage.total_gb ? `${storage.free_gb} GB free of ${storage.total_gb} GB (${storagePercent}% used)` : 'Capacity Normal')}
       ${dep('GitHub App API Authentication', status.github_app && status.github_app.connected, status.github_app && status.github_app.error)}
       ${dep('PostgreSQL Database', status.database && status.database.connected, `Schema v${status.database && status.database.schema_version}`)}
       ${dep('Docker Daemon Engine', status.docker && status.docker.available, 'Socket reachable')}
@@ -1300,6 +1362,51 @@ document.addEventListener('click', async (event) => {
     } catch (err) {
       if (statusEl) statusEl.innerHTML = `<span class="pill pill-err">${esc(err.message || 'Validation failed')}</span>`;
     }
+    return;
+  }
+
+  // Toggle Provisioning Pause/Resume Button
+  if (event.target.id === 'btn-toggle-provisioning') {
+    const isPaused = event.target.dataset.paused === 'true';
+    const actionEndpoint = isPaused ? '/api/platform/provisioning/resume' : '/api/platform/provisioning/pause';
+    const confirmMsg = isPaused
+      ? 'Resume dynamic runner provisioning for eligible queued jobs?'
+      : 'Pause runner provisioning? (Queued jobs will be held and no new runners will be started until resumed)';
+    if (confirm(confirmMsg)) {
+      try {
+        const res = await api(actionEndpoint, { method: 'POST' });
+        alert(res.message || (isPaused ? 'Provisioning resumed.' : 'Provisioning paused.'));
+        render('dashboard');
+      } catch (err) {
+        alert(`Failed to update provisioning state: ${err.message}`);
+      }
+    }
+    return;
+  }
+
+  // Stale Storage Cleanup Button
+  if (event.target.id === 'btn-cleanup-storage') {
+    if (confirm('Run storage cleanup? This will safely remove stopped runner containers and dangling image layers without affecting running containers or required base images.')) {
+      try {
+        const res = await api('/api/platform/storage/cleanup', { method: 'POST' });
+        const containersRemoved = (res.result && res.result.containers_removed) || 0;
+        const imagesPruned = (res.result && res.result.images_pruned) || 0;
+        alert(`Storage cleanup completed:\n• ${containersRemoved} stopped runner container(s) removed\n• ${imagesPruned} dangling image layer(s) pruned`);
+        render('dashboard');
+      } catch (err) {
+        alert(`Storage cleanup failed: ${err.message}`);
+      }
+    }
+    return;
+  }
+
+  // Dashboard shortcuts
+  if (event.target.id === 'dash-view-runners-btn') {
+    render('runners');
+    return;
+  }
+  if (event.target.id === 'dash-view-execs-btn') {
+    render('executions');
     return;
   }
 

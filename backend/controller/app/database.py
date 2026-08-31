@@ -251,6 +251,17 @@ MIGRATIONS: List[tuple] = [
     ALTER TABLE executions ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE executions ADD COLUMN IF NOT EXISTS last_reconciled_at TIMESTAMPTZ;
     """),
+    (11, "platform settings and provisioning pause state", """
+    CREATE TABLE IF NOT EXISTS platform_settings (
+        key         TEXT PRIMARY KEY,
+        value       JSONB NOT NULL,
+        updated_by  TEXT,
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    INSERT INTO platform_settings (key, value, updated_by, updated_at)
+    VALUES ('provisioning_paused', 'false'::jsonb, 'system', now())
+    ON CONFLICT (key) DO NOTHING;
+    """),
 ]
 
 
@@ -330,6 +341,52 @@ def health() -> Dict[str, object]:
         return {"configured": True, "connected": True, "schema_version": schema_version()}
     except Exception as exc:
         return {"configured": True, "connected": False, "error": type(exc).__name__}
+
+
+# --------------------------------------------------------------------------
+# Platform Settings & Provisioning Pause
+# --------------------------------------------------------------------------
+
+
+def is_provisioning_paused() -> bool:
+    if not available():
+        return False
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT value FROM platform_settings WHERE key = 'provisioning_paused'")
+            row = cur.fetchone()
+            if row:
+                val = row["value"]
+                if isinstance(val, bool):
+                    return val
+                if isinstance(val, str):
+                    return val.lower() in ("true", "1", "yes")
+                if isinstance(val, (int, float)):
+                    return bool(val)
+            return False
+    except Exception:
+        logger.exception("is_provisioning_paused_failed", extra={"component": "database"})
+        return False
+
+
+def set_provisioning_paused(paused: bool, updated_by: str = "admin") -> None:
+    if not available():
+        return
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute(
+                """
+                INSERT INTO platform_settings (key, value, updated_by, updated_at)
+                VALUES ('provisioning_paused', %s::jsonb, %s, now())
+                ON CONFLICT (key) DO UPDATE SET
+                    value = EXCLUDED.value,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (json.dumps(bool(paused)), updated_by),
+            )
+    except Exception:
+        logger.exception("set_provisioning_paused_failed", extra={"component": "database"})
 
 
 # --------------------------------------------------------------------------

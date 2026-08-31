@@ -503,13 +503,16 @@ def healthz():
         docker_ok, docker_reason = False, type(exc).__name__
 
     db = database.health()
+    storage = runners.get_storage_health()
     status = "ok" if docker_ok and (not db.get("configured") or db.get("connected")) else "degraded"
     body = {
         "status": status,
         "version": VERSION,
         "git_sha": GIT_SHA,
+        "provisioning_paused": database.is_provisioning_paused(),
         "docker": {"available": docker_ok, "reason": docker_reason},
         "database": db,
+        "storage": storage,
     }
     return jsonify(body), 200 if status == "ok" else 503
 
@@ -534,9 +537,11 @@ def status():
     return jsonify({
         "version": VERSION,
         "git_sha": GIT_SHA,
+        "provisioning_paused": database.is_provisioning_paused(),
         "github_app": github_client.verify_app_credentials(),
         "database": database.health(),
         "docker": {"available": runners.active_summary()["available"]},
+        "storage": runners.get_storage_health(),
         "config": config_status,
         "poller": {"enabled": settings().poll_enabled, "interval": settings().poll_interval},
         "admin_api": {"enabled": bool(admin_token())},
@@ -548,6 +553,8 @@ def status():
 def dashboard():
     counts = database.state_counts()
     live = runners.active_summary()
+    storage = runners.get_storage_health()
+    paused = database.is_provisioning_paused()
     return jsonify({
         "execution_states": counts,
         "queued": counts.get("provisioning", 0),
@@ -556,6 +563,70 @@ def dashboard():
         "failed": counts.get("failed", 0),
         "runners": live["runners"],
         "docker_available": live["available"],
+        "provisioning_paused": paused,
+        "provisioning_state": "paused" if paused else "active",
+        "storage": storage,
+    })
+
+
+# --------------------------------------------------------------------------
+# Platform Provisioning Control & Storage Operations
+# --------------------------------------------------------------------------
+
+
+@bp.get("/api/platform/provisioning")
+@require_auth
+def get_provisioning_state():
+    paused = database.is_provisioning_paused()
+    return jsonify({
+        "paused": paused,
+        "status": "paused" if paused else "active",
+        "message": "Provisioning is currently PAUSED. New queued jobs will not be started." if paused else "Provisioning is ACTIVE.",
+    })
+
+
+@bp.post("/api/platform/provisioning/pause")
+@require_admin
+def pause_provisioning():
+    caller = request.user.get("username", "admin")
+    database.set_provisioning_paused(True, updated_by=caller)
+    database.audit(caller, "provisioning_paused", target="platform", detail={"paused": True})
+    return jsonify({
+        "status": "ok",
+        "paused": True,
+        "message": "Runner provisioning paused. New queued jobs will not be started.",
+    })
+
+
+@bp.post("/api/platform/provisioning/resume")
+@require_admin
+def resume_provisioning():
+    caller = request.user.get("username", "admin")
+    database.set_provisioning_paused(False, updated_by=caller)
+    database.audit(caller, "provisioning_resumed", target="platform", detail={"paused": False})
+    return jsonify({
+        "status": "ok",
+        "paused": False,
+        "message": "Runner provisioning resumed. Eligible queued jobs will be provisioned.",
+    })
+
+
+@bp.get("/api/platform/storage")
+@require_auth
+def get_storage_status():
+    return jsonify(runners.get_storage_health())
+
+
+@bp.post("/api/platform/storage/cleanup")
+@require_admin
+def cleanup_storage():
+    caller = request.user.get("username", "admin")
+    result = runners.cleanup_stale_storage()
+    database.audit(caller, "storage_cleanup_executed", target="platform", detail=result)
+    return jsonify({
+        "status": "ok",
+        "result": result,
+        "storage": runners.get_storage_health(),
     })
 
 

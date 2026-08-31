@@ -954,6 +954,149 @@ def test_poller_stuck_queued_job_reconciliation_bounded(monkeypatch):
     assert len(dispatched) == 0
 
 
+def test_provisioning_pause_and_resume_controls_and_rbac(monkeypatch):
+    """Test pause/resume endpoints: requires admin, rejects read/audit, persists state, and audits."""
+    from app.main import create_app
+    import app.database as db
+
+    app = create_app()
+    client = app.test_client()
+
+    paused_state = {"val": False}
+    monkeypatch.setattr(db, "is_provisioning_paused", lambda: paused_state["val"])
+    def fake_set_paused(p, updated_by="admin"):
+        paused_state["val"] = p
+    monkeypatch.setattr(db, "set_provisioning_paused", fake_set_paused)
+    audits = []
+    monkeypatch.setattr(db, "audit", lambda actor, action, target, detail: audits.append((actor, action, detail)))
+
+    # 1. Unauthenticated or read-only user cannot pause/resume
+    monkeypatch.setattr(db, "get_session", lambda tok: {"username": "reader", "expires_at": "2026-12-31T00:00:00Z"})
+    monkeypatch.setattr(db, "get_user_by_username_or_email", lambda u: {"username": "reader", "role": "read", "is_active": True})
+
+    res = client.post("/api/platform/provisioning/pause", headers={"Authorization": "Bearer reader-tok"})
+    assert res.status_code == 403
+
+    res = client.post("/api/platform/provisioning/resume", headers={"Authorization": "Bearer reader-tok"})
+    assert res.status_code == 403
+
+    # 2. Admin user can pause and resume
+    monkeypatch.setattr(db, "get_user_by_username_or_email", lambda u: {"username": "adminuser", "role": "admin", "is_active": True})
+
+    # Pause
+    res = client.post("/api/platform/provisioning/pause", headers={"Authorization": "Bearer admin-tok"})
+    assert res.status_code == 200
+    assert res.get_json()["paused"] is True
+    assert paused_state["val"] is True
+    assert audits[-1][1] == "provisioning_paused"
+
+    # Status check
+    res = client.get("/api/platform/provisioning", headers={"Authorization": "Bearer reader-tok"})
+    assert res.status_code == 200
+    assert res.get_json()["paused"] is True
+
+    # Resume
+    res = client.post("/api/platform/provisioning/resume", headers={"Authorization": "Bearer admin-tok"})
+    assert res.status_code == 200
+    assert res.get_json()["paused"] is False
+    assert paused_state["val"] is False
+    assert audits[-1][1] == "provisioning_resumed"
+
+
+def test_poller_respects_provisioning_pause_state(monkeypatch):
+    """Verify poller completely skips processing queued jobs when provisioning is paused."""
+    from app.poller import poll_once
+    import app.database as db
+    import app.poller as pl
+
+    monkeypatch.setattr(db, "is_provisioning_paused", lambda: True)
+
+    dispatched = []
+    monkeypatch.setattr(pl, "start_runner", lambda *args, **kwargs: dispatched.append(args))
+    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "WinfoSolutions/gh-dynamic-runners"}])
+
+    summary = poll_once()
+    assert summary.get("paused") is True
+    assert summary["started"] == 0
+    assert len(dispatched) == 0
+
+
+def test_storage_health_reporting_and_thresholds(monkeypatch):
+    """Verify storage health calculation, GB conversions, status thresholds, and Docker container stats."""
+    import app.runners as rn
+    import shutil
+
+    # 1. Healthy state (<80%)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: (100 * (1024**3), 30 * (1024**3), 70 * (1024**3)))
+    
+    class FakeDocker:
+        containers = type("C", (), {"list": lambda self, **kwargs: []})()
+        images = type("I", (), {"list": lambda self, **kwargs: []})()
+    monkeypatch.setattr(rn, "client_", lambda: FakeDocker())
+
+    h1 = rn.get_storage_health()
+    assert h1["status"] == "healthy"
+    assert h1["total_gb"] == 100.0
+    assert h1["used_gb"] == 30.0
+    assert h1["free_gb"] == 70.0
+    assert h1["percent_used"] == 30.0
+
+    # 2. Warning state (80-90%)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: (100 * (1024**3), 85 * (1024**3), 15 * (1024**3)))
+    h2 = rn.get_storage_health()
+    assert h2["status"] == "warning"
+    assert h2["percent_used"] == 85.0
+
+    # 3. Critical state (>=90%)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: (100 * (1024**3), 95 * (1024**3), 5 * (1024**3)))
+    h3 = rn.get_storage_health()
+    assert h3["status"] == "critical"
+    assert h3["percent_used"] == 95.0
+
+
+def test_cleanup_stale_storage_conservative(monkeypatch):
+    """Verify cleanup_stale_storage only reaps stopped managed containers and dangling images."""
+    import app.runners as rn
+    import time
+
+    now = int(time.time())
+    
+    class FakeContainer:
+        def __init__(self, name, status, created):
+            self.name = name
+            self.status = status
+            self.labels = {rn.LABEL_MANAGED: "true", rn.LABEL_CREATED: str(created), rn.LABEL_EXECUTION: "exec-1"}
+            self.removed = False
+        def logs(self, **kwargs):
+            return b"log"
+        def remove(self, **kwargs):
+            self.removed = True
+
+    c_running = FakeContainer("runner-running", "running", now - 3600)
+    c_stopped_fresh = FakeContainer("runner-stopped-fresh", "exited", now - 60)
+    c_stopped_stale = FakeContainer("runner-stopped-stale", "exited", now - 3600)
+
+    class FakeContainers:
+        def list(self, **kwargs):
+            return [c_running, c_stopped_fresh, c_stopped_stale]
+    class FakeImages:
+        def prune(self, **kwargs):
+            return {"ImagesDeleted": [{"Deleted": "sha256:dangling1"}, {"Deleted": "sha256:dangling2"}]}
+    class FakeDocker:
+        containers = FakeContainers()
+        images = FakeImages()
+
+    monkeypatch.setattr(rn, "client_", lambda: FakeDocker())
+
+    res = rn.cleanup_stale_storage(max_stopped_age_seconds=1800, prune_dangling_images=True)
+    assert res["containers_removed"] == 1
+    assert res["images_pruned"] == 2
+    assert c_running.removed is False
+    assert c_stopped_fresh.removed is False
+    assert c_stopped_stale.removed is True
+
+
+
 
 
 
