@@ -69,7 +69,7 @@ class Settings:
             cleanup_interval=int(os.getenv("CLEANUP_INTERVAL_SECONDS", "60")),
             database_url=os.getenv("DATABASE_URL", ""),
             poll_enabled=env_bool("CONTROLLER_POLL_ENABLED", True),
-            poll_interval=int(os.getenv("CONTROLLER_POLL_INTERVAL_SECONDS", "15")),
+            poll_interval=int(os.getenv("CONTROLLER_POLL_INTERVAL_SECONDS", "5")),
         )
 
 
