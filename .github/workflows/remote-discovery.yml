@@ -16,6 +16,12 @@ jobs:
           docker logs --tail 200 gh-dynamic-runners-controller || true
           echo "=== Frontend Logs ==="
           docker logs --tail 100 gh-dynamic-runners-frontend || true
+          echo "=== Runner Container Logs ==="
+          docker ps -a --filter "label=gh-dynamic-runner.managed=true" --format "{{.ID}} {{.Names}} {{.Status}}"
+          for cid in $(docker ps -aq --filter "label=gh-dynamic-runner.managed=true"); do
+            echo "--- Logs for container $cid ---"
+            docker logs --tail 50 "$cid" || true
+          done
           echo "=== Controller Health ==="
           curl -sv http://127.0.0.1:8889/healthz 2>&1 || true
           echo "=== Frontend Health ==="
