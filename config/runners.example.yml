@@ -77,6 +77,8 @@ defaults:
 profiles:
   base:
     image: ghcr.io/winfosolutions/gh-runner-base:latest
+    runner_group: winfo-rg
+    runner_tags: [winfo-runner]
     # Job fails cleanly if any of these is unavailable.
     required_credentials: []
     # Mounted when present on the host, silently skipped when absent.

@@ -180,8 +180,13 @@ MIGRATIONS: List[tuple] = [
     );
     CREATE INDEX IF NOT EXISTS runner_profiles_group_idx ON runner_profiles (runner_group);
     """),
-    (5, "runner profile active flag for dynamic enablement", """
+    (5, "runner profile active flag and initial seed", """
     ALTER TABLE runner_profiles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+    INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, updated_at)
+    VALUES ('base', 'winfo-rg', '["winfo-runner"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git"]'::jsonb, '{}'::jsonb, TRUE, now())
+    ON CONFLICT (name) DO UPDATE SET
+        runner_group = EXCLUDED.runner_group,
+        runner_tags = EXCLUDED.runner_tags;
     """),
 ]
 
