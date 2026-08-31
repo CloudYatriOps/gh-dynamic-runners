@@ -21,8 +21,7 @@ jobs:
     # The existing static bootstrap runner on winfodevops01. It is NOT a
     # dynamic-runner target: start_runner() only provisions for jobs carrying
     # the configured dynamic opt-in label, and this job never sets it.
-    # See docs/adr/0001-bootstrap-runtime-architecture.md section G.
-    runs-on: OCI
+    runs-on: [self-hosted, Actions]
     steps:
       - uses: actions/checkout@v4
 

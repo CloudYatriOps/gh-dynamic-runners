@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
 jobs:
   discover:
-    runs-on: OCI
+    runs-on: [self-hosted, Actions]
     steps:
       - uses: actions/checkout@v4
       - name: Controller and Runtime Diagnostics
