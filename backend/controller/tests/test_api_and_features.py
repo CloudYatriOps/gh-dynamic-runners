@@ -224,27 +224,39 @@ def test_verify_user_credentials_password_handling():
 
 
 def test_meaningful_runner_naming_format():
-    import re
-    from datetime import datetime, timezone
+    from app.runners import generate_runner_name
     actor = "karan-parmar"
     group_name = "winfo-rg"
-    labels = ["self-hosted", "winfo-runner", "linux", "docker"]
-    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor)[:16].lower()
-    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group_name)[:16].lower()
-    filtered_tags = [
-        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
-        for l in labels
-        if l and l not in ("winfo-runner", "dynamic-group-winfo-rg", "self-hosted")
-    ]
-    tag_str = "-".join(sorted(set(filtered_tags)))
-    sanitized_tags = (tag_str[:20] if tag_str else "base").lower()
-    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    runner_name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+    runner_name = generate_runner_name(actor, group_name, "docker-linux", "20260831-120000")
 
     assert "karan-parmar" in runner_name
     assert "winfo-rg" in runner_name
     assert "docker-linux" in runner_name
     assert len(runner_name) <= 64
+    assert runner_name == "karan-parmar-winfo-rg-docker-linux-20260831-120000"
+
+
+def test_runner_naming_preserves_full_actor_and_respects_64_char_limit():
+    from app.runners import generate_runner_name
+
+    # 1. Real production actor: productit-winfo must NOT lose the final 'o'
+    name1 = generate_runner_name("productit-winfo", "winfo-rg", "oci", "20260831-144350")
+    assert name1 == "productit-winfo-winfo-rg-oci-20260831-144350"
+    assert "productit-winfo" in name1
+    assert len(name1) == 44
+    assert len(name1) <= 64
+
+    # 2. Winftest tag
+    name2 = generate_runner_name("productit-winfo", "winfo-rg", "winfotest", "20260831-144350")
+    assert name2 == "productit-winfo-winfo-rg-winfotest-20260831-144350"
+    assert "productit-winfo" in name2
+    assert len(name2) <= 64
+
+    # 3. Long actor near 64 boundary: dynamically allocates space and stays <= 64
+    long_actor = "very-long-github-organization-member-account-name"
+    name3 = generate_runner_name(long_actor, "winfo-rg", "oci-capability", "20260831-144350")
+    assert len(name3) <= 64
+    assert "20260831-144350" in name3
 
 
 
@@ -269,28 +281,17 @@ def test_clean_room_migration_ddl_and_bootstrap_sequence():
 
 
 def test_meaningful_runner_naming_format_with_pure_tags():
-    import re
-    from datetime import datetime, timezone
+    from app.runners import generate_runner_name
     actor = "kparmar-winfo"
     group_name = "winfo-rg"
-    labels = ["self-hosted", "winfo-runner"]
-    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor)[:14].lower()
-    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group_name)[:14].lower()
-    filtered_tags = [
-        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
-        for l in labels
-        if l and l not in ("dynamic-group-winfo-rg", "self-hosted")
-    ]
-    tag_str = "-".join(sorted(set(filtered_tags)))
-    sanitized_tags = (tag_str[:18] if tag_str else "runner").lower()
-    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    runner_name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+    runner_name = generate_runner_name(actor, group_name, "winfo-runner", "20260831-120000")
 
     assert "kparmar-winfo" in runner_name
     assert "winfo-rg" in runner_name
     assert "winfo-runner" in runner_name
     assert "base" not in runner_name
     assert len(runner_name) <= 64
+    assert runner_name == "kparmar-winfo-winfo-rg-winfo-runner-20260831-120000"
 
 
 def test_credential_file_validation_allowlist_and_size_limits():
@@ -425,12 +426,10 @@ def test_meaningful_runner_naming_custom_tags():
         credentials={},
     )
 
+    from app.runners import generate_runner_name
     actor = "kparmar-winfo"
     group_name = "winfo-rg"
     labels = ["self-hosted", "oci", "terraform"]
-
-    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor or "runner")[:14].lower()
-    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group_name)[:14].lower()
 
     filtered_tags = [
         re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
@@ -438,15 +437,14 @@ def test_meaningful_runner_naming_custom_tags():
         if l and l not in (f"{cfg.group_prefix}{group_name}", "self-hosted", "base")
     ]
     tag_str = "-".join(sorted(set(filtered_tags)))
-    sanitized_tags = (tag_str[:18]).lower()
-    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    runner_name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+    runner_name = generate_runner_name(actor, group_name, tag_str, "20260831-120000")
 
     assert "kparmar-winfo" in runner_name
     assert "winfo-rg" in runner_name
     assert "oci-terraform" in runner_name
     assert "base" not in runner_name
     assert len(runner_name) <= 64
+    assert runner_name == "kparmar-winfo-winfo-rg-oci-terraform-20260831-120000"
 
 
 def test_profile_toggle_enable_disable_rbac(monkeypatch):
@@ -537,21 +535,18 @@ def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
     assert outcome.profile.image == "ghcr.io/winfosolutions/k8s-runner:latest"
 
     # 4. Meaningful runner name calculation
+    from app.runners import generate_runner_name
     actor = "kparmar-admin"
-    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor)[:14].lower()
-    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", outcome.group.name)[:14].lower()
     filtered_tags = [
         re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
         for l in workflow_labels
         if l and l not in ("dynamic-group-production-k8s-rg", "self-hosted", "base")
     ]
     tag_str = "-".join(sorted(set(filtered_tags)))
-    sanitized_tags = (tag_str[:18]).lower()
-    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    runner_name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+    runner_name = generate_runner_name(actor, outcome.group.name, tag_str, "20260831-120000")
 
     assert "kparmar-admin" in runner_name
-    assert "production-k8s" in runner_name
+    assert "production-k8s-rg" in runner_name
     assert "arm64-helm-k8s" in runner_name
     assert "base" not in runner_name
     assert len(runner_name) <= 64

@@ -180,6 +180,45 @@ def effective_profiles(base_profiles: Dict[str, Profile]) -> Dict[str, Profile]:
     return result
 
 
+def generate_runner_name(
+    actor: Optional[str],
+    group_name: str,
+    capability_tag: str,
+    timestamp_str: Optional[str] = None,
+    max_len: int = 64,
+) -> str:
+    """Build a deterministic, clean, human-readable runner name fitting within GitHub's 64-char limit.
+
+    Format: <actor>-<group>-<tag>-<timestamp>
+    Example: productit-winfo-winfo-rg-oci-20260831-144350
+
+    Rules:
+    - Never arbitrarily truncate actor (e.g. preserves productit-winfo completely when it fits).
+    - If total length > 64 chars, dynamically shorten lower-priority components first (tag, then group, then actor).
+    - Preserves timestamp for uniqueness.
+    """
+    clean_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor or "runner").lower()
+    clean_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group_name or "runner-group").lower()
+    clean_tag = re.sub(r"[^a-zA-Z0-9_\-]", "", capability_tag or "job").lower()
+    ts = timestamp_str or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+    full_name = f"{clean_actor}-{clean_group}-{clean_tag}-{ts}"
+    if len(full_name) <= max_len:
+        return full_name
+
+    fixed_overhead = len(ts) + 3
+    available = max_len - fixed_overhead
+
+    tag_budget = max(3, available - len(clean_actor) - min(len(clean_group), 10))
+    short_tag = clean_tag[:tag_budget]
+    group_budget = max(4, available - len(clean_actor) - len(short_tag))
+    short_group = clean_group[:group_budget]
+    actor_budget = max(8, available - len(short_group) - len(short_tag))
+    short_actor = clean_actor[:actor_budget]
+
+    return f"{short_actor}-{short_group}-{short_tag}-{ts}"[:max_len]
+
+
 def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optional[Dict] = None) -> Dict:
     """Provision one ephemeral runner for a queued job."""
     cfg = platform()
@@ -264,11 +303,12 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
             c_cred = all_creds.get(c_name)
             if c_cred and c_cred.available() and c_name not in mounts:
                 mounts[c_name] = c_cred
-                cred_env.update(c_cred.env)
 
     if missing:
-        execution_log.append(
-            execution_id, "provisioning", "required credentials unavailable", missing=missing,
+        RUNNER_FAILURES.labels("missing_required_credentials").inc()
+        logger.error(
+            "missing_required_credentials",
+            extra={"component": "runners", "profile": profile.name, "missing": missing},
         )
         database.record_execution(
             execution_id=execution_id, delivery_id=delivery, repository=repository,
@@ -283,13 +323,7 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
             "missing": missing, "group": group.name, "execution_id": execution_id,
         }
 
-    # Clean, human-readable, sanitized runner naming
-    # Format: <github-user>-<runner-group>-<meaningful-tag>-<timestamp>
-    sanitized_actor = re.sub(r"[^a-zA-Z0-9_\-]", "", actor or "runner")[:14].lower()
-    sanitized_group = re.sub(r"[^a-zA-Z0-9_\-]", "", group.name)[:14].lower()
-    
     # Meaningful tag resolution:
-    # 1. Look for user-requested labels (excluding 'self-hosted', group prefix, and literal 'base')
     filtered_tags = [
         re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
         for l in labels
@@ -298,7 +332,6 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     if filtered_tags:
         tag_str = "-".join(sorted(set(filtered_tags)))
     else:
-        # Check profile runner_tags if any
         prof_tags = [
             re.sub(r"[^a-zA-Z0-9_\-]", "", t).lower()
             for t in (getattr(profile, "runner_tags", None) or [])
@@ -306,16 +339,14 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
         ]
         if prof_tags:
             tag_str = "-".join(sorted(set(prof_tags)))
-        elif cfg.dynamic_label and cfg.dynamic_label != "base":
-            tag_str = re.sub(r"[^a-zA-Z0-9_\-]", "", cfg.dynamic_label).lower()
         elif profile.name and profile.name != "base":
             tag_str = re.sub(r"[^a-zA-Z0-9_\-]", "", profile.name).lower()
+        elif cfg.dynamic_label and cfg.dynamic_label != "base":
+            tag_str = re.sub(r"[^a-zA-Z0-9_\-]", "", cfg.dynamic_label).lower()
         else:
             tag_str = "runner"
 
-    sanitized_tags = (tag_str[:18]).lower()
-    timestamp_str = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    name = f"{sanitized_actor}-{sanitized_group}-{sanitized_tags}-{timestamp_str}"[:64]
+    name = generate_runner_name(actor, group.name, tag_str)
 
     volumes = {
         cred.source: {"bind": cred.target, "mode": cred.mode}
