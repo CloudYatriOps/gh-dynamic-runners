@@ -177,15 +177,21 @@ def list_installation_repos() -> list:
         except Exception:
             pass
 
+    # Ensure the primary repo is always included in polling
+    if s.github_org:
+        main_repo = f"{s.github_org}/gh-dynamic-runners"
+        if not any(r.get("full_name") == main_repo for r in repos):
+            repos.append({"full_name": main_repo})
+
     return repos
 
 
 def list_queued_runs(owner: str, repo: str) -> list:
-    """GET /repos/{owner}/{repo}/actions/runs for active runs (queued & in_progress)."""
+    """GET /repos/{owner}/{repo}/actions/runs for active runs (queued, in_progress, waiting)."""
     s = settings()
     runs = []
     seen_ids = set()
-    for st in ("queued", "in_progress"):
+    for st in ("queued", "in_progress", "waiting"):
         try:
             response = requests.get(
                 f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs",
