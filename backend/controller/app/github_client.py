@@ -170,14 +170,24 @@ def list_installation_repos() -> list:
 
 
 def list_queued_runs(owner: str, repo: str) -> list:
-    """GET /repos/{owner}/{repo}/actions/runs?status=queued."""
+    """GET /repos/{owner}/{repo}/actions/runs for active runs (queued & in_progress)."""
     s = settings()
-    response = requests.get(
-        f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs",
-        headers=gh_headers(), params={"status": "queued", "per_page": 50}, timeout=20,
-    )
-    response.raise_for_status()
-    return response.json().get("workflow_runs", [])
+    runs = []
+    seen_ids = set()
+    for st in ("queued", "in_progress"):
+        try:
+            response = requests.get(
+                f"{s.github_api_url}/repos/{owner}/{repo}/actions/runs",
+                headers=gh_headers(), params={"status": st, "per_page": 30}, timeout=20,
+            )
+            response.raise_for_status()
+            for r in response.json().get("workflow_runs", []):
+                if r["id"] not in seen_ids:
+                    seen_ids.add(r["id"])
+                    runs.append(r)
+        except Exception:
+            pass
+    return runs
 
 
 def list_jobs_for_run(owner: str, repo: str, run_id: int) -> list:
