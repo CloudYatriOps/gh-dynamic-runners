@@ -188,6 +188,12 @@ MIGRATIONS: List[tuple] = [
         runner_group = EXCLUDED.runner_group,
         runner_tags = EXCLUDED.runner_tags;
     """),
+    (6, "fix default runner profile required credentials and ensure optional credentials", """
+    UPDATE runner_profiles
+    SET required_credentials = '[]'::jsonb,
+        optional_credentials = '["oci", "kube", "git", "aws", "azure", "docker", "argocd"]'::jsonb
+    WHERE name = 'base';
+    """),
 ]
 
 
