@@ -137,6 +137,7 @@ def require_admin(func: Callable) -> Callable:
 # --------------------------------------------------------------------------
 
 
+@bp.get("/api/auth/state")
 @bp.get("/api/auth/bootstrap-status")
 def bootstrap_status():
     """Checks if the system is in first-run state (no admin accounts exist)."""
@@ -661,12 +662,14 @@ def get_config():
 
 
 @bp.get("/api/capacity")
+@bp.get("/api/config/capacity")
 @require_auth
 def get_capacity():
     return jsonify({"overrides": database.get_capacity_overrides()})
 
 
 @bp.put("/api/capacity")
+@bp.put("/api/config/capacity")
 @require_admin
 def put_capacity():
     body = request.get_json(silent=True) or {}
@@ -693,6 +696,7 @@ def put_capacity():
 
 
 @bp.delete("/api/capacity/<scope>")
+@bp.delete("/api/config/capacity/<scope>")
 @require_admin
 def delete_capacity(scope):
     scope = str(scope).strip()
@@ -1098,9 +1102,15 @@ def delete_profile(name):
 
 
 @bp.get("/api/schedules")
+@bp.get("/api/cleanup")
 @require_auth
 def get_schedules():
-    return jsonify({"schedules": database.list_schedules(), "runs": database.list_cleanup_runs(limit=20)})
+    runs = database.list_cleanup_runs(limit=20)
+    return jsonify({
+        "schedules": database.list_schedules(),
+        "runs": runs,
+        "operations": runs,
+    })
 
 
 @bp.put("/api/schedules")
@@ -1137,6 +1147,7 @@ def remove_schedule(name):
 
 
 @bp.post("/api/cleanup/run")
+@bp.post("/api/cleanup/trigger")
 @require_admin
 def run_cleanup():
     body = request.get_json(silent=True) or {}

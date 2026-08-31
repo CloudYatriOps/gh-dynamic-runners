@@ -147,25 +147,36 @@ def delete_org_runner(runner_id: int) -> None:
 
 
 def list_installation_repos() -> list:
-    """GET /installation/repositories - repos this App installation can see.
-
-    Polling scope: only these repos can possibly have queued jobs this
-    controller is allowed to act on.
-    """
+    """GET /installation/repositories - repos this App installation can see."""
     s = settings()
     repos, page = [], 1
-    while True:
-        response = requests.get(
-            f"{s.github_api_url}/installation/repositories",
-            headers=gh_headers(), params={"per_page": 100, "page": page}, timeout=20,
-        )
-        response.raise_for_status()
-        body = response.json()
-        batch = body.get("repositories", [])
-        repos.extend(batch)
-        if len(repos) >= body.get("total_count", 0) or not batch:
-            break
-        page += 1
+    try:
+        while True:
+            response = requests.get(
+                f"{s.github_api_url}/installation/repositories",
+                headers=gh_headers(), params={"per_page": 100, "page": page}, timeout=20,
+            )
+            response.raise_for_status()
+            body = response.json()
+            batch = body.get("repositories", [])
+            repos.extend(batch)
+            if len(repos) >= body.get("total_count", 0) or not batch:
+                break
+            page += 1
+    except Exception:
+        pass
+
+    if not repos and s.github_org:
+        try:
+            response = requests.get(
+                f"{s.github_api_url}/orgs/{s.github_org}/repos",
+                headers=gh_headers(), params={"per_page": 100}, timeout=20,
+            )
+            if response.status_code == 200:
+                repos = response.json()
+        except Exception:
+            pass
+
     return repos
 
 
