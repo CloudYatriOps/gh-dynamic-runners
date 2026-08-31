@@ -65,7 +65,7 @@ class Settings:
             config_path=os.getenv("RUNNER_CONFIG_PATH", "/app/config/runners.yml"),
             docker_socket=os.getenv("DOCKER_SOCKET", "/var/run/docker.sock"),
             start_timeout=int(os.getenv("RUNNER_START_TIMEOUT_SECONDS", "120")),
-            stale_seconds=int(os.getenv("RUNNER_STALE_SECONDS", "14400")),
+            stale_seconds=int(os.getenv("RUNNER_STALE_SECONDS", "600")),
             cleanup_interval=int(os.getenv("CLEANUP_INTERVAL_SECONDS", "60")),
             database_url=os.getenv("DATABASE_URL", ""),
             poll_enabled=env_bool("CONTROLLER_POLL_ENABLED", True),

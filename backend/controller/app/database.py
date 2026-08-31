@@ -226,6 +226,27 @@ MIGRATIONS: List[tuple] = [
     SET runner_tags = '["winfo-runner"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
     WHERE name = 'base';
     """),
+    (9, "increase winfo-rg capacity to 20 and add tag aliases", """
+    INSERT INTO capacity_overrides (target_type, target_name, max_runners, updated_at)
+    VALUES 
+        ('group', 'winfo-rg', 20, now()),
+        ('global', 'global', 20, now())
+    ON CONFLICT (target_type, target_name) DO UPDATE SET
+        max_runners = 20,
+        updated_at = now();
+
+    UPDATE runner_profiles
+    SET runner_tags = '["oci", "oci-dyn", "OCI"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
+    WHERE name = 'oci';
+
+    UPDATE runner_profiles
+    SET runner_tags = '["winfotest", "winfotest-dyn", "WINFOTEST"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
+    WHERE name = 'winfotest';
+
+    UPDATE runner_profiles
+    SET runner_tags = '["winfo-runner"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
+    WHERE name = 'base';
+    """),
 ]
 
 

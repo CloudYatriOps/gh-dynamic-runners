@@ -324,10 +324,13 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     # JIT config, not a registration token + config.sh handshake: the blob
     # already carries name/group/labels/credentials, is single-use, and the
     # runner it configures is ephemeral by construction - GitHub enforces
-    # that for JIT runners, there is no separate flag for it. This also means
-    # the container never receives the org-wide, hour-long registration token
-    # the previous design put in a plain env var.
-    jit = generate_jit_config(name, github_group_id, labels)
+    # that for JIT runners, there is no separate flag for it.
+    prof_tags = [
+        t for t in (getattr(profile, "runner_tags", None) or [])
+        if t and t != "self-hosted"
+    ]
+    combined_labels = list(dict.fromkeys(list(labels) + prof_tags))
+    jit = generate_jit_config(name, github_group_id, combined_labels)
 
     environment = {
         "JIT_CONFIG": jit["encoded_jit_config"],
@@ -346,14 +349,21 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
 
     # Pull image if not already cached locally, or if mutable and absent
     try:
-        client_().images.get(profile.image)
+        images = client_().images
+        if hasattr(images, "get"):
+            images.get(profile.image)
+        elif hasattr(images, "pull"):
+            images.pull(profile.image)
     except DockerException:
         try:
-            client_().images.pull(profile.image)
+            if hasattr(client_().images, "pull"):
+                client_().images.pull(profile.image)
         except DockerException:
             logger.warning("runner_image_pull_failed", extra={
                 "component": "provisioning", "execution_id": execution_id, "image": profile.image,
             })
+    except Exception:
+        pass
 
     try:
         with START_TIME.labels(group=group.name).time():
