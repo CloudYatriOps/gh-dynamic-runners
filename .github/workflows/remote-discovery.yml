@@ -8,29 +8,37 @@ jobs:
       - uses: actions/checkout@v4
       - name: Controller and Runtime Diagnostics
         run: |
-          echo "=== Pruning stopped managed containers ==="
-          docker container prune -f --filter "label=com.winfosolutions.runner.managed=true" || true
-          echo "=== Docker PS (all) ==="
-          docker ps -a
-          echo "=== Controller Logs ==="
-          docker logs --tail 200 gh-dynamic-runners-controller || true
-          echo "=== Frontend Logs ==="
-          docker logs --tail 100 gh-dynamic-runners-frontend || true
-          echo "=== Runner Container Logs ==="
-          docker ps -a --filter "label=gh-dynamic-runner.managed=true" --format "{{.ID}} {{.Names}} {{.Status}}"
-          for cid in $(docker ps -aq --filter "label=gh-dynamic-runner.managed=true"); do
-            echo "--- Logs for container $cid ---"
-            docker logs --tail 50 "$cid" || true
-          done
-          echo "=== Controller Health ==="
-          curl -sv http://127.0.0.1:8889/healthz 2>&1 || true
-          echo "=== Frontend Health ==="
-          curl -sv http://127.0.0.1:3000/ 2>&1 | head -30 || true
-          echo "=== Docker Compose Status ==="
-          cd /opt/gh-dynamic-runners && docker compose ps 2>/dev/null || docker-compose ps 2>/dev/null || true
-          echo "=== Nginx / Reverse Proxy Check ==="
-          sudo nginx -t 2>&1 || true
-          sudo cat /etc/nginx/sites-enabled/gha.winfosolutions.com 2>/dev/null || sudo cat /etc/nginx/conf.d/gha.conf 2>/dev/null || echo "No nginx site config found"
-          echo "=== Systemctl nginx status ==="
-          sudo systemctl status nginx --no-pager 2>&1 || true
+          echo "=== Host User & Environment ==="
+          id
+          echo "USER: $USER"
+          echo "HOME: $HOME"
+          echo "PATH: $PATH"
+          echo "PWD: $(pwd)"
+          echo "=== Tools on Host ==="
+          which python3 || echo "python3 not in PATH"
+          python3 --version || true
+          which pip || which pip3 || echo "pip not in PATH"
+          pip --version || pip3 --version || true
+          which gh || echo "gh not in PATH"
+          gh --version || true
+          which oci || echo "oci not in PATH"
+          oci --version || true
+          echo "=== Locate tools in filesystem ==="
+          type -a python3 || true
+          whereis python3 || true
+          whereis gh || true
+          whereis oci || true
+          echo "=== Check /home directories and .oci ==="
+          ls -la /home/
+          ls -la ~/.oci/ 2>&1 || echo "no ~/.oci"
+          ls -la /home/*/.oci 2>&1 || true
+          ls -la /root/.oci 2>&1 || true
+          echo "=== Actions Runner Services on Host ==="
+          ps aux | grep -i runner | grep -v grep || true
+          systemctl list-units | grep -i runner || true
+          systemctl status 'actions.runner.*' --no-pager 2>&1 || true
+          echo "=== Actions Runner .env and .path ==="
+          ls -la /u02/ghrunner/actions-runner/ 2>/dev/null || ls -la /home/*/actions-runner/ 2>/dev/null || true
+          cat /u02/ghrunner/actions-runner/.path 2>/dev/null || cat /home/*/actions-runner/.path 2>/dev/null || true
+          cat /u02/ghrunner/actions-runner/.env 2>/dev/null || cat /home/*/actions-runner/.env 2>/dev/null || true
 
