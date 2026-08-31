@@ -107,10 +107,15 @@ def generate_jit_config(name: str, runner_group_id: int, labels: list, work_fold
     the old registration-token endpoint needed.
     """
     s = settings()
+    reserved = {"self-hosted", "linux", "x64", "arm64", "windows", "macos"}
+    custom_labels = [l for l in labels if isinstance(l, str) and l.lower() not in reserved]
+    if not custom_labels:
+        custom_labels = labels
+
     response = requests.post(
         f"{s.github_api_url}/orgs/{s.github_org}/actions/runners/generate-jitconfig",
         headers=gh_headers(), timeout=20,
-        json={"name": name, "runner_group_id": runner_group_id, "labels": labels, "work_folder": work_folder},
+        json={"name": name, "runner_group_id": runner_group_id, "labels": custom_labels, "work_folder": work_folder},
     )
     response.raise_for_status()
     return response.json()
