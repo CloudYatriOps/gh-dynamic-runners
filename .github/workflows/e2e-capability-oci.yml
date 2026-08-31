@@ -1,10 +1,10 @@
-﻿name: E2E - Capability Tag (oci)
+name: E2E - Capability Tag (oci)
 on:
   workflow_dispatch:
 
 jobs:
   dynamic-oci:
-    runs-on: [self-hosted, oci]
+    runs-on: [oci]
     steps:
       - uses: actions/checkout@v4
       - name: Report the runner that picked this job up
