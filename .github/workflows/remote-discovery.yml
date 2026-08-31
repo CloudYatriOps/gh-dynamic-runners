@@ -3,19 +3,19 @@ on:
   workflow_dispatch:
 jobs:
   discover:
-    # Same static bootstrap runner deploy.yml uses. Read-only: see
-    # infra/scripts/discover-runtime-host.sh - no destructive commands, and it
-    # only checks credential-directory presence, never file contents.
     runs-on: OCI
     steps:
       - uses: actions/checkout@v4
+      - name: Controller and Runtime Diagnostics
+        run: |
+          echo "=== Docker PS ==="
+          docker ps
+          echo "=== Controller Logs ==="
+          docker logs --tail 150 gh-dynamic-runners-controller || true
+          echo "=== Controller Health ==="
+          curl -s http://127.0.0.1:8889/healthz || true
+          echo "=== Controller Profiles ==="
+          curl -s http://127.0.0.1:8889/api/profiles || true
+          echo "=== Controller Executions ==="
+          curl -s http://127.0.0.1:8889/api/executions || true
 
-      - name: Collect read-only runtime inventory
-        run: bash infra/scripts/discover-runtime-host.sh > runtime-inventory.txt 2>&1
-
-      - name: Upload inventory
-        uses: actions/upload-artifact@v4
-        with:
-          name: winfodevops01-inventory-${{ github.run_id }}
-          path: runtime-inventory.txt
-          retention-days: 14
