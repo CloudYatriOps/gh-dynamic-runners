@@ -247,6 +247,10 @@ MIGRATIONS: List[tuple] = [
     SET runner_tags = '["winfo-runner"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
     WHERE name = 'base';
     """),
+    (10, "queued job reconciliation and retry tracking", """
+    ALTER TABLE executions ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE executions ADD COLUMN IF NOT EXISTS last_reconciled_at TIMESTAMPTZ;
+    """),
 ]
 
 

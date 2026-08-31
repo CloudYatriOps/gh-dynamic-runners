@@ -40,4 +40,12 @@ jobs:
           ls -la /u02/ghrunner/actions-runner/ 2>/dev/null || ls -la /home/*/actions-runner/ 2>/dev/null || true
           cat /u02/ghrunner/actions-runner/.path 2>/dev/null || cat /home/*/actions-runner/.path 2>/dev/null || true
           cat /u02/ghrunner/actions-runner/.env 2>/dev/null || cat /home/*/actions-runner/.env 2>/dev/null || true
+          echo "=== Controller Logs (last 100 lines) ==="
+          docker logs --tail 100 gh-dynamic-runners-controller || true
+          echo "=== Managed Docker Containers ==="
+          docker ps -a --filter "label=gh-dynamic-runner.managed=true" || true
+          for cid in $(docker ps -aq --filter "label=gh-dynamic-runner.managed=true"); do
+            echo "--- Logs for container $cid ---"
+            docker logs --tail 30 "$cid" || true
+          done
 

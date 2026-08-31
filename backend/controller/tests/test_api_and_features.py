@@ -893,6 +893,67 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
         assert key not in ("GH_TOKEN", "GITHUB_TOKEN", "token")
 
 
+def test_poller_stuck_queued_job_reconciliation_bounded(monkeypatch):
+    """Verify poller detects stuck queued job whose container died/timed out and retries up to 3 times safely."""
+    from app.poller import poll_once
+    from datetime import datetime, timezone, timedelta
+    import app.database as db
+    import app.github_client as gh_client
+    import app.poller as pl
+
+    # Mock repos and runs
+    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "WinfoSolutions/gh-dynamic-runners"}])
+    monkeypatch.setattr(pl, "list_queued_runs", lambda owner, repo: [{"id": 111, "name": "CI", "created_at": "2026-08-31T12:00:00Z"}])
+    monkeypatch.setattr(pl, "list_jobs_for_run", lambda owner, repo, run_id: [{
+        "id": 999111,
+        "status": "queued",
+        "labels": ["self-hosted", "oci"],
+        "workflow_name": "CI",
+    }])
+
+    # 1. Existing execution is stuck in provisioning with inactive container and retry_count=0
+    old_time = datetime.now(timezone.utc) - timedelta(seconds=120)
+    existing_execution = {
+        "execution_id": "exec-stuck-123",
+        "github_job_id": 999111,
+        "state": "provisioning",
+        "container_id": "dead-container-id",
+        "retry_count": 0,
+        "created_at": old_time,
+    }
+    monkeypatch.setattr(db, "find_execution_by_job", lambda jid: existing_execution)
+
+    updated_execs = []
+    audits = []
+    monkeypatch.setattr(db, "update_execution", lambda eid, **kwargs: updated_execs.append((eid, kwargs)))
+    monkeypatch.setattr(db, "audit", lambda actor, action, target, detail: audits.append((action, target, detail)))
+
+    dispatched = []
+    monkeypatch.setattr(pl, "start_runner", lambda job, delivery, repository, metadata: dispatched.append(job) or {"started": True})
+
+    # Docker client reports container not found/inactive
+    class FakeContainers:
+        def get(self, cid):
+            raise Exception("No such container")
+    class FakeDocker:
+        containers = FakeContainers()
+    monkeypatch.setattr(pl, "client_", lambda: FakeDocker())
+
+    # First poll: detects inactive container, updates retry_count=1, audits, and re-provisions
+    summary = poll_once()
+    assert summary["started"] == 1
+    assert len(dispatched) == 1
+    assert updated_execs[0] == ("exec-stuck-123", {"retry_count": 1})
+    assert audits[0][0] == "queued_job_reprovision_retry"
+
+    # 2. When retry_count reaches max (3), it does NOT re-provision again (bounded protection against infinite loops)
+    existing_execution["retry_count"] = 3
+    dispatched.clear()
+    summary2 = poll_once()
+    assert summary2["started"] == 0
+    assert len(dispatched) == 0
+
+
 
 
 

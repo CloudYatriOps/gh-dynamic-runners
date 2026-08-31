@@ -7,11 +7,12 @@ already relies on, so a controller restart never reprovisions a job it
 already started - it just re-polls repos and skips jobs with a record.
 """
 import threading
+import time
 
 from app import database
 from app.github_client import list_installation_repos, list_jobs_for_run, list_queued_runs
 from app.platform_config import logger, settings
-from app.runners import start_runner
+from app.runners import client_, start_runner
 
 stop_event = threading.Event()
 
@@ -57,10 +58,40 @@ def poll_once() -> dict:
                 seen += 1
                 job_id = job.get("id")
                 existing = database.find_execution_by_job(job_id) if job_id else None
-                if existing and existing.get("state") in ("running", "completed"):
-                    continue  # already active or finished
-                if existing and existing.get("state") == "provisioning" and existing.get("container_id"):
-                    continue  # container is already starting/active
+                if existing:
+                    state = existing.get("state")
+                    if state in ("running", "completed"):
+                        continue  # already active or finished
+                    if state == "provisioning":
+                        retries = int(existing.get("retry_count") or 0)
+                        container_id = existing.get("container_id")
+                        now_ts = time.time()
+                        queued_ts = None
+                        if existing.get("created_at"):
+                            try:
+                                queued_ts = existing["created_at"].timestamp()
+                            except Exception:
+                                pass
+
+                        container_active = False
+                        if container_id:
+                            try:
+                                c = client_().containers.get(container_id)
+                                container_active = c.status in ("running", "created", "restarting")
+                            except Exception:
+                                container_active = False
+
+                        is_stuck = not container_active or (queued_ts and (now_ts - queued_ts) > 90)
+                        if is_stuck and retries < 3:
+                            logger.warning("poll_reconciling_stuck_queued_job", extra={
+                                "component": "poller", "github_job_id": job_id, "retry_count": retries + 1,
+                                "reason": "container_inactive" if not container_active else "provisioning_timeout",
+                            })
+                            database.update_execution(existing["execution_id"], retry_count=retries + 1)
+                            database.audit("poller", "queued_job_reprovision_retry", target=str(job_id),
+                                           detail={"retry_count": retries + 1, "repository": full_name})
+                        else:
+                            continue  # Active container or exceeded max retries
                 try:
                     job_actor = (job.get("triggering_actor") or {}).get("login") or actor
                     metadata = {
