@@ -57,8 +57,10 @@ def poll_once() -> dict:
                 seen += 1
                 job_id = job.get("id")
                 existing = database.find_execution_by_job(job_id) if job_id else None
-                if existing and existing.get("state") in ("provisioning", "running", "completed"):
-                    continue  # already active or finished on a prior poll
+                if existing and existing.get("state") in ("running", "completed"):
+                    continue  # already active or finished
+                if existing and existing.get("state") == "provisioning" and existing.get("container_id"):
+                    continue  # container is already starting/active
                 try:
                     job_actor = (job.get("triggering_actor") or {}).get("login") or actor
                     metadata = {
