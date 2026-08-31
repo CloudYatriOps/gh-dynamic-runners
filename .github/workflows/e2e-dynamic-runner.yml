@@ -42,6 +42,7 @@ jobs:
           python3 --version
           pip --version
           gh --version
+          terraform --version
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
@@ -86,6 +87,7 @@ jobs:
           python3 --version
           pip --version
           gh --version
+          terraform --version
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
@@ -115,6 +117,7 @@ jobs:
           python3 --version
           pip --version
           gh --version
+          terraform --version
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
