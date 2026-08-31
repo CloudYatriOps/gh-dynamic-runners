@@ -8,14 +8,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Controller and Runtime Diagnostics
         run: |
+          echo "=== Pruning stopped managed containers ==="
+          docker container prune -f --filter "label=com.winfosolutions.runner.managed=true" || true
           echo "=== Docker PS ==="
           docker ps
           echo "=== Controller Logs ==="
           docker logs --tail 150 gh-dynamic-runners-controller || true
           echo "=== Controller Health ==="
           curl -s http://127.0.0.1:8889/healthz || true
-          echo "=== Controller Profiles ==="
-          curl -s http://127.0.0.1:8889/api/profiles || true
-          echo "=== Controller Executions ==="
-          curl -s http://127.0.0.1:8889/api/executions || true
 

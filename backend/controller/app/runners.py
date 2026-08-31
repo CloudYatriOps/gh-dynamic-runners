@@ -344,11 +344,10 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
         actor=actor, head_branch=head_branch, head_sha=head_sha, queued_at=queued_at,
     )
 
-    # containers.run() only pulls when the image is absent locally, so a
-    # mutable tag (":latest" or untagged) never picks up a newer push once
-    # cached. Pull explicitly for those; pinned tags/digests are immutable
-    # and don't need it. Registry hiccups fall back to whatever's cached.
-    if profile.image.endswith(":latest") or ":" not in profile.image.rsplit("/", 1)[-1]:
+    # Pull image if not already cached locally, or if mutable and absent
+    try:
+        client_().images.get(profile.image)
+    except DockerException:
         try:
             client_().images.pull(profile.image)
         except DockerException:
