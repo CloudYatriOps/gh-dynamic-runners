@@ -798,6 +798,17 @@ def test_remote_credential_directory_and_file_mounted_into_runner_container(monk
     assert "JIT_CONFIG" in environment
 
 
+def test_no_github_webhook_endpoint_exposed():
+    from app.main import create_app
+    flask_app = create_app()
+    client = flask_app.test_client()
+    res_get = client.get("/github/webhook")
+    assert res_get.status_code == 404
+    res_post = client.post("/github/webhook")
+    assert res_post.status_code == 404
+
+
+
 
 
 

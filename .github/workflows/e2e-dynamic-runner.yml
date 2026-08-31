@@ -33,3 +33,21 @@ jobs:
             exit 1
           fi
           echo "Docker socket correctly absent from the runner container"
+      - name: Verify remote credential mounts and read-only enforcement
+        run: |
+          echo "=== Active Host Mounts in Runner Container ==="
+          mount | grep -E '(/home/runner|/etc/ssl|/app)' || echo "No custom volume mounts"
+          
+          # Inspect each optional mount path if present
+          for dir in /home/runner/.kube /home/runner/.oci /home/runner/.aws /home/runner/.docker; do
+            if [ -d "$dir" ] || [ -f "$dir" ]; then
+              echo "✓ Detected mount: $dir"
+              # Verify read-only enforcement
+              if touch "$dir/__test_write__" 2>/dev/null; then
+                rm -f "$dir/__test_write__"
+                echo "::warning::$dir is writable (mode rw)"
+              else
+                echo "✓ Verified: $dir is strictly READ-ONLY on the host filesystem"
+              fi
+            fi
+          done

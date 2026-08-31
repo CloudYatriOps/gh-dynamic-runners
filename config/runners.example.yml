@@ -82,7 +82,7 @@ profiles:
     # Job fails cleanly if any of these is unavailable.
     required_credentials: []
     # Mounted when present on the host, silently skipped when absent.
-    optional_credentials: [git]
+    optional_credentials: [git, oci, kube, aws, azure, docker, argocd]
     cpu_limit: 1.0
     memory_limit: 2g
     pids_limit: 512
