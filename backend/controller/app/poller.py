@@ -56,8 +56,9 @@ def poll_once() -> dict:
                     continue
                 seen += 1
                 job_id = job.get("id")
-                if job_id and database.find_execution_by_job(job_id):
-                    continue  # already provisioned (or rejected) on a prior poll
+                existing = database.find_execution_by_job(job_id) if job_id else None
+                if existing and existing.get("state") in ("provisioning", "running", "completed"):
+                    continue  # already active or finished on a prior poll
                 try:
                     job_actor = (job.get("triggering_actor") or {}).get("login") or actor
                     metadata = {

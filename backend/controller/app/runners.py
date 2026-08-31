@@ -125,8 +125,10 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
                 env_vars = json.loads(env_vars)
             except Exception:
                 env_vars = {}
-        source_path = (row.get("source") or f"/home/runner/.credentials/{name}").replace("${HOST_HOME}", host_home)
         if row.get("has_content"):
+            source_path = row.get("source") or f"/tmp/gh-dynamic-runners/credentials/{name}"
+            if source_path.startswith("/home/runner/.credentials/"):
+                source_path = f"/tmp/gh-dynamic-runners/credentials/{name}"
             try:
                 full_row = database.get_credential_config(name, include_secret=True)
                 if full_row and full_row.get("content"):
@@ -140,6 +142,9 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
                             pass
             except Exception:
                 pass
+        else:
+            source_path = (row.get("source") or "").replace("${HOST_HOME}", host_home)
+
         result[name] = Credential(
             name=name,
             source=source_path,
@@ -235,7 +240,7 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
         default_max_runners=cfg.default_max_runners,
         default_min_runners=cfg.default_min_runners,
         default_profile=cfg.default_profile,
-        profiles=cfg.profiles,
+        profiles=all_profiles,
         groups=cfg.groups,
         credentials=all_creds,
     )
