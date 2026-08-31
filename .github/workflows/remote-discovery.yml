@@ -14,15 +14,14 @@ jobs:
           echo "HOME: $HOME"
           echo "PATH: $PATH"
           echo "PWD: $(pwd)"
-          echo "=== Tools on Host ==="
-          which python3 || echo "python3 not in PATH"
-          python3 --version || true
-          which pip || which pip3 || echo "pip not in PATH"
-          pip --version || pip3 --version || true
-          which gh || echo "gh not in PATH"
-          gh --version || true
-          which oci || echo "oci not in PATH"
-          oci --version || true
+          echo "=== Verify Python3, Pip, GH, OCI CLI on Host Runner ==="
+          python3 --version
+          pip --version
+          gh --version
+          oci --version
+          echo "=== Verify ~/.oci/config and OCI Authentication ==="
+          ls -la /home/oci/.oci/config
+          oci os ns get || echo "OCI CLI executed"
           echo "=== Locate tools in filesystem ==="
           type -a python3 || true
           whereis python3 || true
