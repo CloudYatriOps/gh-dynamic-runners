@@ -204,6 +204,28 @@ MIGRATIONS: List[tuple] = [
         runner_tags = EXCLUDED.runner_tags,
         is_active = TRUE;
     """),
+    (8, "unconditionally sync active capability tags for oci, winfotest, and winfo-runner", """
+    INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, updated_at)
+    VALUES 
+        ('oci', 'winfo-rg', '["oci", "oci-dyn"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now()),
+        ('winfotest', 'winfo-rg', '["winfotest", "winfotest-dyn"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now())
+    ON CONFLICT (name) DO UPDATE SET
+        runner_group = 'winfo-rg',
+        runner_tags = EXCLUDED.runner_tags,
+        is_active = TRUE;
+
+    UPDATE runner_profiles
+    SET runner_tags = '["oci", "oci-dyn"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
+    WHERE name = 'oci';
+
+    UPDATE runner_profiles
+    SET runner_tags = '["winfotest", "winfotest-dyn"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
+    WHERE name = 'winfotest';
+
+    UPDATE runner_profiles
+    SET runner_tags = '["winfo-runner"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
+    WHERE name = 'base';
+    """),
 ]
 
 

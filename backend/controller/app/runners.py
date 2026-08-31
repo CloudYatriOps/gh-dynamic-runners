@@ -220,6 +220,12 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
         group=group.name, profile=profile.name, image=profile.image, labels=labels,
     )
 
+    # Clean up any exited containers before evaluating capacity
+    try:
+        reap_once()
+    except Exception:
+        pass
+
     # Capacity, total then per-group.
     total_ceiling = effective_total_max(cfg.max_runners_total)
     if len(managed_containers()) >= total_ceiling:
