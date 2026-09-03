@@ -1712,7 +1712,10 @@ function showAppView() {
   // Background live refresh interval (30s) for live operational views (releases, runners, dashboard)
   if (!window._platformRefreshTimer) {
     window._platformRefreshTimer = setInterval(() => {
-      if (!document.hidden && ['releases', 'runners', 'dashboard'].includes(currentView)) {
+      // Do not auto-refresh if document is hidden, a drawer/modal is open, or an input element has focus
+      const drawerOpen = !$('#drawer').hidden;
+      const isInputFocused = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+      if (!document.hidden && !drawerOpen && !isInputFocused && ['releases', 'runners', 'dashboard'].includes(currentView)) {
         render(currentView);
       }
     }, 30000);
@@ -1744,6 +1747,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Logout button
   $('#logout-btn').addEventListener('click', () => {
+    if (window._platformRefreshTimer) {
+      clearInterval(window._platformRefreshTimer);
+      window._platformRefreshTimer = null;
+    }
     setSession('');
     showLoginView('You have signed out successfully.');
   });
