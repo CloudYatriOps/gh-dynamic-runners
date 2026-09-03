@@ -22,6 +22,7 @@ direct host access is for emergencies.
 | Manage Host Credential Mounts | Credentials tab in Admin Console, or `PUT /api/credentials` |
 | Change runner capacity | Configuration tab in Admin Console, or `PUT /api/capacity` |
 | Change idle cleanup schedules | Cleanup tab in Admin Console, or `PUT /api/schedules` |
+| Release Visibility / Matrix | Release Management tab in Console, or `GET /api/releases/overview` |
 
 ## Containers
 
