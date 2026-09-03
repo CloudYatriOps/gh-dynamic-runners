@@ -97,16 +97,12 @@ class Credential:
     env: Dict[str, str] = field(default_factory=dict)
 
     def available(self) -> bool:
-        if Path(self.source).exists():
-            return True
-        for alt in ("/home/oci", "/home/runner", "/root"):
-            if self.source.startswith("/home/runner/") and alt != "/home/runner":
-                if Path(self.source.replace("/home/runner", alt, 1)).exists():
-                    return True
-            elif self.source.startswith("/home/oci/") and alt != "/home/oci":
-                if Path(self.source.replace("/home/oci", alt, 1)).exists():
-                    return True
-        return False
+        if not self.source:
+            return False
+        try:
+            return Path(self.source).exists()
+        except Exception:
+            return False
 
 
 @dataclass(frozen=True)

@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import docker
@@ -366,6 +367,7 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     volumes = {
         cred.source: {"bind": cred.target, "mode": cred.mode}
         for cred in mounts.values()
+        if cred.available() and Path(cred.source).exists()
     }
 
     # JIT config, not a registration token + config.sh handshake: the blob
