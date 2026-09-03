@@ -1708,6 +1708,15 @@ function showAppView() {
   $('#current-user-name').textContent = currentUser;
   $('#current-user-role').textContent = currentUserRole.toUpperCase();
   render(currentView);
+
+  // Background live refresh interval (30s) for live operational views (releases, runners, dashboard)
+  if (!window._platformRefreshTimer) {
+    window._platformRefreshTimer = setInterval(() => {
+      if (!document.hidden && ['releases', 'runners', 'dashboard'].includes(currentView)) {
+        render(currentView);
+      }
+    }, 30000);
+  }
 }
 
 // --- Event Handlers -------------------------------------------------------
