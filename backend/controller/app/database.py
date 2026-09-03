@@ -503,43 +503,6 @@ def state_counts() -> Dict[str, int]:
 
 
 # --------------------------------------------------------------------------
-# Webhook idempotency (survives restart, unlike the previous in-memory dict)
-# --------------------------------------------------------------------------
-
-
-def claim_delivery(delivery_id: str, event: str, action: str) -> bool:
-    """True if this delivery is new. False if already seen.
-
-    Falls back to allowing the delivery when the database is unavailable:
-    a duplicate runner is recoverable, a dropped job is not.
-    """
-    if not available() or not delivery_id:
-        return True
-    try:
-        with cursor(commit=True) as cur:
-            cur.execute(
-                "INSERT INTO webhook_deliveries (delivery_id, event, action) VALUES (%s, %s, %s)"
-                " ON CONFLICT (delivery_id) DO NOTHING RETURNING delivery_id",
-                (delivery_id, event, action),
-            )
-            return cur.fetchone() is not None
-    except Exception:
-        logger.exception("delivery_claim_failed", extra={"component": "database"})
-        return True
-
-
-def prune_deliveries(older_than_seconds: int = 86400 * 7) -> int:
-    if not available():
-        return 0
-    with cursor(commit=True) as cur:
-        cur.execute(
-            "DELETE FROM webhook_deliveries WHERE received_at < now() - make_interval(secs => %s)",
-            (older_than_seconds,),
-        )
-        return cur.rowcount or 0
-
-
-# --------------------------------------------------------------------------
 # Audit
 # --------------------------------------------------------------------------
 

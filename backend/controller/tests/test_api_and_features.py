@@ -1258,6 +1258,26 @@ def test_storage_health_reporting():
     assert "docker" in health
 
 
+def test_runner_name_collision_resistance_and_long_inputs():
+    """Verify runner names never exceed 64 chars and produce unique names across timestamps."""
+    from app.runners import generate_runner_name
+
+    long_actor = "super-long-organization-service-account-actor-name"
+    long_group = "enterprise-security-isolated-runner-group-zone-b"
+    long_tag = "specialized-machine-learning-cuda-gpu-tensor-tag"
+
+    # Generate with explicit timestamps
+    name1 = generate_runner_name(actor=long_actor, group_name=long_group, capability_tag=long_tag, timestamp_str="20260903-120001")
+    name2 = generate_runner_name(actor=long_actor, group_name=long_group, capability_tag=long_tag, timestamp_str="20260903-120002")
+
+    assert len(name1) <= 64
+    assert len(name2) <= 64
+    assert name1 != name2
+    assert name1.endswith("-20260903-120001")
+    assert name2.endswith("-20260903-120002")
+
+
+
 
 
 

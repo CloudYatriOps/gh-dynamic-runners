@@ -42,7 +42,6 @@ class Settings:
     github_org: str
     github_org_url: str
     github_api_url: str
-    webhook_secret: str
     app_id: str
     installation_id: str
     app_key_path: str
@@ -66,7 +65,6 @@ class Settings:
             github_org=os.environ["GITHUB_ORG"],
             github_org_url=os.environ["GITHUB_ORG_URL"],
             github_api_url=os.getenv("GITHUB_API_URL", "https://api.github.com"),
-            webhook_secret=os.getenv("WEBHOOK_SECRET", ""),
             app_id=os.getenv("GITHUB_APP_ID", ""),
             installation_id=os.getenv("GITHUB_APP_INSTALLATION_ID", ""),
             app_key_path=os.getenv("GITHUB_APP_PRIVATE_KEY_PATH", "/run/secrets/github-app.pem"),
