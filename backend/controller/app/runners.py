@@ -256,6 +256,9 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
 
     outcome = resolve(labels, effective_cfg, known_runner_groups())
     if isinstance(outcome, Rejection):
+        logger.warning("start_runner_rejected", extra={
+            "component": "runners", "reason": outcome.reason, "detail": outcome.detail, "labels": labels,
+        })
         return {"started": False, "reason": outcome.reason, **(outcome.detail or {})}
 
     group, profile, github_group_id = outcome.group, outcome.profile, outcome.github_group_id

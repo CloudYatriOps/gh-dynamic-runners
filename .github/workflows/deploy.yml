@@ -150,6 +150,8 @@ jobs:
             exit 1
           fi
           jq . /tmp/health.json
+          echo "=== Controller Startup Logs ==="
+          docker compose -f infra/docker/docker-compose.yml logs --tail 30 controller || true
           # Migrations run at controller startup; surface the resulting version.
           {
             echo "### Deployment"

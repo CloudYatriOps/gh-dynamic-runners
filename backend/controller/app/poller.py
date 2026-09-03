@@ -6,6 +6,7 @@ database.find_execution_by_job the webhook's in_progress/completed handler
 already relies on, so a controller restart never reprovisions a job it
 already started - it just re-polls repos and skips jobs with a record.
 """
+from datetime import datetime, timezone
 import threading
 import time
 
@@ -78,6 +79,18 @@ def poll_once() -> dict:
 
                     if container_active:
                         continue
+
+                    # If the execution is actively provisioning/starting, give it at least 60s before considering it stuck
+                    created_at = existing.get("created_at")
+                    if created_at and state in ("provisioning", "starting"):
+                        now_utc = datetime.now(timezone.utc)
+                        if isinstance(created_at, datetime):
+                            elapsed = (now_utc - (created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc))).total_seconds()
+                        else:
+                            elapsed = 999.0
+                        if elapsed < 60.0:
+                            # Still within startup/image-pull grace period, don't duplicate
+                            continue
 
                     # If container is not active, reconcile up to 3 times
                     retries = int(existing.get("retry_count") or 0)

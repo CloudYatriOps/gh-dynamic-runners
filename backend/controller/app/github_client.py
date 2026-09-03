@@ -90,6 +90,8 @@ def list_runner_groups() -> list:
         f"{s.github_api_url}/orgs/{s.github_org}/actions/runner-groups",
         headers=gh_headers(), params={"per_page": 100}, timeout=20,
     )
+    if response.status_code != 200:
+        logger.warning("list_runner_groups_failed", extra={"status": response.status_code, "body": response.text})
     response.raise_for_status()
     return response.json().get("runner_groups", [])
 
@@ -117,6 +119,8 @@ def generate_jit_config(name: str, runner_group_id: int, labels: list, work_fold
         headers=gh_headers(), timeout=20,
         json={"name": name, "runner_group_id": runner_group_id, "labels": custom_labels, "work_folder": work_folder},
     )
+    if response.status_code != 201:
+        logger.error("generate_jit_config_failed", extra={"status": response.status_code, "body": response.text})
     response.raise_for_status()
     return response.json()
 
