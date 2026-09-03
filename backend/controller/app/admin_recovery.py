@@ -172,14 +172,14 @@ def main():
 
     # Confirmation
     if not args.yes:
-        print(f"==================================================================")
+        print("==================================================================")
         print(f" BREAK-GLASS RECOVERY: Reset temporary password for admin '{target_username}'")
-        print(f"==================================================================")
-        print(f"This will:")
-        print(f"  1. Generate a temporary password with a 1-hour expiration.")
+        print("==================================================================")
+        print("This will:")
+        print("  1. Generate a temporary password with a 1-hour expiration.")
         print(f"  2. Invalidate all currently active sessions for '{target_username}'.")
-        print(f"  3. Require an immediate password change upon sign-in.")
-        print(f"  4. Record an administrative audit event.")
+        print("  3. Require an immediate password change upon sign-in.")
+        print("  4. Record an administrative audit event.")
         print()
         response = input("Are you sure you wish to proceed? [y/N]: ").strip().lower()
         if response not in ("y", "yes"):
@@ -198,7 +198,7 @@ def main():
     print(f" Target Administrator : {result['username']}")
     print(f" Temporary Password   : {result['temp_password']}")
     print(f" Validity             : 1 hour ({result['expires_in_seconds']} seconds)")
-    print(f" Forced Password Reset: ENABLED (User MUST change password on sign-in)")
+    print(" Forced Password Reset: ENABLED (User MUST change password on sign-in)")
     print(f" Active Sessions Reaped: {result['sessions_invalidated']}")
     print("==================================================================")
     print(" IMPORTANT:")

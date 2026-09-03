@@ -19,7 +19,7 @@ from typing import Dict, Optional
 from app.platform_config import logger, settings
 from app.redact import redact, redact_text
 
-CATEGORIES = ("webhook", "provisioning", "runner", "execution", "cleanup")
+CATEGORIES = ("poller", "provisioning", "runner", "execution", "cleanup")
 
 
 def execution_dir(execution_id: str, created: Optional[datetime] = None) -> Path:

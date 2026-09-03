@@ -8,7 +8,6 @@ already started - it just re-polls repos and skips jobs with a record.
 """
 from datetime import datetime, timezone
 import threading
-import time
 
 from app import database
 from app.github_client import list_installation_repos, list_jobs_for_run, list_queued_runs
@@ -121,7 +120,7 @@ def poll_once() -> dict:
                     })
                     if result.get("started"):
                         started += 1
-                    else:
+                    elif result.get("reason") not in ("no_matching_capability_tag", "group_disabled"):
                         errors += 1
                 except Exception:
                     logger.exception("poll_start_runner_failed", extra={

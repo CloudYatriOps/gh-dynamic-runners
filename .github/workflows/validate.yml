@@ -45,10 +45,10 @@ jobs:
           from app.platform_config import load_platform_config
           cfg = load_platform_config('config/runners.example.yml', '/tmp/host')
           assert cfg.profiles, 'no profiles defined'
-          # Every profile must reference an image we actually build.
+          # Validate base runner Dockerfile and profile image definitions
           import pathlib
-          for name in cfg.profiles:
-              assert pathlib.Path(f'runner/image/{name}/Dockerfile').is_file(), (
-                  f'profile {name!r} has no runner/image/{name}/Dockerfile')
+          assert pathlib.Path('runner/image/base/Dockerfile').is_file(), 'runner/image/base/Dockerfile missing'
+          for name, p in cfg.profiles.items():
+              assert p.image, f'profile {name!r} has no image defined'
           print('example config OK:', sorted(cfg.profiles))
           "

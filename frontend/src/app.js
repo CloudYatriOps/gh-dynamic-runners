@@ -529,7 +529,7 @@ views.config = async () => {
                   <button type="button" class="ghost btn-xs toggle-prof-btn"
                     data-name="${esc(p.name)}"
                     data-active="${p.is_active !== false}">${p.is_active !== false ? 'Disable' : 'Enable'}</button>
-                  ${p.name !== 'base' ? `<button type="button" class="danger btn-xs delete-prof-btn" data-name="${esc(p.name)}">Delete</button>` : ''}
+                  <button type="button" class="danger btn-xs delete-prof-btn" data-name="${esc(p.name)}">Delete</button>
                 </div>
               `;
             }
@@ -834,6 +834,13 @@ views.audit = async () => {
 
 // 8. Interactive Documentation & Operations Guide View
 views.docs = async () => {
+  let profilesList = [];
+  try {
+    const profData = await api('/api/profiles');
+    profilesList = (profData && profData.profiles) || [];
+  } catch {
+    profilesList = [];
+  }
   return `
     <div class="docs-container">
       <!-- Quick Redirection Hub -->
@@ -852,7 +859,7 @@ views.docs = async () => {
                 <span>🏷️</span>
                 <span>Runner Profiles & Tags</span>
               </div>
-              <p class="muted small" style="margin:0.5rem 0 1rem;">Configure capability tags, runner groups (<span class="mono">winfo-rg</span>), CPU/RAM limits, and container images.</p>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Configure capability tags, target runner groups, CPU/RAM limits, and container images.</p>
             </div>
             <button type="button" class="primary btn-sm" data-jump="config-profiles">👉 Manage Profiles</button>
           </div>
@@ -863,7 +870,7 @@ views.docs = async () => {
                 <span>🔐</span>
                 <span>Credentials & Secret Mounts</span>
               </div>
-              <p class="muted small" style="margin:0.5rem 0 1rem;">Upload/paste keys or map host paths (<span class="mono">.oci, .aws, .kube, .docker, git</span>) into runner containers.</p>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Upload/paste keys or map host paths into runner containers.</p>
             </div>
             <button type="button" class="primary btn-sm" data-jump="config-credentials">👉 Manage Credentials</button>
           </div>
@@ -927,9 +934,9 @@ views.docs = async () => {
           <div style="background:var(--surface-raised); padding:1rem 1.25rem; border-radius:var(--radius); border-left:4px solid var(--accent);">
             <strong>Core Contract:</strong> The controller functions as an outbound poller that queries GitHub for queued workflow jobs.
             <ol style="margin:0.5rem 0 0 1.25rem; padding:0;">
-              <li><strong>Job Enqueued:</strong> A workflow in any repository runs with capability labels (e.g. <span class="mono">runs-on: [oci-dyn]</span> or <span class="mono">runs-on: [winfo-runner]</span>).</li>
+              <li><strong>Job Enqueued:</strong> A workflow in any repository runs with capability labels (e.g. <span class="mono">runs-on: [custom-capability-tag]</span>).</li>
               <li><strong>Capability Matching:</strong> The controller compares the queued job's requested labels against active <strong>Runner Profiles</strong> defined in the Console.</li>
-              <li><strong>Dynamic Runner Creation:</strong> If an active capability tag matches, the controller generates a GitHub Just-In-Time (JIT) configuration and spins up an isolated Docker container in the target runner group (<span class="mono">winfo-rg</span>).</li>
+              <li><strong>Dynamic Runner Creation:</strong> If an active capability tag matches, the controller generates a GitHub Just-In-Time (JIT) configuration and spins up an isolated Docker container in the configured runner group.</li>
               <li><strong>Ephemeral Execution:</strong> The runner container executes exactly one job, streams logs, and terminates immediately.</li>
               <li><strong>Reaping & Cleanup:</strong> The controller reaps the stopped container and unregisters the runner from GitHub. Zero persistent container reuse.</li>
             </ol>
@@ -942,7 +949,7 @@ views.docs = async () => {
         <div class="section-card-head">
           <div>
             <h3>🔐 2. Authentication, Credentials & Secret Mounts</h3>
-            <p class="muted small">How cloud provider credentials (.oci, .aws, .kube, .docker, git) and headless GitHub authentication are delivered to runners.</p>
+            <p class="muted small">How cloud provider credentials and headless GitHub authentication are delivered to runners.</p>
           </div>
           <button type="button" class="primary btn-sm" data-jump="config-credentials">Go to Credentials Table</button>
         </div>
@@ -954,10 +961,10 @@ views.docs = async () => {
             <div class="card" style="border-top:3px solid #10b981;">
               <strong>1. Host Path / Storage Location</strong>
               <p class="muted small" style="margin-top:0.4rem;">
-                On the runtime host (<span class="mono">winfodevops01</span>), credentials reside under <span class="mono">/home/oci/</span> (e.g. <span class="mono">/home/oci/.oci</span>).
-                If a credential source was configured as <span class="mono">/home/runner/.oci</span> on an unmounted path, it will show as <em>"Missing on Host"</em>.
+                On the runtime host, credentials reside under configured host paths (e.g. <span class="mono">\${HOST_HOME}/.kube</span> or <span class="mono">/home/runner/.oci</span>).
+                If a credential source was configured as a path that does not exist or lacks read permissions, it will show as <em>"Missing on Host"</em> or <em>"Inaccessible"</em>.
                 <br><br>
-                <strong>Solution:</strong> Ensure the host path is set to <span class="mono">\${HOST_HOME}/.oci</span> or <span class="mono">/home/oci/.oci</span>, OR upload the configuration file / paste the private key directly in the Admin Console!
+                <strong>Solution:</strong> Ensure the host path is valid and readable, OR upload the configuration file / paste the private key directly in the Admin Console!
               </p>
             </div>
             <div class="card" style="border-top:3px solid #3b82f6;">
@@ -965,7 +972,7 @@ views.docs = async () => {
               <p class="muted small" style="margin-top:0.4rem;">
                 Even if a credential exists, it will only be mounted into runner containers if it is assigned to the profile handling that job!
                 <br><br>
-                <strong>Solution:</strong> Go to <button type="button" class="link-btn" data-jump="config-profiles">Profiles</button>, click <strong>Edit</strong> on your profile (e.g. <span class="mono">oci</span> or <span class="mono">base</span>), and ensure the required/optional credential checkboxes (e.g. <span class="mono">oci</span>, <span class="mono">aws</span>, <span class="mono">kube</span>) are checked.
+                <strong>Solution:</strong> Go to <button type="button" class="link-btn" data-jump="config-profiles">Profiles</button>, click <strong>Edit</strong> on your profile (e.g. <span class="mono">oci</span> or <span class="mono">standard</span>), and ensure the required/optional credential checkboxes (e.g. <span class="mono">oci</span>, <span class="mono">aws</span>, <span class="mono">kube</span>) are checked.
               </p>
             </div>
           </div>
@@ -1005,31 +1012,23 @@ views.docs = async () => {
                   <th>Workflow Capability Tags</th>
                   <th>Target Runner Group</th>
                   <th>Hardware Limits</th>
-                  <th>Default Credentials</th>
+                  <th>Required Credentials</th>
+                  <th>Status</th>
                 </tr>
               </thead>
               <tbody>
-                <tr>
-                  <td><span class="mono"><strong>oci</strong></span></td>
-                  <td><span class="tag-pill">oci</span> <span class="tag-pill">oci-dyn</span></td>
-                  <td><span class="mono">winfo-rg</span></td>
-                  <td>1.0 CPU · 2 GB RAM</td>
-                  <td><span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">git</span> <span class="tag-pill">aws</span></td>
-                </tr>
-                <tr>
-                  <td><span class="mono"><strong>winfotest</strong></span></td>
-                  <td><span class="tag-pill">winfotest</span> <span class="tag-pill">winfotest-dyn</span></td>
-                  <td><span class="mono">winfo-rg</span></td>
-                  <td>1.0 CPU · 2 GB RAM</td>
-                  <td><span class="tag-pill">git</span> <span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">docker</span></td>
-                </tr>
-                <tr>
-                  <td><span class="mono"><strong>base</strong></span></td>
-                  <td><span class="tag-pill">winfo-runner</span></td>
-                  <td><span class="mono">winfo-rg</span></td>
-                  <td>1.0 CPU · 2 GB RAM</td>
-                  <td><span class="tag-pill">git</span> <span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">aws</span> <span class="tag-pill">azure</span></td>
-                </tr>
+                ${profilesList.length ? profilesList.map(p => `
+                  <tr>
+                    <td><span class="mono"><strong>${esc(p.name)}</strong></span></td>
+                    <td>${(p.runner_tags || []).map(t => `<span class="tag-pill">${esc(t)}</span>`).join(' ') || '<span class="muted">—</span>'}</td>
+                    <td><span class="mono">${esc(p.runner_group || '—')}</span></td>
+                    <td>${esc(p.cpu_limit || 1.0)} CPU · ${esc(p.memory_limit || '2g')} RAM</td>
+                    <td>${(p.required_credentials || []).map(c => `<span class="tag-pill">${esc(c)}</span>`).join(' ') || '<span class="muted">None</span>'}</td>
+                    <td><span class="pill ${p.is_active !== false ? 'pill-ok' : 'pill-warn'}">${p.is_active !== false ? 'Active' : 'Disabled'}</span></td>
+                  </tr>
+                `).join('') : `
+                  <tr><td colspan="6" class="muted text-center" style="padding:1.5rem;">No runner profiles configured yet. Add your first profile in Configuration.</td></tr>
+                `}
               </tbody>
             </table>
           </div>

@@ -1,7 +1,5 @@
-import json
 import time
 from datetime import datetime, timezone
-import pytest
 from app import database, runners
 from app.platform_config import Credential, PlatformConfig, Profile, Group
 
@@ -196,7 +194,7 @@ def test_role_based_password_expiry_policy():
 
 
 def test_verify_user_credentials_password_handling():
-    from datetime import datetime, timezone, timedelta
+    from datetime import timezone, timedelta
     from app import database
 
     # Priority 50: Admin login works normally even with a timestamp in password_expires_at (expiry paused)
@@ -410,7 +408,6 @@ def test_capacity_limit_rbac_and_mutation(monkeypatch):
 
 def test_meaningful_runner_naming_custom_tags():
     import re
-    from datetime import datetime, timezone
     from app.platform_config import PlatformConfig, Profile
 
     cfg = PlatformConfig(
@@ -432,9 +429,9 @@ def test_meaningful_runner_naming_custom_tags():
     labels = ["self-hosted", "oci", "terraform"]
 
     filtered_tags = [
-        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
-        for l in labels
-        if l and l not in (f"{cfg.group_prefix}{group_name}", "self-hosted", "base")
+        re.sub(r"[^a-zA-Z0-9_\-]", "", lbl).lower()
+        for lbl in labels
+        if lbl and lbl not in (f"{cfg.group_prefix}{group_name}", "self-hosted", "base")
     ]
     tag_str = "-".join(sorted(set(filtered_tags)))
     runner_name = generate_runner_name(actor, group_name, tag_str, "20260831-120000")
@@ -480,7 +477,6 @@ def test_profile_toggle_enable_disable_rbac(monkeypatch):
 def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
     """Full lifecycle: Admin configures custom tags in DB -> Resolves to correct group -> Generates meaningful runner name."""
     import re
-    from datetime import datetime, timezone
     from app.platform_config import PlatformConfig, Profile, Group
     from app.routing import resolve, Resolution
     from app.runners import effective_profiles
@@ -538,9 +534,9 @@ def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
     from app.runners import generate_runner_name
     actor = "kparmar-admin"
     filtered_tags = [
-        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
-        for l in workflow_labels
-        if l and l not in ("dynamic-group-production-k8s-rg", "self-hosted", "base")
+        re.sub(r"[^a-zA-Z0-9_\-]", "", lbl).lower()
+        for lbl in workflow_labels
+        if lbl and lbl not in ("dynamic-group-production-k8s-rg", "self-hosted", "base")
     ]
     tag_str = "-".join(sorted(set(filtered_tags)))
     runner_name = generate_runner_name(actor, outcome.group.name, tag_str, "20260831-120000")
@@ -621,7 +617,6 @@ def test_credential_remote_server_path_validation_and_rbac(monkeypatch):
 def test_validate_path_endpoint_validation_and_rbac(monkeypatch, tmp_path):
     from flask import Flask
     from app.api import bp
-    import app.database as db
 
     app = Flask(__name__)
     app.register_blueprint(bp)
@@ -823,7 +818,6 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
     from app.runners import start_runner
     import app.database as db
     import app.runners as rn
-    import app.github_client as gh_client
 
     recorded_executions = []
     monkeypatch.setattr(db, "record_execution", lambda **kwargs: recorded_executions.append(kwargs))
@@ -891,9 +885,8 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
 def test_poller_stuck_queued_job_reconciliation_bounded(monkeypatch):
     """Verify poller detects stuck queued job whose container died/timed out and retries up to 3 times safely."""
     from app.poller import poll_once
-    from datetime import datetime, timezone, timedelta
+    from datetime import datetime, timedelta
     import app.database as db
-    import app.github_client as gh_client
     import app.poller as pl
 
     # Mock repos and runs
@@ -1052,7 +1045,6 @@ def test_storage_health_reporting_and_thresholds(monkeypatch):
 def test_cleanup_stale_storage_conservative(monkeypatch):
     """Verify cleanup_stale_storage only reaps stopped managed containers and dangling images."""
     import app.runners as rn
-    import time
 
     now = int(time.time())
     
@@ -1121,7 +1113,7 @@ def test_queued_job_routing_matrix_with_configured_and_unconfigured_tags(monkeyp
     3. Queued job with disabled profile -> rejected (no runner created)
     4. Queued job with multiple labels -> resolves matching active profile
     """
-    from app.routing import resolve, labels_from_job, Rejection
+    from app.routing import resolve, Rejection
     from app.platform_config import PlatformConfig, Profile, Group
 
     profiles = {
@@ -1157,6 +1149,126 @@ def test_queued_job_routing_matrix_with_configured_and_unconfigured_tags(monkeyp
     # 4. Only generic labels without capability tag -> Rejection
     res4 = resolve(["self-hosted", "linux", "x64"], cfg, known_groups)
     assert isinstance(res4, Rejection)
+
+
+def test_safe_exists_and_permission_safety(tmp_path):
+    """Verify safe_exists returns True for existing files, False for missing or permission errors."""
+    from app.runners import safe_exists
+    
+    test_file = tmp_path / "test.txt"
+    test_file.write_text("content", encoding="utf-8")
+    
+    assert safe_exists(str(test_file)) is True
+    assert safe_exists(str(tmp_path / "nonexistent.txt")) is False
+    assert safe_exists("") is False
+    assert safe_exists(None) is False
+
+
+def test_credential_content_validation_and_2mb_limit():
+    """Verify 2 MB size limit, binary file rejection, and extension allowlist."""
+    from app.api import validate_credential_content, MAX_CREDENTIAL_SIZE
+
+    # Valid JSON
+    assert validate_credential_content("config.json", '{"key": "value"}') is None
+    # Valid YAML
+    assert validate_credential_content("config.yaml", "key: value\n") is None
+    # Valid PEM
+    assert validate_credential_content("key.pem", "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----\n") is None
+    # Valid SSH key filename without extension
+    assert validate_credential_content("id_rsa", "-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----\n") is None
+
+    # Invalid extension
+    err_ext = validate_credential_content("evil.exe", "malicious content")
+    assert err_ext is not None
+    assert "Unsupported file format" in err_ext
+
+    # Binary file (null byte)
+    err_bin = validate_credential_content("key.pem", "binary\x00data")
+    assert err_bin is not None
+    assert "Binary files are not supported" in err_bin
+
+    # Exceeds 2 MB
+    large_content = "a" * (MAX_CREDENTIAL_SIZE + 1024)
+    err_size = validate_credential_content("large.txt", large_content)
+    assert err_size is not None
+    assert "exceeds maximum allowed size of 2 MB" in err_size
+
+
+def test_credential_source_path_validation():
+    """Verify absolute path enforcement, traversal rejection, and metacharacter rejection."""
+    from app.api import validate_credential_source_path
+
+    # Valid absolute paths
+    assert validate_credential_source_path("/home/runner/.kube") is None
+    assert validate_credential_source_path("/home/runner/.oci/config") is None
+    assert validate_credential_source_path("${HOST_HOME}/.aws") is None
+
+    # Directory traversal rejection
+    assert "directory traversal rejected" in validate_credential_source_path("/home/runner/../etc/passwd")
+
+    # Relative path rejection
+    assert "must be an absolute path" in validate_credential_source_path("relative/path/.kube")
+
+    # Shell metacharacter rejection
+    assert "contains forbidden characters" in validate_credential_source_path("/home/runner/.kube; rm -rf /")
+    assert "contains forbidden characters" in validate_credential_source_path("/home/runner/.kube | cat")
+
+
+def test_provisioning_pause_and_resume_switch(monkeypatch):
+    """Verify provisioning pause flag stops poller without affecting health/status monitoring."""
+    from app import database
+    import app.poller as pl
+
+    # Mock pause state
+    paused = False
+    monkeypatch.setattr(database, "is_provisioning_paused", lambda: paused)
+
+    # When paused, poll_once skips provisioning
+    paused = True
+    res = pl.poll_once()
+    assert res.get("paused") is True
+    assert res.get("started") == 0
+
+    # When active, poll_once runs
+    paused = False
+    monkeypatch.setattr(pl, "list_installation_repos", lambda: [])
+    res_active = pl.poll_once()
+    assert res_active.get("paused") is not True
+
+
+def test_storage_health_reporting():
+    """Verify storage health reports disk capacity metrics and Docker container stats."""
+    from app import runners
+
+    health = runners.get_storage_health()
+    assert isinstance(health, dict)
+    assert "status" in health
+    assert "total_gb" in health
+    assert "used_gb" in health
+    assert "free_gb" in health
+    assert "percent_used" in health
+    assert "docker" in health
+
+
+def test_runner_name_collision_resistance_and_long_inputs():
+    """Verify runner names never exceed 64 chars and produce unique names across timestamps."""
+    from app.runners import generate_runner_name
+
+    long_actor = "super-long-organization-service-account-actor-name"
+    long_group = "enterprise-security-isolated-runner-group-zone-b"
+    long_tag = "specialized-machine-learning-cuda-gpu-tensor-tag"
+
+    # Generate with explicit timestamps
+    name1 = generate_runner_name(actor=long_actor, group_name=long_group, capability_tag=long_tag, timestamp_str="20260903-120001")
+    name2 = generate_runner_name(actor=long_actor, group_name=long_group, capability_tag=long_tag, timestamp_str="20260903-120002")
+
+    assert len(name1) <= 64
+    assert len(name2) <= 64
+    assert name1 != name2
+    assert name1.endswith("-20260903-120001")
+    assert name2.endswith("-20260903-120002")
+
+
 
 
 
