@@ -615,13 +615,53 @@ views.releases = async () => {
       </div>
     </div>
 
+    <!-- Environment Promotion Flow Banner (Leading vs Trailing) -->
+    <div class="card" style="margin-bottom: 1.5rem; background: var(--surface-raised); border-left: 4px solid var(--accent);">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
+        <div>
+          <div class="small muted" style="text-transform:uppercase; font-size:0.75rem; font-weight:700; letter-spacing:0.05em;">Promotion Hierarchy &amp; Lead Status</div>
+          <div style="font-size:1.1rem; font-weight:700; margin-top:0.2rem;">
+            ${esc(data.leading_summary || 'All environments aligned')}
+          </div>
+        </div>
+        ${stages.length > 0 ? `
+          <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+            ${stages.map((st, i) => `
+              <span class="pill ${i === 0 ? 'pill-ok' : 'pill-unknown'}" style="font-weight:700;">${esc(st)}</span>
+              ${i < stages.length - 1 ? '<span class="muted" style="font-weight:bold;">→</span>' : ''}
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    </div>
+
     <!-- Release Matrix -->
-    <div class="card" style="padding:0; overflow:hidden;">
+    <div class="card" style="padding:0; overflow:hidden; margin-bottom: 1.5rem;">
       <div style="padding:1rem 1.25rem; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
         <h3 style="margin:0;">Release Matrix</h3>
-        <span class="muted small">Rows: Applications · Columns: Discovered Promotion Stages</span>
+        <span class="muted small">Rows: Applications · Columns: Configured/Discovered Promotion Stages</span>
       </div>
       ${matrixHtml}
+    </div>
+
+    <!-- Recent Deployment Activity Timeline -->
+    <div class="card">
+      <h3 style="margin:0 0 0.75rem 0;">Recent Deployment Activity</h3>
+      ${(data.timeline && data.timeline.length > 0) ? `
+        <div class="timeline-list">
+          ${data.timeline.map(ev => `
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:0.5rem 0; border-bottom:1px solid var(--border-subtle);">
+              <div style="display:flex; align-items:center; gap:0.75rem;">
+                <span class="mono small muted">${when(ev.timestamp)}</span>
+                <strong>${esc(ev.application)}</strong>
+                <span class="mono small">${esc(ev.version)}</span>
+                <span class="pill pill-unknown">${esc(ev.environment)}</span>
+              </div>
+              <div>${pill(ev.status)}</div>
+            </div>
+          `).join('')}
+        </div>
+      ` : '<p class="muted small" style="margin:0;">No recent deployment events recorded. Deployment events will appear here once live GitOps providers are active.</p>'}
     </div>
   `;
 };
@@ -1631,6 +1671,16 @@ async function openReleaseDrawer(appName) {
             </tbody>
           </table>
         </div>
+      </div>
+
+      <!-- What Changed / Change Summary -->
+      <div>
+        <h4 style="margin:0 0 0.5rem 0;">Changes &amp; Release Notes</h4>
+        ${(data.changes && data.changes.length > 0) ? `
+          <ul style="margin:0 0 0 1.2rem; padding:0;">
+            ${data.changes.map(c => `<li>${esc(c)}</li>`).join('')}
+          </ul>
+        ` : '<p class="muted small" style="margin:0;">No explicit change notes provided for this release.</p>'}
       </div>
     `;
   } catch (err) {

@@ -269,3 +269,15 @@ def test_integration_secrets_never_exposed(client):
         health_text = health_resp.get_data(as_text=True)
         assert "super-secret-kargo-token-123" not in health_text
         assert "super-secret-argocd-token-456" not in health_text
+
+
+def test_configured_environments_setting():
+    """RELEASE_ENVIRONMENTS env var sets default ordered stage names."""
+    with patch.dict(os.environ, {"RELEASE_ENVIRONMENTS": "dev,test,stage,prod"}, clear=False):
+        cfg = ReleaseConfig.from_env()
+        assert cfg.configured_environments == ["DEV", "TEST", "STAGE", "PROD"]
+        provider = CompositeReleaseProvider(cfg)
+        overview = provider.get_overview()
+        assert overview["stages"] == ["DEV", "TEST", "STAGE", "PROD"]
+        assert overview["leading_summary"] == "All environments aligned"
+

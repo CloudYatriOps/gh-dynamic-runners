@@ -124,12 +124,27 @@ class IntegrationStatus:
 
 
 @dataclass
+class DeploymentEvent:
+    """A chronological deployment event for the activity timeline."""
+    timestamp: str = ""  # ISO-8601
+    application: str = ""
+    environment: str = ""
+    version: str = ""
+    status: str = "deployed"  # deployed, deploying, failed, awaiting_promotion
+    actor: str = ""
+    commit_sha: str = ""
+    duration_seconds: Optional[int] = None
+
+
+@dataclass
 class ReleaseOverview:
     """Full payload returned by GET /api/releases/overview."""
     summary: ReleaseSummary = field(default_factory=ReleaseSummary)
     stages: List[str] = field(default_factory=list)
     applications: List[ApplicationRelease] = field(default_factory=list)
     needs_attention: List[Dict[str, Any]] = field(default_factory=list)
+    timeline: List[Dict[str, Any]] = field(default_factory=list)
+    leading_summary: str = ""
     integrations: Dict[str, Dict[str, str]] = field(default_factory=dict)
     last_updated: str = ""
 
@@ -144,6 +159,7 @@ class ReleaseDetail:
     pipeline: List[Dict[str, Any]] = field(default_factory=list)
     stages: List[StageStatus] = field(default_factory=list)
     history: List[Dict[str, Any]] = field(default_factory=list)
+    changes: List[str] = field(default_factory=list)
     blocker: Optional[Dict[str, str]] = None
     source_links: Dict[str, str] = field(default_factory=dict)
 
@@ -162,12 +178,16 @@ class ReleaseConfig:
     argocd_enabled: bool = False
     argocd_api_url: str = ""
     argocd_token: str = ""
+    configured_environments: List[str] = field(default_factory=list)
     refresh_interval: int = 30  # seconds
 
     @classmethod
     def from_env(cls) -> "ReleaseConfig":
         def _bool(name: str, default: bool = False) -> bool:
             return os.getenv(name, str(default)).lower() in {"1", "true", "yes", "on"}
+
+        raw_envs = os.getenv("RELEASE_ENVIRONMENTS", "").strip()
+        envs = [e.strip().upper() for e in raw_envs.split(",") if e.strip()] if raw_envs else []
 
         return cls(
             kargo_enabled=_bool("KARGO_ENABLED", False),
@@ -177,8 +197,10 @@ class ReleaseConfig:
             argocd_enabled=_bool("ARGOCD_ENABLED", False),
             argocd_api_url=os.getenv("ARGOCD_API_URL", ""),
             argocd_token=os.getenv("ARGOCD_TOKEN", ""),
+            configured_environments=envs,
             refresh_interval=int(os.getenv("RELEASE_REFRESH_INTERVAL", "30")),
         )
+
 
 
 # ---------------------------------------------------------------------------
@@ -376,11 +398,15 @@ class CompositeReleaseProvider:
         integrations = self.get_integrations()
 
         if not self.any_configured:
+            # If explicit environments were configured via RELEASE_ENVIRONMENTS, expose them even in standby
+            env_stages = self._config.configured_environments if self._config.configured_environments else []
             return {
                 "summary": asdict(ReleaseSummary()),
-                "stages": [],
+                "stages": env_stages,
                 "applications": [],
                 "needs_attention": [],
+                "timeline": [],
+                "leading_summary": "All environments aligned" if env_stages else "No environments configured",
                 "integrations": integrations,
                 "configured": False,
                 "message": "No release management integrations are configured. "
@@ -391,7 +417,8 @@ class CompositeReleaseProvider:
 
         # Merge data from all enabled providers
         all_apps: List[ApplicationRelease] = []
-        all_stages: List[str] = []
+        all_stages: List[str] = list(self._config.configured_environments)
+        timeline_events: List[Dict[str, Any]] = []
 
         for provider in (self._kargo, self._argocd):
             try:
@@ -405,9 +432,15 @@ class CompositeReleaseProvider:
             except Exception as exc:
                 logger.warning("Release provider error: %s", exc)
 
-        # Build summary
+        # Build summary and calculate leading/behind overview
         summary = ReleaseSummary()
         needs_attention: List[Dict[str, Any]] = []
+        leading_summary = "All environments aligned"
+        max_behind_overall = 0
+        leading_app = ""
+        leading_stage = all_stages[0] if all_stages else ""
+        trailing_stage = all_stages[-1] if all_stages else ""
+
         for app in all_apps:
             summary.total_releases += 1
             for stage in app.stages:
@@ -423,6 +456,9 @@ class CompositeReleaseProvider:
                     summary.healthy += 1
                 if stage.behind_count and stage.behind_count > 0:
                     summary.behind += 1
+                    if stage.behind_count > max_behind_overall:
+                        max_behind_overall = stage.behind_count
+                        leading_app = app.application
 
             if app.needs_attention:
                 needs_attention.append({
@@ -430,11 +466,16 @@ class CompositeReleaseProvider:
                     "reasons": app.attention_reasons,
                 })
 
+        if max_behind_overall > 0 and leading_stage and trailing_stage:
+            leading_summary = f"{leading_stage} is leading {trailing_stage} by {max_behind_overall} release(s)"
+
         return {
             "summary": asdict(summary),
             "stages": all_stages,
             "applications": [asdict(a) for a in all_apps],
             "needs_attention": needs_attention,
+            "timeline": timeline_events,
+            "leading_summary": leading_summary,
             "integrations": integrations,
             "configured": True,
             "last_updated": now,
