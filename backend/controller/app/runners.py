@@ -355,7 +355,7 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     filtered_tags = [
         re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
         for l in labels
-        if l and l not in (f"{cfg.group_prefix}{group.name}", "self-hosted", "base")
+        if l and l not in (f"{cfg.group_prefix}{group.name}", "self-hosted")
     ]
     if filtered_tags:
         tag_str = "-".join(sorted(set(filtered_tags)))
@@ -363,14 +363,12 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
         prof_tags = [
             re.sub(r"[^a-zA-Z0-9_\-]", "", t).lower()
             for t in (getattr(profile, "runner_tags", None) or [])
-            if t and t not in (f"{cfg.group_prefix}{group.name}", "self-hosted", "base")
+            if t and t not in (f"{cfg.group_prefix}{group.name}", "self-hosted")
         ]
         if prof_tags:
             tag_str = "-".join(sorted(set(prof_tags)))
-        elif profile.name and profile.name != "base":
+        elif profile.name:
             tag_str = re.sub(r"[^a-zA-Z0-9_\-]", "", profile.name).lower()
-        elif cfg.dynamic_label and cfg.dynamic_label != "base":
-            tag_str = re.sub(r"[^a-zA-Z0-9_\-]", "", cfg.dynamic_label).lower()
         else:
             tag_str = "runner"
 

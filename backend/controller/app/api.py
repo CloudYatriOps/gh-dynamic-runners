@@ -1232,8 +1232,6 @@ def delete_profile(name):
     name = str(name).strip()
     if not name:
         return jsonify({"error": "name_required"}), 400
-    if name == "base":
-        return jsonify({"error": "cannot_delete_default", "detail": "Cannot delete default profile 'base'"}), 400
     success = database.delete_runner_profile(name)
     if not success:
         return jsonify({"error": "not_found", "detail": f"Profile '{name}' not found in database"}), 404

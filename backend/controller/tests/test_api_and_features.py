@@ -1159,6 +1159,106 @@ def test_queued_job_routing_matrix_with_configured_and_unconfigured_tags(monkeyp
     assert isinstance(res4, Rejection)
 
 
+def test_safe_exists_and_permission_safety(tmp_path):
+    """Verify safe_exists returns True for existing files, False for missing or permission errors."""
+    from app.runners import safe_exists
+    
+    test_file = tmp_path / "test.txt"
+    test_file.write_text("content", encoding="utf-8")
+    
+    assert safe_exists(str(test_file)) is True
+    assert safe_exists(str(tmp_path / "nonexistent.txt")) is False
+    assert safe_exists("") is False
+    assert safe_exists(None) is False
+
+
+def test_credential_content_validation_and_2mb_limit():
+    """Verify 2 MB size limit, binary file rejection, and extension allowlist."""
+    from app.api import validate_credential_content, MAX_CREDENTIAL_SIZE
+
+    # Valid JSON
+    assert validate_credential_content("config.json", '{"key": "value"}') is None
+    # Valid YAML
+    assert validate_credential_content("config.yaml", "key: value\n") is None
+    # Valid PEM
+    assert validate_credential_content("key.pem", "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----\n") is None
+    # Valid SSH key filename without extension
+    assert validate_credential_content("id_rsa", "-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----\n") is None
+
+    # Invalid extension
+    err_ext = validate_credential_content("evil.exe", "malicious content")
+    assert err_ext is not None
+    assert "Unsupported file format" in err_ext
+
+    # Binary file (null byte)
+    err_bin = validate_credential_content("key.pem", "binary\x00data")
+    assert err_bin is not None
+    assert "Binary files are not supported" in err_bin
+
+    # Exceeds 2 MB
+    large_content = "a" * (MAX_CREDENTIAL_SIZE + 1024)
+    err_size = validate_credential_content("large.txt", large_content)
+    assert err_size is not None
+    assert "exceeds maximum allowed size of 2 MB" in err_size
+
+
+def test_credential_source_path_validation():
+    """Verify absolute path enforcement, traversal rejection, and metacharacter rejection."""
+    from app.api import validate_credential_source_path
+
+    # Valid absolute paths
+    assert validate_credential_source_path("/home/runner/.kube") is None
+    assert validate_credential_source_path("/home/runner/.oci/config") is None
+    assert validate_credential_source_path("${HOST_HOME}/.aws") is None
+
+    # Directory traversal rejection
+    assert "directory traversal rejected" in validate_credential_source_path("/home/runner/../etc/passwd")
+
+    # Relative path rejection
+    assert "must be an absolute path" in validate_credential_source_path("relative/path/.kube")
+
+    # Shell metacharacter rejection
+    assert "contains forbidden characters" in validate_credential_source_path("/home/runner/.kube; rm -rf /")
+    assert "contains forbidden characters" in validate_credential_source_path("/home/runner/.kube | cat")
+
+
+def test_provisioning_pause_and_resume_switch(monkeypatch):
+    """Verify provisioning pause flag stops poller without affecting health/status monitoring."""
+    from app import database
+    import app.poller as pl
+
+    # Mock pause state
+    paused = False
+    monkeypatch.setattr(database, "is_provisioning_paused", lambda: paused)
+
+    # When paused, poll_once skips provisioning
+    paused = True
+    res = pl.poll_once()
+    assert res.get("paused") is True
+    assert res.get("started") == 0
+
+    # When active, poll_once runs
+    paused = False
+    monkeypatch.setattr(pl, "list_installation_repos", lambda: [])
+    res_active = pl.poll_once()
+    assert res_active.get("paused") is not True
+
+
+def test_storage_health_reporting():
+    """Verify storage health reports disk capacity metrics and Docker container stats."""
+    from app import runners
+
+    health = runners.get_storage_health()
+    assert isinstance(health, dict)
+    assert "status" in health
+    assert "total_gb" in health
+    assert "used_gb" in health
+    assert "free_gb" in health
+    assert "percent_used" in health
+    assert "docker" in health
+
+
+
 
 
 

@@ -529,7 +529,7 @@ views.config = async () => {
                   <button type="button" class="ghost btn-xs toggle-prof-btn"
                     data-name="${esc(p.name)}"
                     data-active="${p.is_active !== false}">${p.is_active !== false ? 'Disable' : 'Enable'}</button>
-                  ${p.name !== 'base' ? `<button type="button" class="danger btn-xs delete-prof-btn" data-name="${esc(p.name)}">Delete</button>` : ''}
+                  <button type="button" class="danger btn-xs delete-prof-btn" data-name="${esc(p.name)}">Delete</button>
                 </div>
               `;
             }
