@@ -45,7 +45,7 @@ RUN curl -fsSL -o runner.tgz \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /tmp/*
 
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh && chown -R runner:runner /home/runner
+RUN chmod +x /entrypoint.sh && ln -s /home/runner /home/oci && chown -R runner:runner /home/runner
 
 # No sudo, and not in the docker group. The old image gave the runner user
 # NOPASSWD:ALL plus docker group membership, which together with the socket
