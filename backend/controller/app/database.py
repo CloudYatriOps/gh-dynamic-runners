@@ -262,6 +262,23 @@ MIGRATIONS: List[tuple] = [
     VALUES ('provisioning_paused', 'false'::jsonb, 'system', now())
     ON CONFLICT (key) DO NOTHING;
     """),
+    (12, "assign all credentials across standard profiles and ensure default credential configs", """
+    UPDATE runner_profiles
+    SET optional_credentials = '["git", "oci", "kube", "aws", "azure", "docker", "argocd"]'::jsonb
+    WHERE name IN ('base', 'oci', 'winfotest');
+
+    INSERT INTO credential_configs (name, source, target, mode, env, is_active, updated_at)
+    VALUES
+        ('oci', '${HOST_HOME}/.oci', '/home/runner/.oci', 'ro', '{"OCI_CONFIG_FILE": "/home/runner/.oci/config"}'::jsonb, TRUE, now()),
+        ('aws', '${HOST_HOME}/.aws', '/home/runner/.aws', 'ro', '{"AWS_SHARED_CREDENTIALS_FILE": "/home/runner/.aws/credentials", "AWS_CONFIG_FILE": "/home/runner/.aws/config"}'::jsonb, TRUE, now()),
+        ('azure', '${HOST_HOME}/.azure', '/home/runner/.azure', 'rw', '{"AZURE_CONFIG_DIR": "/home/runner/.azure"}'::jsonb, TRUE, now()),
+        ('kube', '${HOST_HOME}/.kube', '/home/runner/.kube', 'ro', '{"KUBECONFIG": "/home/runner/.kube/config"}'::jsonb, TRUE, now()),
+        ('docker', '${HOST_HOME}/.docker', '/home/runner/.docker', 'ro', '{}'::jsonb, TRUE, now()),
+        ('argocd', '${HOST_HOME}/.config/argocd', '/home/runner/.config/argocd', 'ro', '{}'::jsonb, TRUE, now()),
+        ('git', '${HOST_HOME}/.gitconfig', '/home/runner/.gitconfig', 'ro', '{}'::jsonb, TRUE, now())
+    ON CONFLICT (name) DO UPDATE SET
+        is_active = TRUE;
+    """),
 ]
 
 

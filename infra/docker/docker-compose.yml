@@ -61,7 +61,7 @@ services:
       - ./secrets:/run/secrets:ro
       - ../../config:/app/config:ro
       - ./secrets/docker-config.json:/home/controller/.docker/config.json:ro
-      - ${HOST_HOME:-/home/runner}:${HOST_HOME:-/home/runner}:ro
+      - ${HOST_HOME:-/home/oci}:${HOST_HOME:-/home/oci}:ro
     security_opt:
       - no-new-privileges:true
     read_only: true

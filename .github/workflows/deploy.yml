@@ -90,13 +90,14 @@ jobs:
 
           export GITHUB_ORG_URL="${{ github.server_url }}/${{ github.repository_owner }}"
           export CONTROLLER_VERSION="${{ github.ref_name }}-${GITHUB_SHA::12}"
+          export HOST_HOME="${HOST_HOME:-${HOME:-/home/oci}}"
 
           test -f infra/docker/.env || cp infra/docker/.env.example infra/docker/.env
           ./infra/scripts/render-env.sh infra/docker/.env \
             GITHUB_ORG GITHUB_ORG_URL GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
             WEBHOOK_SECRET DATABASE_PASSWORD ADMIN_API_TOKEN \
             CONTROLLER_VERSION CONTROLLER_GIT_SHA \
-            CONTROLLER_PORT FRONTEND_PORT METRICS_PORT
+            CONTROLLER_PORT FRONTEND_PORT METRICS_PORT HOST_HOME
           chmod 600 infra/docker/.env
 
           # Sync seed runner configuration

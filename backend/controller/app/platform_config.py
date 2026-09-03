@@ -22,6 +22,16 @@ class ConfigError(RuntimeError):
     """Configuration is unusable. Raised at startup, never per-request."""
 
 
+def detect_host_home() -> str:
+    env_home = os.getenv("HOST_HOME")
+    if env_home and env_home != "/home/runner" and Path(env_home).exists():
+        return env_home
+    for candidate in (env_home, "/home/oci", "/home/runner", "/root", str(Path.home())):
+        if candidate and Path(candidate).exists():
+            return candidate
+    return env_home or "/home/oci"
+
+
 # --------------------------------------------------------------------------
 # Deployment wiring (environment)
 # --------------------------------------------------------------------------
@@ -60,7 +70,7 @@ class Settings:
             app_id=os.getenv("GITHUB_APP_ID", ""),
             installation_id=os.getenv("GITHUB_APP_INSTALLATION_ID", ""),
             app_key_path=os.getenv("GITHUB_APP_PRIVATE_KEY_PATH", "/run/secrets/github-app.pem"),
-            host_home=os.getenv("HOST_HOME", "/home/runner"),
+            host_home=os.getenv("HOST_HOME") or detect_host_home(),
             log_dir=os.getenv("LOG_DIR", "/app/logs"),
             config_path=os.getenv("RUNNER_CONFIG_PATH", "/app/config/runners.yml"),
             docker_socket=os.getenv("DOCKER_SOCKET", "/var/run/docker.sock"),
@@ -87,7 +97,16 @@ class Credential:
     env: Dict[str, str] = field(default_factory=dict)
 
     def available(self) -> bool:
-        return Path(self.source).exists()
+        if Path(self.source).exists():
+            return True
+        for alt in ("/home/oci", "/home/runner", "/root"):
+            if self.source.startswith("/home/runner/") and alt != "/home/runner":
+                if Path(self.source.replace("/home/runner", alt, 1)).exists():
+                    return True
+            elif self.source.startswith("/home/oci/") and alt != "/home/oci":
+                if Path(self.source.replace("/home/oci", alt, 1)).exists():
+                    return True
+        return False
 
 
 @dataclass(frozen=True)

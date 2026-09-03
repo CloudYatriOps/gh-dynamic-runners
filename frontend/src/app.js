@@ -832,6 +832,293 @@ views.audit = async () => {
   `;
 };
 
+// 8. Interactive Documentation & Operations Guide View
+views.docs = async () => {
+  return `
+    <div class="docs-container">
+      <!-- Quick Redirection Hub -->
+      <div class="section-card" style="margin-bottom:1.5rem;">
+        <div class="section-card-head">
+          <div>
+            <h3>🚀 Control Plane Quick Operations & Redirections</h3>
+            <p class="muted small">Jump directly to any administrative view or management table to configure profiles, secrets, capacity, or user accounts.</p>
+          </div>
+        </div>
+        
+        <div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap:1rem; margin-top:0.5rem;">
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; background:rgba(59,130,246,0.05); border:1px solid rgba(59,130,246,0.2);">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.5rem; font-weight:600; font-size:1rem; color:var(--text);">
+                <span>🏷️</span>
+                <span>Runner Profiles & Tags</span>
+              </div>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Configure capability tags, runner groups (<span class="mono">winfo-rg</span>), CPU/RAM limits, and container images.</p>
+            </div>
+            <button type="button" class="primary btn-sm" data-jump="config-profiles">👉 Manage Profiles</button>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; background:rgba(16,185,129,0.05); border:1px solid rgba(16,185,129,0.2);">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.5rem; font-weight:600; font-size:1rem; color:var(--text);">
+                <span>🔐</span>
+                <span>Credentials & Secret Mounts</span>
+              </div>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Upload/paste keys or map host paths (<span class="mono">.oci, .aws, .kube, .docker, git</span>) into runner containers.</p>
+            </div>
+            <button type="button" class="primary btn-sm" data-jump="config-credentials">👉 Manage Credentials</button>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; background:rgba(245,158,11,0.05); border:1px solid rgba(245,158,11,0.2);">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.5rem; font-weight:600; font-size:1rem; color:var(--text);">
+                <span>👥</span>
+                <span>User Accounts & RBAC</span>
+              </div>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Manage ADMIN, READ, and AUDIT operators, password policies, and active sessions.</p>
+            </div>
+            <button type="button" class="primary btn-sm" data-jump="users">👉 Manage Users</button>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; background:rgba(139,92,246,0.05); border:1px solid rgba(139,92,246,0.2);">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.5rem; font-weight:600; font-size:1rem; color:var(--text);">
+                <span>🛡️</span>
+                <span>Concurrency & Capacity</span>
+              </div>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Tune max concurrent runners per runner group or globally across the entire platform.</p>
+            </div>
+            <button type="button" class="primary btn-sm" data-jump="config-capacity">👉 Tune Capacity</button>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.5rem; font-weight:600; font-size:1rem; color:var(--text);">
+                <span>📋</span>
+                <span>Live Execution Logs</span>
+              </div>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Inspect end-to-end routing decisions, runner container logs, and execution traces in real time.</p>
+            </div>
+            <button type="button" class="ghost btn-sm" data-jump="executions">👉 View Executions</button>
+          </div>
+
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.5rem; font-weight:600; font-size:1rem; color:var(--text);">
+                <span>🧹</span>
+                <span>Storage & Lifecycle Pruning</span>
+              </div>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Inspect disk usage, prune stopped runner containers, and remove dangling image layers.</p>
+            </div>
+            <button type="button" class="ghost btn-sm" data-jump="cleanup">👉 Storage Cleanup</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 1: Architecture -->
+      <div class="section-card" style="margin-bottom:1.5rem;">
+        <div class="section-card-head">
+          <div>
+            <h3>📖 1. How Dynamic Runner Provisioning Works</h3>
+            <p class="muted small">Architecture overview of the GitHub queued workflow polling lifecycle.</p>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr; gap:1rem; font-size:0.95rem; line-height:1.6;">
+          <div style="background:var(--surface-raised); padding:1rem 1.25rem; border-radius:var(--radius); border-left:4px solid var(--accent);">
+            <strong>Core Contract:</strong> The controller functions as an outbound poller that queries GitHub for queued workflow jobs.
+            <ol style="margin:0.5rem 0 0 1.25rem; padding:0;">
+              <li><strong>Job Enqueued:</strong> A workflow in any repository runs with capability labels (e.g. <span class="mono">runs-on: [oci-dyn]</span> or <span class="mono">runs-on: [winfo-runner]</span>).</li>
+              <li><strong>Capability Matching:</strong> The controller compares the queued job's requested labels against active <strong>Runner Profiles</strong> defined in the Console.</li>
+              <li><strong>Dynamic Runner Creation:</strong> If an active capability tag matches, the controller generates a GitHub Just-In-Time (JIT) configuration and spins up an isolated Docker container in the target runner group (<span class="mono">winfo-rg</span>).</li>
+              <li><strong>Ephemeral Execution:</strong> The runner container executes exactly one job, streams logs, and terminates immediately.</li>
+              <li><strong>Reaping & Cleanup:</strong> The controller reaps the stopped container and unregisters the runner from GitHub. Zero persistent container reuse.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 2: Credentials & Mounts -->
+      <div class="section-card" style="margin-bottom:1.5rem;">
+        <div class="section-card-head">
+          <div>
+            <h3>🔐 2. Authentication, Credentials & Secret Mounts</h3>
+            <p class="muted small">How cloud provider credentials (.oci, .aws, .kube, .docker, git) and headless GitHub authentication are delivered to runners.</p>
+          </div>
+          <button type="button" class="primary btn-sm" data-jump="config-credentials">Go to Credentials Table</button>
+        </div>
+
+        <div style="font-size:0.95rem; line-height:1.6;">
+          <h4 style="margin:0 0 0.5rem; color:var(--accent);">A. Fixing Authentication Failures & "Missing on Host"</h4>
+          <p>If workflows fail with authentication or missing config errors, check the following two requirements:</p>
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1rem; margin:1rem 0;">
+            <div class="card" style="border-top:3px solid #10b981;">
+              <strong>1. Host Path / Storage Location</strong>
+              <p class="muted small" style="margin-top:0.4rem;">
+                On the runtime host (<span class="mono">winfodevops01</span>), credentials reside under <span class="mono">/home/oci/</span> (e.g. <span class="mono">/home/oci/.oci</span>).
+                If a credential source was configured as <span class="mono">/home/runner/.oci</span> on an unmounted path, it will show as <em>"Missing on Host"</em>.
+                <br><br>
+                <strong>Solution:</strong> Ensure the host path is set to <span class="mono">\${HOST_HOME}/.oci</span> or <span class="mono">/home/oci/.oci</span>, OR upload the configuration file / paste the private key directly in the Admin Console!
+              </p>
+            </div>
+            <div class="card" style="border-top:3px solid #3b82f6;">
+              <strong>2. Profile Assignment ("Used By Profiles")</strong>
+              <p class="muted small" style="margin-top:0.4rem;">
+                Even if a credential exists, it will only be mounted into runner containers if it is assigned to the profile handling that job!
+                <br><br>
+                <strong>Solution:</strong> Go to <button type="button" class="link-btn" data-jump="config-profiles">Profiles</button>, click <strong>Edit</strong> on your profile (e.g. <span class="mono">oci</span> or <span class="mono">base</span>), and ensure the required/optional credential checkboxes (e.g. <span class="mono">oci</span>, <span class="mono">aws</span>, <span class="mono">kube</span>) are checked.
+              </p>
+            </div>
+          </div>
+
+          <h4 style="margin:1.25rem 0 0.5rem; color:var(--accent);">B. Supported Credential Ingestion Modes</h4>
+          <ul style="margin:0 0 1rem 1.25rem;">
+            <li><strong>Remote Host Path:</strong> Bind-mounts existing directories or files directly from the host filesystem (<span class="mono">ro</span> read-only by default for safety).</li>
+            <li><strong>Uploaded Secret File:</strong> Upload <span class="mono">.pem</span>, <span class="mono">.key</span>, <span class="mono">.json</span>, <span class="mono">kubeconfig</span>, or <span class="mono">.yaml</span> files. Stored encrypted in PostgreSQL and written to the container at launch.</li>
+            <li><strong>Pasted Secret Content:</strong> Paste API keys, tokens, or configuration strings directly in the web UI.</li>
+          </ul>
+
+          <h4 style="margin:1.25rem 0 0.5rem; color:var(--accent);">C. Headless GitHub CLI (gh) Authentication</h4>
+          <p>
+            Ephemeral runners are automatically provided with a short-lived GitHub App installation token injected as <span class="mono">GH_TOKEN</span> and <span class="mono">GITHUB_TOKEN</span>.
+            Workflow steps can run <span class="mono">gh</span> commands directly without browser authentication or manual user login.
+          </p>
+        </div>
+      </div>
+
+      <!-- Section 3: Profiles & Tags -->
+      <div class="section-card" style="margin-bottom:1.5rem;">
+        <div class="section-card-head">
+          <div>
+            <h3>🏷️ 3. Capability Tags & Runner Profiles</h3>
+            <p class="muted small">How to configure runner capabilities, hardware resource quotas, and routing tags.</p>
+          </div>
+          <button type="button" class="primary btn-sm" data-jump="config-profiles">Go to Profiles Table</button>
+        </div>
+
+        <div style="font-size:0.95rem; line-height:1.6;">
+          <p>Each profile maps capability tags requested by GitHub Actions workflow jobs to a specific container image, resource allocation, and credential set:</p>
+          <div style="overflow-x:auto; margin-top:0.75rem;">
+            <table style="width:100%; font-size:0.9rem;">
+              <thead>
+                <tr>
+                  <th>Profile Name</th>
+                  <th>Workflow Capability Tags</th>
+                  <th>Target Runner Group</th>
+                  <th>Hardware Limits</th>
+                  <th>Default Credentials</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="mono"><strong>oci</strong></span></td>
+                  <td><span class="tag-pill">oci</span> <span class="tag-pill">oci-dyn</span></td>
+                  <td><span class="mono">winfo-rg</span></td>
+                  <td>1.0 CPU · 2 GB RAM</td>
+                  <td><span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">git</span> <span class="tag-pill">aws</span></td>
+                </tr>
+                <tr>
+                  <td><span class="mono"><strong>winfotest</strong></span></td>
+                  <td><span class="tag-pill">winfotest</span> <span class="tag-pill">winfotest-dyn</span></td>
+                  <td><span class="mono">winfo-rg</span></td>
+                  <td>1.0 CPU · 2 GB RAM</td>
+                  <td><span class="tag-pill">git</span> <span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">docker</span></td>
+                </tr>
+                <tr>
+                  <td><span class="mono"><strong>base</strong></span></td>
+                  <td><span class="tag-pill">winfo-runner</span></td>
+                  <td><span class="mono">winfo-rg</span></td>
+                  <td>1.0 CPU · 2 GB RAM</td>
+                  <td><span class="tag-pill">git</span> <span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">aws</span> <span class="tag-pill">azure</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 4: CI/CD Workflow Examples -->
+      <div class="section-card" style="margin-bottom:1.5rem;">
+        <div class="section-card-head">
+          <div>
+            <h3>📝 4. Workflow Authoring Guide & CI/CD Examples</h3>
+            <p class="muted small">Ready-to-use GitHub Actions workflow YAML configurations.</p>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1.25rem;">
+          <div>
+            <h4 style="margin:0 0 0.5rem; color:var(--text);">Example A: OCI Terraform Workflow</h4>
+            <pre style="background:var(--bg); padding:1rem; border-radius:var(--radius); border:1px solid var(--border); font-family:var(--mono); font-size:0.85rem; overflow-x:auto;"><code>name: OCI Infrastructure Plan
+on: [push, workflow_dispatch]
+
+jobs:
+  terraform-plan:
+    name: Terraform Plan (OCI)
+    runs-on: [oci-dyn]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Pre-installed Terraform & OCI
+        run: |
+          terraform --version
+          oci --version
+      - name: Terraform Init & Plan
+        run: |
+          terraform init
+          terraform plan</code></pre>
+          </div>
+
+          <div>
+            <h4 style="margin:0 0 0.5rem; color:var(--text);">Example B: Headless GitHub CLI & Python</h4>
+            <pre style="background:var(--bg); padding:1rem; border-radius:var(--radius); border:1px solid var(--border); font-family:var(--mono); font-size:0.85rem; overflow-x:auto;"><code>name: Automation Script
+on: [push, workflow_dispatch]
+
+jobs:
+  run-automation:
+    name: Run Python Automation
+    runs-on: [winfo-runner]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Headless GitHub CLI
+        run: |
+          gh auth status
+          gh repo view --json name,visibility
+      - name: Python Script
+        run: |
+          python3 --version
+          python3 script.py</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <!-- Section 5: RBAC & Security -->
+      <div class="section-card">
+        <div class="section-card-head">
+          <div>
+            <h3>👥 5. Role-Based Access Control (RBAC) & Security</h3>
+            <p class="muted small">User roles, session timeouts, and emergency break-glass procedures.</p>
+          </div>
+          <button type="button" class="primary btn-sm" data-jump="users">Go to User Management</button>
+        </div>
+
+        <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:1rem; font-size:0.95rem;">
+          <div class="card">
+            <span class="pill pill-ok" style="margin-bottom:0.5rem;">ADMIN</span>
+            <p class="muted small">Full administrative control. Can create/edit/delete profiles, upload credentials, change capacity limits, pause provisioning, and manage user accounts.</p>
+          </div>
+          <div class="card">
+            <span class="pill pill-unknown" style="margin-bottom:0.5rem;">READ</span>
+            <p class="muted small">Read-only operator visibility. Can monitor live runners, view executions and log streams, inspect configuration, but cannot mutate settings or credentials.</p>
+          </div>
+          <div class="card">
+            <span class="pill pill-warn" style="margin-bottom:0.5rem;">AUDIT</span>
+            <p class="muted small">Security auditor access. Dedicated role to review immutable audit trail events, credential updates, login history, and security changes.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+};
+
 // --- Page Renderer & Headers ---------------------------------------------
 
 const PAGE_META = {
@@ -862,6 +1149,10 @@ const PAGE_META = {
   audit: {
     title: 'Audit Trail',
     desc: 'Immutable security event history, configuration changes, and authentication logs.',
+  },
+  docs: {
+    title: 'Documentation & Guide',
+    desc: 'Interactive platform guide, architecture documentation, credential mounts, and operational shortcuts.',
   },
 };
 
@@ -1055,6 +1346,25 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 // Click delegated handlers
 document.addEventListener('click', async (event) => {
+  // Interactive docs and quick-jump redirections
+  const jumpBtn = event.target.closest('[data-jump]');
+  if (jumpBtn) {
+    const target = jumpBtn.dataset.jump;
+    if (target === 'config-profiles') {
+      configActiveTab = 'profiles';
+      render('config');
+    } else if (target === 'config-credentials') {
+      configActiveTab = 'credentials';
+      render('config');
+    } else if (target === 'config-capacity') {
+      configActiveTab = 'capacity';
+      render('config');
+    } else if (views[target]) {
+      render(target);
+    }
+    return;
+  }
+
   // Execution row click
   const execRow = event.target.closest('[data-execution]');
   if (execRow && !event.target.closest('button')) {

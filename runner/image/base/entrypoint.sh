@@ -15,10 +15,27 @@ set -euo pipefail
 
 cd /home/runner/actions-runner
 
+# Ensure /home/oci compatibility if host credentials reference /home/oci while container user is /home/runner
+if [ ! -d /home/oci ] && [ -d /home/runner ]; then
+  ln -s /home/runner /home/oci 2>/dev/null || true
+fi
+
 # Inject short-lived GH_TOKEN / GITHUB_TOKEN into runner .env so steps access gh headlessly
 if [ -n "${GH_TOKEN:-}" ]; then
   echo "GH_TOKEN=${GH_TOKEN}" >> /home/runner/actions-runner/.env
   echo "GITHUB_TOKEN=${GH_TOKEN}" >> /home/runner/actions-runner/.env
+fi
+
+# Export standard credential paths into runner job environment
+if [ -d /home/runner/.oci ]; then
+  echo "OCI_CONFIG_FILE=/home/runner/.oci/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
+fi
+if [ -d /home/runner/.kube ]; then
+  echo "KUBECONFIG=/home/runner/.kube/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
+fi
+if [ -d /home/runner/.aws ]; then
+  echo "AWS_CONFIG_FILE=/home/runner/.aws/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
+  echo "AWS_SHARED_CREDENTIALS_FILE=/home/runner/.aws/credentials" >> /home/runner/actions-runner/.env 2>/dev/null || true
 fi
 
 exec ./run.sh --jitconfig "$JIT_CONFIG"

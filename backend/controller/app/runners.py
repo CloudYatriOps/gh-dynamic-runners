@@ -118,7 +118,7 @@ def effective_max(group_name: str, configured_max: int) -> int:
 def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, Credential]:
     """Merge YAML-configured credentials with database-configured credentials."""
     from pathlib import Path
-    host_home = os.getenv("HOST_HOME", "/home/runner")
+    host_home = os.getenv("HOST_HOME") or platform_config.detect_host_home()
     result = dict(base_credentials)
     for row in database.list_credential_configs():
         if not row.get("is_active", True):
@@ -149,6 +149,13 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
                 pass
         else:
             source_path = (row.get("source") or "").replace("${HOST_HOME}", host_home)
+            if not Path(source_path).exists():
+                for alt in ("/home/oci", "/home/runner", "/root"):
+                    if alt != host_home:
+                        alt_source = (row.get("source") or "").replace("${HOST_HOME}", alt)
+                        if Path(alt_source).exists():
+                            source_path = alt_source
+                            break
 
         result[name] = Credential(
             name=name,

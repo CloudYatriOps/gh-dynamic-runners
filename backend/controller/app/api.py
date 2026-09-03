@@ -946,7 +946,7 @@ def validate_credential_path_endpoint():
 def get_credentials():
     cfg = platform()
     all_profs = runners.effective_profiles(cfg.profiles)
-    host_home = os.getenv("HOST_HOME", "/home/runner")
+    host_home = os.getenv("HOST_HOME") or platform_config.detect_host_home()
 
     def compute_used_by(cred_name: str) -> List[str]:
         return sorted([
@@ -963,6 +963,14 @@ def get_credentials():
             if p.exists():
                 kind = "Directory" if p.is_dir() else ("File" if p.is_file() else "Item")
                 return True, "available", f"Available ({kind}: {expanded})"
+            # Check candidate alternative host paths if default wasn't found
+            for alt in ("/home/oci", "/home/runner", "/root"):
+                if alt != host_home:
+                    alt_expanded = source.replace("${HOST_HOME}", alt)
+                    alt_p = Path(alt_expanded)
+                    if alt_p.exists():
+                        kind = "Directory" if alt_p.is_dir() else ("File" if alt_p.is_file() else "Item")
+                        return True, "available", f"Available ({kind}: {alt_expanded})"
             return False, "missing", f"Missing on host ({expanded})"
         except PermissionError:
             return False, "inaccessible", f"Permission Denied ({expanded})"
