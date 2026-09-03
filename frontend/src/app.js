@@ -965,7 +965,7 @@ views.docs = async () => {
               <p class="muted small" style="margin-top:0.4rem;">
                 Even if a credential exists, it will only be mounted into runner containers if it is assigned to the profile handling that job!
                 <br><br>
-                <strong>Solution:</strong> Go to <button type="button" class="link-btn" data-jump="config-profiles">Profiles</button>, click <strong>Edit</strong> on your profile (e.g. <span class="mono">oci</span> or <span class="mono">base</span>), and ensure the required/optional credential checkboxes (e.g. <span class="mono">oci</span>, <span class="mono">aws</span>, <span class="mono">kube</span>) are checked.
+                <strong>Solution:</strong> Go to <button type="button" class="link-btn" data-jump="config-profiles">Profiles</button>, click <strong>Edit</strong> on your profile (e.g. <span class="mono">oci</span> or <span class="mono">standard</span>), and ensure the required/optional credential checkboxes (e.g. <span class="mono">oci</span>, <span class="mono">aws</span>, <span class="mono">kube</span>) are checked.
               </p>
             </div>
           </div>
@@ -1024,11 +1024,11 @@ views.docs = async () => {
                   <td><span class="tag-pill">git</span> <span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">docker</span></td>
                 </tr>
                 <tr>
-                  <td><span class="mono"><strong>base</strong></span></td>
-                  <td><span class="tag-pill">winfo-runner</span></td>
+                  <td><span class="mono"><strong>standard</strong></span></td>
+                  <td><span class="tag-pill">custom-tag</span> <span class="tag-pill">general</span></td>
                   <td><span class="mono">winfo-rg</span></td>
                   <td>1.0 CPU · 2 GB RAM</td>
-                  <td><span class="tag-pill">git</span> <span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">aws</span> <span class="tag-pill">azure</span></td>
+                  <td><span class="tag-pill">git</span> <span class="tag-pill">oci</span> <span class="tag-pill">kube</span> <span class="tag-pill">aws</span></td>
                 </tr>
               </tbody>
             </table>

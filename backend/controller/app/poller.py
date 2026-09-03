@@ -121,7 +121,7 @@ def poll_once() -> dict:
                     })
                     if result.get("started"):
                         started += 1
-                    else:
+                    elif result.get("reason") not in ("no_matching_capability_tag", "group_disabled"):
                         errors += 1
                 except Exception:
                     logger.exception("poll_start_runner_failed", extra={
