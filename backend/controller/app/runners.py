@@ -116,9 +116,18 @@ def effective_max(group_name: str, configured_max: int) -> int:
     return configured_max
 
 
+def safe_exists(path_str: str) -> bool:
+    """Safely check if path exists without raising PermissionError on restricted host directories."""
+    if not path_str:
+        return False
+    try:
+        return Path(path_str).exists()
+    except (PermissionError, OSError, Exception):
+        return False
+
+
 def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, Credential]:
     """Merge YAML-configured credentials with database-configured credentials."""
-    from pathlib import Path
     host_home = os.getenv("HOST_HOME") or platform_config.detect_host_home()
     result = dict(base_credentials)
     for row in database.list_credential_configs():
@@ -140,7 +149,7 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
                 if full_row and full_row.get("content"):
                     p = Path(source_path)
                     p.parent.mkdir(parents=True, exist_ok=True)
-                    if not p.exists() or p.read_text(encoding="utf-8") != full_row["content"]:
+                    if not safe_exists(source_path) or p.read_text(encoding="utf-8") != full_row["content"]:
                         p.write_text(full_row["content"], encoding="utf-8")
                         try:
                             p.chmod(0o600)
@@ -150,11 +159,11 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
                 pass
         else:
             source_path = (row.get("source") or "").replace("${HOST_HOME}", host_home)
-            if not Path(source_path).exists():
+            if not safe_exists(source_path):
                 for alt in ("/home/oci", "/home/runner", "/root"):
                     if alt != host_home:
                         alt_source = (row.get("source") or "").replace("${HOST_HOME}", alt)
-                        if Path(alt_source).exists():
+                        if safe_exists(alt_source):
                             source_path = alt_source
                             break
 
@@ -370,7 +379,7 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     volumes = {
         cred.source: {"bind": cred.target, "mode": cred.mode}
         for cred in mounts.values()
-        if cred.available() and Path(cred.source).exists()
+        if cred.available() and safe_exists(cred.source)
     }
 
     # JIT config, not a registration token + config.sh handshake: the blob
