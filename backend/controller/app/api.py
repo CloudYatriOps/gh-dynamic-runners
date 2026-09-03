@@ -11,13 +11,13 @@ import os
 import re
 import secrets
 from pathlib import Path
-from typing import Callable, Optional, Dict
+from typing import Callable, Optional, Dict, List, Tuple
 
 import yaml
 from docker.errors import DockerException
 from flask import Blueprint, jsonify, request
 
-from app import database, execution_log, github_client, runners
+from app import database, execution_log, github_client, platform_config, runners
 from app.platform_config import ConfigError, platform, settings
 from app.redact import redact
 
@@ -789,49 +789,6 @@ def delete_capacity(scope):
 # --------------------------------------------------------------------------
 # Credential management
 # --------------------------------------------------------------------------
-
-
-@bp.get("/api/credentials")
-@require_auth
-def list_credentials():
-    cfg = platform()
-    yaml_creds = [
-        {
-            "name": c.name,
-            "target": c.target,
-            "mode": c.mode,
-            "available": c.available(),
-            "origin": "yaml",
-            "is_active": True,
-            "env_keys": sorted(c.env.keys()),
-        }
-        for c in cfg.credentials.values()
-    ]
-    db_creds = []
-    for row in database.list_credential_configs():
-        source_path = row["source"]
-        is_avail = Path(source_path).exists() if source_path else False
-        env_dict = row.get("env") or {}
-        if isinstance(env_dict, str):
-            try:
-                env_dict = json.loads(env_dict)
-            except Exception:
-                env_dict = {}
-        db_creds.append({
-            "name": row["name"],
-            "source": row["source"],
-            "target": row["target"],
-            "mode": row.get("mode", "ro"),
-            "available": is_avail,
-            "origin": "database",
-            "is_active": row.get("is_active", True),
-            "env_keys": sorted(env_dict.keys()),
-            "updated_at": str(row.get("updated_at", "")),
-        })
-
-    db_names = {c["name"] for c in db_creds}
-    combined = db_creds + [c for c in yaml_creds if c["name"] not in db_names]
-    return jsonify({"credentials": combined})
 
 
 ALLOWED_CREDENTIAL_EXTENSIONS = {

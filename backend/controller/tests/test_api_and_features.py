@@ -1,7 +1,5 @@
-import json
 import time
 from datetime import datetime, timezone
-import pytest
 from app import database, runners
 from app.platform_config import Credential, PlatformConfig, Profile, Group
 
@@ -196,7 +194,7 @@ def test_role_based_password_expiry_policy():
 
 
 def test_verify_user_credentials_password_handling():
-    from datetime import datetime, timezone, timedelta
+    from datetime import timezone, timedelta
     from app import database
 
     # Priority 50: Admin login works normally even with a timestamp in password_expires_at (expiry paused)
@@ -410,7 +408,6 @@ def test_capacity_limit_rbac_and_mutation(monkeypatch):
 
 def test_meaningful_runner_naming_custom_tags():
     import re
-    from datetime import datetime, timezone
     from app.platform_config import PlatformConfig, Profile
 
     cfg = PlatformConfig(
@@ -432,9 +429,9 @@ def test_meaningful_runner_naming_custom_tags():
     labels = ["self-hosted", "oci", "terraform"]
 
     filtered_tags = [
-        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
-        for l in labels
-        if l and l not in (f"{cfg.group_prefix}{group_name}", "self-hosted", "base")
+        re.sub(r"[^a-zA-Z0-9_\-]", "", lbl).lower()
+        for lbl in labels
+        if lbl and lbl not in (f"{cfg.group_prefix}{group_name}", "self-hosted", "base")
     ]
     tag_str = "-".join(sorted(set(filtered_tags)))
     runner_name = generate_runner_name(actor, group_name, tag_str, "20260831-120000")
@@ -480,7 +477,6 @@ def test_profile_toggle_enable_disable_rbac(monkeypatch):
 def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
     """Full lifecycle: Admin configures custom tags in DB -> Resolves to correct group -> Generates meaningful runner name."""
     import re
-    from datetime import datetime, timezone
     from app.platform_config import PlatformConfig, Profile, Group
     from app.routing import resolve, Resolution
     from app.runners import effective_profiles
@@ -538,9 +534,9 @@ def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
     from app.runners import generate_runner_name
     actor = "kparmar-admin"
     filtered_tags = [
-        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
-        for l in workflow_labels
-        if l and l not in ("dynamic-group-production-k8s-rg", "self-hosted", "base")
+        re.sub(r"[^a-zA-Z0-9_\-]", "", lbl).lower()
+        for lbl in workflow_labels
+        if lbl and lbl not in ("dynamic-group-production-k8s-rg", "self-hosted", "base")
     ]
     tag_str = "-".join(sorted(set(filtered_tags)))
     runner_name = generate_runner_name(actor, outcome.group.name, tag_str, "20260831-120000")
@@ -621,7 +617,6 @@ def test_credential_remote_server_path_validation_and_rbac(monkeypatch):
 def test_validate_path_endpoint_validation_and_rbac(monkeypatch, tmp_path):
     from flask import Flask
     from app.api import bp
-    import app.database as db
 
     app = Flask(__name__)
     app.register_blueprint(bp)
@@ -823,7 +818,6 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
     from app.runners import start_runner
     import app.database as db
     import app.runners as rn
-    import app.github_client as gh_client
 
     recorded_executions = []
     monkeypatch.setattr(db, "record_execution", lambda **kwargs: recorded_executions.append(kwargs))
@@ -891,9 +885,8 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
 def test_poller_stuck_queued_job_reconciliation_bounded(monkeypatch):
     """Verify poller detects stuck queued job whose container died/timed out and retries up to 3 times safely."""
     from app.poller import poll_once
-    from datetime import datetime, timezone, timedelta
+    from datetime import datetime, timedelta
     import app.database as db
-    import app.github_client as gh_client
     import app.poller as pl
 
     # Mock repos and runs
@@ -1052,7 +1045,6 @@ def test_storage_health_reporting_and_thresholds(monkeypatch):
 def test_cleanup_stale_storage_conservative(monkeypatch):
     """Verify cleanup_stale_storage only reaps stopped managed containers and dangling images."""
     import app.runners as rn
-    import time
 
     now = int(time.time())
     
@@ -1121,7 +1113,7 @@ def test_queued_job_routing_matrix_with_configured_and_unconfigured_tags(monkeyp
     3. Queued job with disabled profile -> rejected (no runner created)
     4. Queued job with multiple labels -> resolves matching active profile
     """
-    from app.routing import resolve, labels_from_job, Rejection
+    from app.routing import resolve, Rejection
     from app.platform_config import PlatformConfig, Profile, Group
 
     profiles = {

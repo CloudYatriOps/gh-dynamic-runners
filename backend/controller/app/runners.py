@@ -17,9 +17,9 @@ from typing import Dict, List, Optional
 import docker
 from docker.errors import DockerException
 
-from app import database, execution_log
+from app import database, execution_log, platform_config
 from app.github_client import api_token, delete_org_runner, generate_jit_config, list_org_runners, list_runner_groups
-from app.metrics import ACTIVE, RUNNERS_STARTED, START_TIME
+from app.metrics import ACTIVE, RUNNER_FAILURES, RUNNERS_STARTED, START_TIME
 from app.platform_config import Credential, PlatformConfig, Profile, logger, platform, settings
 from app.routing import Rejection, labels_from_job, plan_credentials, resolve
 
@@ -353,9 +353,9 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
 
     # Meaningful tag resolution:
     filtered_tags = [
-        re.sub(r"[^a-zA-Z0-9_\-]", "", l).lower()
-        for l in labels
-        if l and l not in (f"{cfg.group_prefix}{group.name}", "self-hosted")
+        re.sub(r"[^a-zA-Z0-9_\-]", "", lbl).lower()
+        for lbl in labels
+        if lbl and lbl not in (f"{cfg.group_prefix}{group.name}", "self-hosted")
     ]
     if filtered_tags:
         tag_str = "-".join(sorted(set(filtered_tags)))

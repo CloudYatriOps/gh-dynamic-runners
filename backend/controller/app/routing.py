@@ -91,7 +91,7 @@ def resolve(
     """
     # 1. Extract capability candidate tags from job labels (ignoring generic labels like self-hosted)
     generic_labels = {"self-hosted"}
-    job_tags = set(l for l in labels if l not in generic_labels and not (cfg.group_prefix and l.startswith(cfg.group_prefix)))
+    job_tags = set(lbl for lbl in labels if lbl not in generic_labels and not (cfg.group_prefix and lbl.startswith(cfg.group_prefix)))
 
     if not job_tags:
         return Rejection("no_matching_capability_tag", {"labels": labels, "reason": "no_capability_tags_in_job"})

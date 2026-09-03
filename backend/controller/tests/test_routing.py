@@ -6,7 +6,6 @@ There are NO special or hardcoded tags (winfo-runner, self-hosted, OCI, winfotes
 Generic labels like 'self-hosted' are ignored for capability matching.
 """
 from pathlib import Path
-from typing import Dict, Union
 
 from app.platform_config import ConfigError, PlatformConfig, Profile, load_platform_config
 from app.routing import Rejection, Resolution, labels_from_job, plan_credentials, resolve

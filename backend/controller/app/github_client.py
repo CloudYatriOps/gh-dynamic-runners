@@ -110,7 +110,7 @@ def generate_jit_config(name: str, runner_group_id: int, labels: list, work_fold
     """
     s = settings()
     reserved = {"self-hosted", "linux", "x64", "arm64", "windows", "macos"}
-    custom_labels = [l for l in labels if isinstance(l, str) and l.lower() not in reserved]
+    custom_labels = [lbl for lbl in labels if isinstance(lbl, str) and lbl.lower() not in reserved]
     if not custom_labels:
         custom_labels = labels
 
