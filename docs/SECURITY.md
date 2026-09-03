@@ -58,3 +58,5 @@ Frontend container       <- serves static files and proxies /api with the
   on a runner other jobs might share.
 - **PostgreSQL migrations are additive only.** No `DROP` anywhere in
   `app/database.py`; a redeploy is a no-op against an up-to-date schema.
+- **GitOps & Release Integration Credentials**: All Kargo and Argo CD API tokens remain strictly server-side. They are never rendered in frontend state, never returned in GET responses, and never stored in localStorage.
+

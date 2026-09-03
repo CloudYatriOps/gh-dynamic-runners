@@ -75,3 +75,10 @@ Each runner profile defines:
 | `MAX_RUNNERS_TOTAL` | No | `10` | Concurrency ceiling for dynamic runners |
 | `ADMIN_API_TOKEN` | No | - | Bearer token for CLI automation & scripting |
 | `PROMETHEUS_PORT` | No | `9090` | Prometheus metrics scrape port |
+| `KARGO_ENABLED` | No | `false` | Enable Kargo integration for GitOps release promotions |
+| `KARGO_API_URL` | No | - | Kargo REST API endpoint URL |
+| `KARGO_TOKEN` | No | - | Kargo API Bearer token (kept server-side only) |
+| `ARGOCD_ENABLED` | No | `false` | Enable Argo CD integration for GitOps sync/health |
+| `ARGOCD_API_URL` | No | - | Argo CD REST API endpoint URL |
+| `ARGOCD_TOKEN` | No | - | Argo CD API Bearer token (kept server-side only) |
+

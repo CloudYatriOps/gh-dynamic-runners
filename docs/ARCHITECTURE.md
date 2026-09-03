@@ -45,7 +45,8 @@ Acyclic architecture:
 | `database.py` | Connection pool; forward-only schema migrations; execution lifecycle; audit log; users & sessions; profiles catalog |
 | `execution_log.py` | Per-execution classified, redacted structured log files |
 | `redact.py` | Secret redaction (tokens, private keys, passwords) across logs and audit events |
-| `api.py` | REST API for Operator Console (Auth, RBAC, Profiles, Storage, Pause/Resume, Health) |
+| `release_management.py` | Normalized GitOps release visibility, dynamic matrix, attention items, Kargo & Argo CD provider abstraction |
+| `api.py` | REST API for Operator Console (Auth, RBAC, Profiles, Storage, Pause/Resume, Health, Releases) |
 | `main.py` | Application wiring, background thread management (`reaper`, `poller`, Prometheus metrics) |
 
 ## Routing Model

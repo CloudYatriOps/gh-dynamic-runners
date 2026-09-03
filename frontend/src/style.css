@@ -1058,4 +1058,104 @@ pre {
   transform: translateY(-2px);
 }
 
+/* --- Release Management Styles --- */
+.release-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.release-matrix-table th,
+.release-matrix-table td {
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.release-matrix-table th {
+  background: var(--surface-raised);
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.release-matrix-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.release-matrix-cell .version-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.release-matrix-cell .version-tag {
+  font-family: var(--font-mono, monospace);
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+.release-matrix-cell .cell-meta {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.release-matrix-cell .cell-blocker {
+  font-size: 0.76rem;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.1);
+  padding: 0.2rem 0.45rem;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid rgba(239, 68, 68, 0.2);
+}
+.pipeline-track {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding: 1rem 0;
+}
+.pipeline-step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  min-width: 120px;
+  text-align: center;
+  gap: 0.3rem;
+}
+.pipeline-step.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.pipeline-step.blocked {
+  border-color: var(--err);
+}
+.pipeline-arrow {
+  color: var(--muted);
+  font-size: 1.2rem;
+}
+.attention-card {
+  border-left: 4px solid var(--warn);
+  background: var(--surface);
+  padding: 1rem 1.25rem;
+  margin-bottom: 0.75rem;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.attention-card.err {
+  border-left-color: var(--err);
+}
+.integration-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.78rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
 

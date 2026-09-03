@@ -17,7 +17,7 @@ import yaml
 from docker.errors import DockerException
 from flask import Blueprint, jsonify, request
 
-from app import database, execution_log, github_client, platform_config, runners
+from app import database, execution_log, github_client, platform_config, release_management, runners
 from app.platform_config import ConfigError, platform, settings
 from app.redact import redact
 
@@ -510,6 +510,9 @@ def healthz():
     is_ok = docker_ok and db_ok and gh_ok
     status = "ok" if is_ok else "degraded"
 
+    # Release management integration health is tracked separately and does not degrade core platform
+    rel_health = release_management.get_provider().get_health()
+
     body = {
         "status": status,
         "version": VERSION,
@@ -519,6 +522,7 @@ def healthz():
         "database": db,
         "github_app": gh,
         "storage": storage,
+        "release_management": rel_health,
     }
     return jsonify(body), 200 if is_ok else 503
 
@@ -551,6 +555,7 @@ def status():
         "config": config_status,
         "poller": {"enabled": settings().poll_enabled, "interval": settings().poll_interval},
         "admin_api": {"enabled": bool(admin_token())},
+        "release_management": release_management.get_provider().get_health(),
     })
 
 
@@ -1275,3 +1280,66 @@ def run_cleanup():
 def get_audit():
     limit = request.args.get("limit", default=100, type=int)
     return jsonify({"events": redact(database.list_audit(limit=limit))})
+
+
+# --------------------------------------------------------------------------
+# Release Management (GitOps Releases)
+# --------------------------------------------------------------------------
+
+
+@bp.get("/api/releases/overview")
+@require_auth
+def get_releases_overview():
+    """Returns normalized release summary, dynamic matrix, attention items, and integration states."""
+    provider = release_management.get_provider()
+    return jsonify(provider.get_overview())
+
+
+@bp.get("/api/releases/matrix")
+@require_auth
+def get_releases_matrix():
+    """Returns application release matrix and dynamic stage columns."""
+    provider = release_management.get_provider()
+    overview = provider.get_overview()
+    return jsonify({
+        "stages": overview.get("stages", []),
+        "applications": overview.get("applications", []),
+        "configured": overview.get("configured", False),
+        "last_updated": overview.get("last_updated", ""),
+    })
+
+
+@bp.get("/api/releases/<app_name>")
+@require_auth
+def get_release_detail(app_name):
+    """Returns detailed pipeline, blocker info, history, and source links for an application release."""
+    provider = release_management.get_provider()
+    detail = provider.get_application_detail(app_name)
+    if not detail:
+        # Check if the application exists in the overview
+        overview = provider.get_overview()
+        for app in overview.get("applications", []):
+            if app.get("application") == app_name:
+                return jsonify({
+                    "application": app_name,
+                    "latest_version": app.get("latest_version", ""),
+                    "latest_revision": app.get("latest_revision", ""),
+                    "artifacts": app.get("latest_artifacts"),
+                    "stages": app.get("stages", []),
+                    "needs_attention": app.get("needs_attention", False),
+                    "attention_reasons": app.get("attention_reasons", []),
+                    "pipeline": [{"stage": s.get("stage"), "state": s.get("state"), "version": s.get("version"), "health": s.get("health"), "blocker": s.get("blocker")} for s in app.get("stages", [])],
+                    "history": [],
+                    "source_links": {},
+                })
+        return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found or no release data available"}), 404
+    return jsonify(detail)
+
+
+@bp.get("/api/releases/health")
+@require_auth
+def get_releases_health():
+    """Health check for release management providers without leaking secrets."""
+    provider = release_management.get_provider()
+    return jsonify(provider.get_health())
+

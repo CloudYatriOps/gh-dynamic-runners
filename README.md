@@ -25,6 +25,7 @@ The platform continuously polls GitHub for queued workflow jobs, matches request
 15. [Deployment & Operations](#15-deployment--operations)
 16. [Testing, CI/CD & E2E Validation](#16-testing-cicd--e2e-validation)
 17. [Troubleshooting & Common Failure Scenarios](#17-troubleshooting--common-failure-scenarios)
+18. [GitOps Release Management Dashboard](#18-gitops-release-management-dashboard)
 
 ---
 
@@ -337,3 +338,36 @@ The E2E workflow verifies:
 
 ### 4. Storage Exhaustion / Warning
 - In the Dashboard, click **Clean Stale Resources** or trigger `POST /api/platform/storage/cleanup`.
+
+---
+
+## 18. GitOps Release Management Dashboard
+
+### Purpose & Separation of Concerns
+The Release Management dashboard provides unified release visibility across environments (e.g. DEV, QA, STAGE, PROD) answering the critical operator questions from ONE screen:
+- **What is available?** Latest release version, Git revision, container image, and Helm chart.
+- **What is deployed & where?** Current version per environment and sync/health status.
+- **What is leading or behind?** Authoritative position difference (e.g. `CURRENT`, `1 BEHIND`, `3 BEHIND`).
+- **What is blocked & why?** Detailed blockers (e.g. approval required, verification failed).
+- **How long has it been there?** Stage deployment age.
+
+> **Important Architectural Separation:**
+> - **Dynamic Runner:** Ephemeral GitHub Actions runner provisioning.
+> - **Kargo:** Promotion orchestration / Freight pipeline.
+> - **Argo CD:** GitOps reconciliation & Kubernetes deployment.
+> - **Release Management:** Read-only operational visibility & cheat sheet.
+
+### Unconfigured / Standby Mode (Zero Fake Data)
+When Kargo or Argo CD is not configured, the dashboard operates cleanly in **Standby Mode** with zero synthetic data. The core Dynamic Runner system remains 100% operational without external GitOps dependencies.
+
+To enable live release visibility:
+```bash
+KARGO_ENABLED=true
+KARGO_API_URL=https://kargo.internal.domain
+KARGO_TOKEN=secret-token
+
+ARGOCD_ENABLED=true
+ARGOCD_API_URL=https://argocd.internal.domain
+ARGOCD_TOKEN=secret-token
+```
+

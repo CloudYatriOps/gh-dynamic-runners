@@ -22,6 +22,9 @@ let selectedCredContent = null;
 let selectedCredFileName = null;
 let selectedCredFileType = null;
 let auditFilterQuery = '';
+let releaseFilterQuery = '';
+let releaseFilterStatus = 'all';
+let releaseSortBy = 'attention';
 
 function getToken() {
   try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
@@ -90,6 +93,9 @@ const STATE_PILL = {
   stale: 'pill-warn', cleanup: 'pill-unknown', ok: 'pill-ok', degraded: 'pill-warn',
   available: 'pill-ok', missing: 'pill-err', inaccessible: 'pill-warn',
   active: 'pill-ok', disabled: 'pill-unknown',
+  deployed: 'pill-ok', healthy: 'pill-ok', unhealthy: 'pill-err',
+  deploying: 'pill-warn', verifying: 'pill-warn', promoting: 'pill-warn',
+  promotion_pending: 'pill-warn', blocked: 'pill-err', not_configured: 'pill-unknown',
 };
 
 const pill = (state) => `<span class="pill ${STATE_PILL[state] || 'pill-unknown'}">${esc(state)}</span>`;
@@ -367,6 +373,256 @@ views.executions = async () => {
       { label: 'Started', key: 'created_at', render: (r) => when(r.created_at) },
       { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
     ], executions, (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`)}
+  `;
+};
+
+// 3b. Release Management View
+views.releases = async () => {
+  const data = await api('/api/releases/overview');
+  const summary = data.summary || {};
+  const integrations = data.integrations || {};
+  const applications = data.applications || [];
+  const stages = data.stages || [];
+  const needsAttention = data.needs_attention || [];
+  const configured = Boolean(data.configured);
+  const lastUpdated = data.last_updated ? new Date(data.last_updated).toLocaleTimeString() : '—';
+
+  // Integration health chips
+  const intChips = Object.entries(integrations).map(([name, info]) => {
+    const st = info.state || 'not_configured';
+    const pillClass = STATE_PILL[st] || 'pill-unknown';
+    return `<div class="integration-chip" title="${esc(info.message || '')}">
+      <strong>${esc(name.toUpperCase())}:</strong>
+      <span class="pill ${pillClass}">${esc(st.replace('_', ' '))}</span>
+    </div>`;
+  }).join(' ');
+
+  // Needs Attention Section
+  let attentionHtml = '';
+  if (needsAttention.length > 0) {
+    attentionHtml = `
+      <div style="margin-bottom: 1.5rem;">
+        <h3 style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">
+          <span style="color:var(--warn);">⚠️</span> Needs Attention (${needsAttention.length})
+        </h3>
+        <div class="attention-list">
+          ${needsAttention.map(item => `
+            <div class="attention-card clickable" data-release-app="${esc(item.application)}">
+              <div>
+                <strong>${esc(item.application)}</strong>
+                <div class="muted small">${(item.reasons || []).map(r => esc(r)).join(' · ')}</div>
+              </div>
+              <button class="ghost btn-sm">Inspect</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // Not Configured / Zero-fake-data Banner
+  let notConfiguredBanner = '';
+  if (!configured) {
+    notConfiguredBanner = `
+      <div class="card card-warn" style="margin-bottom: 1.5rem;">
+        <div style="display:flex; align-items:flex-start; gap:0.75rem;">
+          <span style="font-size:1.5rem;">ℹ️</span>
+          <div>
+            <h3 style="margin:0 0 0.25rem 0;">Release Integrations Not Configured</h3>
+            <p class="muted" style="margin:0 0 0.5rem 0;">
+              ${esc(data.message || 'No live GitOps release provider (Kargo or Argo CD) is currently connected.')}
+            </p>
+            <p class="muted small" style="margin:0;">
+              Dynamic Runner continues operating normally for all GitHub Actions ephemeral runner workflows.
+              To enable live release visibility, configure <code>KARGO_ENABLED=true</code> &amp; <code>KARGO_API_URL</code> or <code>ARGOCD_ENABLED=true</code> &amp; <code>ARGOCD_API_URL</code> in the controller environment.
+            </p>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // Filter & Sort applications
+  let filteredApps = [...applications];
+  if (releaseFilterQuery) {
+    const q = releaseFilterQuery.toLowerCase();
+    filteredApps = filteredApps.filter(a =>
+      a.application.toLowerCase().includes(q) ||
+      a.latest_version.toLowerCase().includes(q) ||
+      a.latest_revision.toLowerCase().includes(q)
+    );
+  }
+
+  if (releaseFilterStatus === 'attention') {
+    filteredApps = filteredApps.filter(a => a.needs_attention);
+  } else if (releaseFilterStatus === 'behind') {
+    filteredApps = filteredApps.filter(a => (a.stages || []).some(s => s.behind_count > 0));
+  } else if (releaseFilterStatus === 'failed') {
+    filteredApps = filteredApps.filter(a => (a.stages || []).some(s => s.state === 'failed'));
+  }
+
+  // Sorting
+  if (releaseSortBy === 'attention') {
+    filteredApps.sort((a, b) => (b.needs_attention ? 1 : 0) - (a.needs_attention ? 1 : 0));
+  } else if (releaseSortBy === 'name') {
+    filteredApps.sort((a, b) => a.application.localeCompare(b.application));
+  } else if (releaseSortBy === 'behind') {
+    const getMaxBehind = (app) => Math.max(0, ...(app.stages || []).map(s => s.behind_count || 0));
+    filteredApps.sort((a, b) => getMaxBehind(b) - getMaxBehind(a));
+  }
+
+  // Release Matrix Table
+  let matrixHtml = '';
+  if (filteredApps.length === 0) {
+    matrixHtml = `
+      <div class="empty-state">
+        <p class="muted">${configured ? 'No applications match the current filter.' : 'No release data to display. Connect Kargo or Argo CD to see live applications and promotion stages.'}</p>
+      </div>
+    `;
+  } else {
+    matrixHtml = `
+      <div class="table-wrap">
+        <table class="release-matrix-table">
+          <thead>
+            <tr>
+              <th>Application</th>
+              <th>Latest Available</th>
+              ${stages.map(st => `<th>${esc(st.toUpperCase())}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>
+            ${filteredApps.map(app => {
+              const stageMap = {};
+              (app.stages || []).forEach(s => { stageMap[s.stage] = s; });
+
+              return `
+                <tr class="clickable" data-release-app="${esc(app.application)}">
+                  <td>
+                    <strong>${esc(app.application)}</strong>
+                    ${app.needs_attention ? '<span class="pill pill-err" style="margin-left:0.4rem; font-size:0.68rem;">ATTENTION</span>' : ''}
+                  </td>
+                  <td>
+                    <div class="release-matrix-cell">
+                      <div class="version-row">
+                        <span class="version-tag">${esc(app.latest_version || '—')}</span>
+                      </div>
+                      ${app.latest_revision ? `<div class="mono small muted">${esc(app.latest_revision.slice(0, 7))}</div>` : ''}
+                    </div>
+                  </td>
+                  ${stages.map(stName => {
+                    const st = stageMap[stName];
+                    if (!st) return '<td><span class="muted">—</span></td>';
+
+                    let behindBadge = '';
+                    if (st.behind_count === 0) {
+                      behindBadge = '<span class="pill pill-ok" style="font-size:0.65rem;">CURRENT</span>';
+                    } else if (st.behind_count > 0) {
+                      behindBadge = `<span class="pill pill-warn" style="font-size:0.65rem;">${st.behind_count} BEHIND</span>`;
+                    } else if (st.behind_label) {
+                      behindBadge = `<span class="pill pill-unknown" style="font-size:0.65rem;">${esc(st.behind_label)}</span>`;
+                    }
+
+                    return `
+                      <td>
+                        <div class="release-matrix-cell">
+                          <div class="version-row">
+                            <span class="version-tag">${esc(st.version || '—')}</span>
+                            ${behindBadge}
+                          </div>
+                          <div class="cell-meta">
+                            ${pill(st.state || 'unknown')}
+                            ${st.age_seconds != null ? `<span>· ${duration(st.age_seconds)} ago</span>` : ''}
+                          </div>
+                          ${st.blocker && st.blocker.reason ? `
+                            <div class="cell-blocker" title="${esc(st.blocker.detail || '')}">
+                              ⛔ ${esc(st.blocker.reason)}
+                            </div>
+                          ` : ''}
+                        </div>
+                      </td>
+                    `;
+                  }).join('')}
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="view-header-row" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
+      <div style="display:flex; align-items:center; gap:0.75rem;">
+        ${intChips}
+      </div>
+      <div class="muted small">
+        <span class="status-pulse-dot ${configured ? '' : 'warn'}" style="margin-right:4px;"></span>
+        ${configured ? 'Live release sync' : 'Standby mode'} · Last updated: ${esc(lastUpdated)}
+      </div>
+    </div>
+
+    <!-- Summary Metrics Cards -->
+    <div class="stats-grid" style="margin-bottom: 1.5rem;">
+      <div class="stat-card">
+        <span class="stat-label">Active Releases</span>
+        <span class="stat-value">${configured ? esc(summary.total_releases || 0) : '—'}</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Deploying</span>
+        <span class="stat-value" style="color:var(--warn);">${configured ? esc(summary.deploying || 0) : '—'}</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Pending / Verifying</span>
+        <span class="stat-value">${configured ? esc(summary.pending || 0) : '—'}</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Failed</span>
+        <span class="stat-value" style="color:var(--err);">${configured ? esc(summary.failed || 0) : '—'}</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Healthy</span>
+        <span class="stat-value" style="color:var(--ok);">${configured ? esc(summary.healthy || 0) : '—'}</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Environments Behind</span>
+        <span class="stat-value" style="color:var(--warn);">${configured ? esc(summary.behind || 0) : '—'}</span>
+      </div>
+    </div>
+
+    ${notConfiguredBanner}
+    ${attentionHtml}
+
+    <!-- Search, Filter, Sort Controls -->
+    <div class="filter-bar" style="display:flex; gap:0.75rem; margin-bottom:1rem; flex-wrap:wrap; align-items:center;">
+      <input type="search" id="release-search-input" placeholder="Search application, release tag, git SHA..." value="${esc(releaseFilterQuery)}" style="flex:1; min-width:200px;">
+      
+      <div style="display:flex; gap:0.4rem; align-items:center;">
+        <span class="muted small">Filter:</span>
+        <button type="button" class="btn-sm release-filter-btn ${releaseFilterStatus === 'all' ? 'primary' : 'ghost'}" data-status="all">All</button>
+        <button type="button" class="btn-sm release-filter-btn ${releaseFilterStatus === 'attention' ? 'primary' : 'ghost'}" data-status="attention">Needs Attention</button>
+        <button type="button" class="btn-sm release-filter-btn ${releaseFilterStatus === 'behind' ? 'primary' : 'ghost'}" data-status="behind">Behind Latest</button>
+        <button type="button" class="btn-sm release-filter-btn ${releaseFilterStatus === 'failed' ? 'primary' : 'ghost'}" data-status="failed">Failed</button>
+      </div>
+
+      <div style="display:flex; gap:0.4rem; align-items:center;">
+        <span class="muted small">Sort:</span>
+        <select id="release-sort-select" class="input-sm" style="padding:0.3rem 0.5rem; border-radius:var(--radius); background:var(--surface); border:1px solid var(--border); color:inherit;">
+          <option value="attention" ${releaseSortBy === 'attention' ? 'selected' : ''}>Needs Attention First</option>
+          <option value="name" ${releaseSortBy === 'name' ? 'selected' : ''}>Application Name</option>
+          <option value="behind" ${releaseSortBy === 'behind' ? 'selected' : ''}>Most Behind</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Release Matrix -->
+    <div class="card" style="padding:0; overflow:hidden;">
+      <div style="padding:1rem 1.25rem; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
+        <h3 style="margin:0;">Release Matrix</h3>
+        <span class="muted small">Rows: Applications · Columns: Discovered Promotion Stages</span>
+      </div>
+      ${matrixHtml}
+    </div>
   `;
 };
 
@@ -917,6 +1173,15 @@ views.docs = async () => {
               <p class="muted small" style="margin:0.5rem 0 1rem;">Inspect disk usage, prune stopped runner containers, and remove dangling image layers.</p>
             </div>
             <button type="button" class="ghost btn-sm" data-jump="cleanup">👉 Storage Cleanup</button>
+          <div class="card" style="display:flex; flex-direction:column; justify-content:space-between; background:rgba(236,72,153,0.05); border:1px solid rgba(236,72,153,0.2);">
+            <div>
+              <div style="display:flex; align-items:center; gap:0.5rem; font-weight:600; font-size:1rem; color:var(--text);">
+                <span>🚀</span>
+                <span>Release Management</span>
+              </div>
+              <p class="muted small" style="margin:0.5rem 0 1rem;">Live GitOps release visibility, environment matrix (DEV/STAGE/PROD), promotion pipelines, and blocker tracking.</p>
+            </div>
+            <button type="button" class="primary btn-sm" data-jump="releases">👉 Open Releases</button>
           </div>
         </div>
       </div>
@@ -1133,6 +1398,10 @@ const PAGE_META = {
     title: 'Executions',
     desc: 'End-to-end workflow job execution history, routing decisions, and container logs.',
   },
+  releases: {
+    title: 'Release Management',
+    desc: 'Live GitOps release visibility, environment matrix, promotion pipelines, and deployment status.',
+  },
   config: {
     title: 'Configuration',
     desc: 'Manage runner profiles, capability tags, concurrency limits, and credential mounts.',
@@ -1273,6 +1542,103 @@ function openAuditDrawer(auditEvent) {
   `;
 }
 
+async function openReleaseDrawer(appName) {
+  const drawer = $('#drawer');
+  const body = $('#drawer-body');
+  const badge = $('#drawer-badge');
+  const title = $('#drawer-title');
+
+  drawer.hidden = false;
+  badge.textContent = 'loading';
+  badge.className = 'pill pill-unknown';
+  title.textContent = `Release: ${appName}`;
+  body.innerHTML = '<div class="loading-state"><div class="spinner"></div><p class="muted">Loading release details&hellip;</p></div>';
+
+  try {
+    const data = await api(`/api/releases/${encodeURIComponent(appName)}`);
+    badge.textContent = data.latest_version || 'release';
+    badge.className = 'pill pill-run';
+    title.textContent = `Release: ${data.application}`;
+
+    const stages = data.stages || [];
+    const artifacts = data.artifacts || {};
+    const pipeline = data.pipeline || [];
+    const blocker = data.blocker;
+
+    body.innerHTML = `
+      <div style="margin-bottom:1.5rem;">
+        <h4 style="margin:0 0 0.5rem 0;">Identity &amp; Artifacts</h4>
+        <dl class="kv">
+          <dt>Application</dt><dd><strong>${esc(data.application)}</strong></dd>
+          <dt>Latest Version</dt><dd><span class="mono"><strong>${esc(data.latest_version || '—')}</strong></span></dd>
+          <dt>Git Revision</dt><dd class="mono">${esc(data.latest_revision || '—')}</dd>
+          ${artifacts.image ? `<dt>Container Image</dt><dd class="mono small">${esc(artifacts.image)}</dd>` : ''}
+          ${artifacts.chart_name ? `<dt>Helm Chart</dt><dd class="mono small">${esc(artifacts.chart_name)} ${esc(artifacts.chart_version || '')}</dd>` : ''}
+        </dl>
+      </div>
+
+      ${blocker && blocker.reason ? `
+        <div style="margin-bottom:1.5rem; padding:0.85rem; border-radius:var(--radius); background:rgba(239, 68, 68, 0.1); border:1px solid rgba(239, 68, 68, 0.25);">
+          <div style="font-weight:600; color:#fca5a5; margin-bottom:0.25rem;">⛔ Promotion Blocker: ${esc(blocker.reason)}</div>
+          <p class="small muted" style="margin:0;">${esc(blocker.detail || 'The release pipeline cannot proceed to the next stage until this issue is addressed.')}</p>
+        </div>
+      ` : ''}
+
+      <!-- Visual Promotion Pipeline -->
+      <div style="margin-bottom:1.5rem;">
+        <h4 style="margin:0 0 0.5rem 0;">Promotion Pipeline</h4>
+        ${stages.length > 0 ? `
+          <div class="pipeline-track">
+            ${stages.map((st, idx) => `
+              <div class="pipeline-step ${st.state === 'failed' || (st.blocker && st.blocker.reason) ? 'blocked' : 'active'}">
+                <div class="small muted" style="text-transform:uppercase; font-size:0.7rem; font-weight:700;">${esc(st.stage)}</div>
+                <div class="mono" style="font-weight:600; font-size:0.85rem;">${esc(st.version || '—')}</div>
+                <div>${pill(st.state || 'unknown')}</div>
+                ${st.behind_count != null ? `<div class="small muted" style="font-size:0.68rem;">${st.behind_count === 0 ? 'Current' : `${st.behind_count} behind`}</div>` : ''}
+              </div>
+              ${idx < stages.length - 1 ? '<span class="pipeline-arrow">→</span>' : ''}
+            `).join('')}
+          </div>
+        ` : '<p class="muted small">No promotion stages defined.</p>'}
+      </div>
+
+      <!-- Stage Deployments -->
+      <div style="margin-bottom:1.5rem;">
+        <h4 style="margin:0 0 0.5rem 0;">Environment Deployments</h4>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th>Version</th>
+                <th>State</th>
+                <th>Sync</th>
+                <th>Age</th>
+                <th>Blocker</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${stages.map(st => `
+                <tr>
+                  <td><strong>${esc(st.stage)}</strong></td>
+                  <td class="mono">${esc(st.version || '—')}</td>
+                  <td>${pill(st.state || 'unknown')}</td>
+                  <td>${esc(st.sync_state || '—')}</td>
+                  <td class="small muted">${st.age_seconds != null ? `${duration(st.age_seconds)} ago` : '—'}</td>
+                  <td>${st.blocker && st.blocker.reason ? `<span class="cell-blocker">${esc(st.blocker.reason)}</span>` : '<span class="muted">—</span>'}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    body.innerHTML = `<p class="msg err">Failed to load release details: ${esc(err.message)}</p>`;
+  }
+}
+
+
 // --- Auth & Initial State -------------------------------------------------
 
 function showLoginView(msg = '') {
@@ -1361,6 +1727,21 @@ document.addEventListener('click', async (event) => {
     } else if (views[target]) {
       render(target);
     }
+    return;
+  }
+
+  // Release app click
+  const relRow = event.target.closest('[data-release-app]');
+  if (relRow && !event.target.closest('input') && !event.target.closest('select')) {
+    openReleaseDrawer(relRow.dataset.releaseApp);
+    return;
+  }
+
+  // Release filter buttons
+  const relFilterBtn = event.target.closest('.release-filter-btn');
+  if (relFilterBtn) {
+    releaseFilterStatus = relFilterBtn.dataset.status;
+    render('releases');
     return;
   }
 
@@ -1751,6 +2132,8 @@ document.addEventListener('click', async (event) => {
           <dd><span class="pill ${dkOk ? 'pill-ok' : 'pill-err'}">${dkOk ? 'Reachable' : 'Unavailable'}</span> ${esc(status.docker && status.docker.version ? `Docker v${status.docker.version}` : 'Local socket connected')}</dd>
           <dt>Runner Configuration</dt>
           <dd><span class="pill ${cfgOk ? 'pill-ok' : 'pill-err'}">${cfgOk ? 'Loaded' : 'Error'}</span> ${esc((status.config && status.config.dynamic_label) || 'winfo-runner')}</dd>
+          <dt>Release Management (Kargo / Argo CD)</dt>
+          <dd><span class="pill ${status.release_management && status.release_management.overall === 'healthy' ? 'pill-ok' : 'pill-unknown'}">${esc((status.release_management && status.release_management.overall) || 'not_configured')}</span></dd>
           <dt>Controller Host</dt>
           <dd><strong>winfodevops01</strong> (Private Network)</dd>
           <dt>Controller Version</dt>
@@ -1810,10 +2193,20 @@ document.addEventListener('input', (event) => {
     render('audit');
     return;
   }
+  if (event.target.id === 'release-search-input') {
+    releaseFilterQuery = event.target.value;
+    render('releases');
+    return;
+  }
 });
 
-// Credential Radio Input Mode Toggle
+// Change event handlers
 document.addEventListener('change', (event) => {
+  if (event.target.id === 'release-sort-select') {
+    releaseSortBy = event.target.value;
+    render('releases');
+    return;
+  }
   if (event.target.name === 'cred-modal-mode-select') {
     credInputMode = event.target.value;
     const pathSec = $('#cred-modal-path-section');
