@@ -437,7 +437,6 @@ class CompositeReleaseProvider:
         needs_attention: List[Dict[str, Any]] = []
         leading_summary = "All environments aligned"
         max_behind_overall = 0
-        leading_app = ""
         leading_stage = all_stages[0] if all_stages else ""
         trailing_stage = all_stages[-1] if all_stages else ""
 
@@ -458,7 +457,6 @@ class CompositeReleaseProvider:
                     summary.behind += 1
                     if stage.behind_count > max_behind_overall:
                         max_behind_overall = stage.behind_count
-                        leading_app = app.application
 
             if app.needs_attention:
                 needs_attention.append({
