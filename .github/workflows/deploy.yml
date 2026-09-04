@@ -185,6 +185,15 @@ jobs:
           docker compose -f infra/docker/docker-compose.yml logs --tail 100 controller || true
           echo "=== Docker Process List ==="
           docker ps -a || true
+          echo "=== Release Management Overview Verification ==="
+          admin_token=$(grep -E '^ADMIN_API_TOKEN=' infra/docker/.env | cut -d= -f2 || true)
+          if [ -n "$admin_token" ]; then
+            curl -fsS -H "Authorization: Bearer $admin_token" "http://127.0.0.1:${port}/api/releases/overview" > /tmp/releases.json 2>/dev/null || true
+            if [ -s /tmp/releases.json ]; then
+              echo "Releases overview API response:"
+              jq . /tmp/releases.json
+            fi
+          fi
           # Migrations run at controller startup; surface the resulting version.
           {
             echo "### Deployment"
@@ -196,4 +205,9 @@ jobs:
             echo "| Health | \`$(jq -r .status /tmp/health.json)\` |"
             echo "| Schema version | \`$(jq -r '.database.schema_version // "n/a"' /tmp/health.json)\` |"
             echo "| Docker | \`$(jq -r .docker.available /tmp/health.json)\` |"
+            if [ -s /tmp/releases.json ]; then
+              echo "| Release Configured | \`$(jq -r .configured /tmp/releases.json)\` |"
+              echo "| Release App | \`$(jq -r '.applications[0].application // "n/a"' /tmp/releases.json)\` |"
+              echo "| Release Stages | \`$(jq -r '.stages | join(", ")' /tmp/releases.json)\` |"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
