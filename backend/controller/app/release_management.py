@@ -421,7 +421,8 @@ class KubernetesReleaseProvider:
 
     @property
     def enabled(self) -> bool:
-        return self._config.k8s_enabled and (self._resolve_kubeconfig() is not None)
+        # Enabled if Kubernetes/GitOps is enabled and either kubeconfig is present OR deploy_repo is configured
+        return self._config.k8s_enabled and (self._resolve_kubeconfig() is not None or bool(self._config.deploy_repo))
 
     def get_integration_status(self) -> IntegrationStatus:
         if not self._config.k8s_enabled:
@@ -432,6 +433,15 @@ class KubernetesReleaseProvider:
             )
         kc = self._resolve_kubeconfig()
         if not kc:
+            # When direct cluster kubeconfig is absent, operate in GitOps mode using deployment repo manifests
+            if self._config.deploy_repo:
+                ns = self._config.k8s_namespace or "wt-os"
+                return IntegrationStatus(
+                    name="kubernetes",
+                    state=IntegrationState.HEALTHY.value,
+                    message=f"GitOps provider active via {self._config.deploy_repo} (namespace: {ns}).",
+                    url=f"https://github.com/{self._config.deploy_repo}",
+                )
             checked = [str(c) for c in self._candidate_paths()]
             return IntegrationStatus(
                 name="kubernetes",
