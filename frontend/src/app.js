@@ -430,11 +430,11 @@ views.releases = async () => {
           <div>
             <h3 style="margin:0 0 0.25rem 0;">Release Integrations Not Configured</h3>
             <p class="muted" style="margin:0 0 0.5rem 0;">
-              ${esc(data.message || 'No live GitOps release provider (Kargo or Argo CD) is currently connected.')}
+              ${esc(data.message || 'No live release provider (Kubernetes, Kargo, or Argo CD) is currently connected.')}
             </p>
             <p class="muted small" style="margin:0;">
               Dynamic Runner continues operating normally for all GitHub Actions ephemeral runner workflows.
-              To enable live release visibility, configure <code>KARGO_ENABLED=true</code> &amp; <code>KARGO_API_URL</code> or <code>ARGOCD_ENABLED=true</code> &amp; <code>ARGOCD_API_URL</code> in the controller environment.
+              To enable live release visibility, set <code>K8S_ENABLED=true</code> (with kubeconfig) or configure <code>KARGO_ENABLED=true</code> / <code>ARGOCD_ENABLED=true</code> in the controller environment.
             </p>
           </div>
         </div>
@@ -476,7 +476,7 @@ views.releases = async () => {
   if (filteredApps.length === 0) {
     matrixHtml = `
       <div class="empty-state">
-        <p class="muted">${configured ? 'No applications match the current filter.' : 'No release data to display. Connect Kargo or Argo CD to see live applications and promotion stages.'}</p>
+        <p class="muted">${configured ? 'No applications match the current filter.' : 'No release data to display. Connect Kubernetes, Kargo, or Argo CD to see live applications and promotion stages.'}</p>
       </div>
     `;
   } else {
@@ -1672,6 +1672,48 @@ async function openReleaseDrawer(appName) {
           </table>
         </div>
       </div>
+
+      <!-- Service Artifacts & Version Skew -->
+      ${stages.some(st => st.artifacts && st.artifacts.services) ? `
+        <div style="margin-bottom:1.5rem;">
+          <h4 style="margin:0 0 0.5rem 0;">Workload &amp; Service Image Skew</h4>
+          <div class="table-wrap">
+            <table class="small">
+              <thead>
+                <tr>
+                  <th>Service</th>
+                  ${stages.map(st => `<th>${esc(st.stage)}</th>`).join('')}
+                </tr>
+              </thead>
+              <tbody>
+                ${(() => {
+                  const allServices = new Set();
+                  stages.forEach(st => {
+                    try {
+                      const svcMap = JSON.parse((st.artifacts && st.artifacts.services) || '{}');
+                      Object.keys(svcMap).forEach(k => allServices.add(k));
+                    } catch (e) {}
+                  });
+                  return Array.from(allServices).sort().map(sName => `
+                    <tr>
+                      <td><strong>${esc(sName)}</strong></td>
+                      ${stages.map(st => {
+                        let tagVal = '—';
+                        try {
+                          const svcMap = JSON.parse((st.artifacts && st.artifacts.services) || '{}');
+                          tagVal = svcMap[sName] || '—';
+                        } catch (e) {}
+                        const isLatest = tagVal === 'latest';
+                        return `<td class="mono ${isLatest ? 'muted' : ''}" style="word-break:break-all; font-size:0.75rem;">${esc(tagVal)}</td>`;
+                      }).join('')}
+                    </tr>
+                  `).join('');
+                })()}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ''}
 
       <!-- What Changed / Change Summary -->
       <div>
