@@ -403,6 +403,8 @@ class KubernetesReleaseProvider:
         host_home = os.getenv("HOST_HOME", "").strip()
         if host_home:
             candidates.append(Path(host_home) / ".kube" / "config")
+        candidates.append(Path("/run/secrets/kubeconfig"))
+        candidates.append(Path("/run/secrets/kube/config"))
         candidates.append(Path.home() / ".kube" / "config")
         candidates.append(Path("/home/oci/.kube/config"))
         candidates.append(Path("/home/runner/.kube/config"))

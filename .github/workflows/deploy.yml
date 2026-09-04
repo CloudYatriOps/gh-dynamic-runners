@@ -88,6 +88,17 @@ jobs:
           chmod 600 infra/docker/secrets/docker-config.json
           sudo chown 10001:10001 infra/docker/secrets/docker-config.json
 
+          # Copy host kubeconfig to container secrets if available so controller (uid 10001) can read it
+          if [ -f "/home/oci/.kube/config" ]; then
+            sudo cp -L /home/oci/.kube/config infra/docker/secrets/kubeconfig
+            sudo chown 10001:10001 infra/docker/secrets/kubeconfig
+            sudo chmod 644 infra/docker/secrets/kubeconfig
+          elif [ -f "${HOME}/.kube/config" ]; then
+            sudo cp -L "${HOME}/.kube/config" infra/docker/secrets/kubeconfig
+            sudo chown 10001:10001 infra/docker/secrets/kubeconfig
+            sudo chmod 644 infra/docker/secrets/kubeconfig
+          fi
+
           export GITHUB_ORG_URL="${{ github.server_url }}/${{ github.repository_owner }}"
           export CONTROLLER_VERSION="${{ github.ref_name }}-${GITHUB_SHA::12}"
           export HOST_HOME="${HOST_HOME:-${HOME:-/home/oci}}"
@@ -97,6 +108,7 @@ jobs:
           export RELEASE_DEPLOY_REPO="${RELEASE_DEPLOY_REPO:-WinfoSolutions/winfotest-deploy}"
           export RELEASE_ENVIRONMENTS="${RELEASE_ENVIRONMENTS:-dev,tst,uat}"
           export K8S_NAMESPACE="${K8S_NAMESPACE:-wt-os}"
+          export KUBECONFIG="${KUBECONFIG:-/run/secrets/kubeconfig}"
 
           test -f infra/docker/.env || cp infra/docker/.env.example infra/docker/.env
           ./infra/scripts/render-env.sh infra/docker/.env \
@@ -105,7 +117,7 @@ jobs:
             CONTROLLER_VERSION CONTROLLER_GIT_SHA \
             CONTROLLER_PORT FRONTEND_PORT METRICS_PORT HOST_HOME \
             K8S_ENABLED RELEASE_APP RELEASE_SOURCE_REPO RELEASE_DEPLOY_REPO \
-            RELEASE_ENVIRONMENTS K8S_NAMESPACE
+            RELEASE_ENVIRONMENTS K8S_NAMESPACE KUBECONFIG
           chmod 600 infra/docker/.env
 
           # Sync seed runner configuration
