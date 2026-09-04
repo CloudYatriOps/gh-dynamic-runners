@@ -112,6 +112,7 @@ jobs:
           export CONTROLLER_VERSION="${{ github.ref_name }}-${GITHUB_SHA::12}"
           export HOST_HOME="${HOST_HOME:-${HOME:-/home/oci}}"
           export K8S_ENABLED="${K8S_ENABLED:-true}"
+          export GH_TOKEN="${WINFO_GH_PAT:-${GHCR_PAT:-}}"
           export RELEASE_APP="${RELEASE_APP:-winfotest2.0}"
           export RELEASE_SOURCE_REPO="${RELEASE_SOURCE_REPO:-WinfoSolutions/winfotest2.0}"
           export RELEASE_DEPLOY_REPO="${RELEASE_DEPLOY_REPO:-WinfoSolutions/winfotest-deploy}"
@@ -126,7 +127,7 @@ jobs:
             CONTROLLER_VERSION CONTROLLER_GIT_SHA \
             CONTROLLER_PORT FRONTEND_PORT METRICS_PORT HOST_HOME \
             K8S_ENABLED RELEASE_APP RELEASE_SOURCE_REPO RELEASE_DEPLOY_REPO \
-            RELEASE_ENVIRONMENTS K8S_NAMESPACE KUBECONFIG
+            RELEASE_ENVIRONMENTS K8S_NAMESPACE KUBECONFIG GH_TOKEN
           chmod 600 infra/docker/.env
 
           # Sync seed runner configuration

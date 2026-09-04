@@ -470,25 +470,29 @@ class KubernetesReleaseProvider:
             )
 
     def _github_headers(self) -> Dict[str, str]:
-        """Obtain GitHub API headers using headless GitHub App credentials or environment / gh CLI token."""
-        try:
-            from app import github_client
-            return github_client.gh_headers()
-        except Exception:
-            token = os.getenv("GITHUB_TOKEN", "") or os.getenv("GH_TOKEN", "")
-            if not token:
-                import shutil
-                import subprocess
-                gh_bin = shutil.which("gh")
-                if gh_bin:
-                    try:
-                        token = subprocess.check_output([gh_bin, "auth", "token"], text=True, stderr=subprocess.DEVNULL).strip()
-                    except Exception:
-                        pass
-            headers = {"Accept": "application/vnd.github+json"}
-            if token:
-                headers["Authorization"] = f"Bearer {token}"
-            return headers
+        """Obtain GitHub API headers using repo-capable token or GitHub App credentials."""
+        token = os.getenv("GH_TOKEN", "") or os.getenv("GITHUB_TOKEN", "") or os.getenv("WINFO_GH_PAT", "")
+        if not token:
+            try:
+                from app import github_client
+                return github_client.gh_headers()
+            except Exception:
+                pass
+
+        if not token:
+            import shutil
+            import subprocess
+            gh_bin = shutil.which("gh")
+            if gh_bin:
+                try:
+                    token = subprocess.check_output([gh_bin, "auth", "token"], text=True, stderr=subprocess.DEVNULL).strip()
+                except Exception:
+                    pass
+
+        headers = {"Accept": "application/vnd.github+json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
 
     def _fetch_gitops_env_tags(self, env_name: str) -> Dict[str, Any]:
         """Fetch GitOps service configuration from winfotest-deploy for a given environment."""
