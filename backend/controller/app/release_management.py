@@ -393,7 +393,7 @@ class KubernetesReleaseProvider:
     def __init__(self, config: ReleaseConfig):
         self._config = config
 
-    def _resolve_kubeconfig(self) -> Optional[Path]:
+    def _candidate_paths(self) -> List[Path]:
         candidates: List[Path] = []
         if self._config.kubeconfig_path:
             candidates.append(Path(self._config.kubeconfig_path))
@@ -408,8 +408,10 @@ class KubernetesReleaseProvider:
         candidates.append(Path.home() / ".kube" / "config")
         candidates.append(Path("/home/oci/.kube/config"))
         candidates.append(Path("/home/runner/.kube/config"))
+        return candidates
 
-        for p in candidates:
+    def _resolve_kubeconfig(self) -> Optional[Path]:
+        for p in self._candidate_paths():
             try:
                 if p.is_file() and p.stat().st_size > 0:
                     return p
@@ -430,10 +432,11 @@ class KubernetesReleaseProvider:
             )
         kc = self._resolve_kubeconfig()
         if not kc:
+            checked = [str(c) for c in self._candidate_paths()]
             return IntegrationStatus(
                 name="kubernetes",
                 state=IntegrationState.NOT_CONFIGURED.value,
-                message="No readable kubeconfig file found on host or controller path.",
+                message=f"No readable kubeconfig file found. Checked: {', '.join(checked[:5])}",
             )
 
         # Quick validation of kubeconfig parseability

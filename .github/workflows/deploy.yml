@@ -88,15 +88,24 @@ jobs:
           chmod 600 infra/docker/secrets/docker-config.json
           sudo chown 10001:10001 infra/docker/secrets/docker-config.json
 
-          # Copy host kubeconfig to container secrets if available so controller (uid 10001) can read it
-          if [ -f "/home/oci/.kube/config" ]; then
-            sudo cp -L /home/oci/.kube/config infra/docker/secrets/kubeconfig
+          # Find and copy host kubeconfig to container secrets so controller (uid 10001) can read it
+          KUBECONFIG_SOURCE=""
+          for candidate in "/home/oci/.kube/config" "${HOME}/.kube/config" "$HOME/.kube/config" "/root/.kube/config"; do
+            if [ -f "$candidate" ] && [ -s "$candidate" ]; then
+              KUBECONFIG_SOURCE="$candidate"
+              break
+            fi
+          done
+
+          if [ -n "$KUBECONFIG_SOURCE" ]; then
+            echo "Found host kubeconfig at $KUBECONFIG_SOURCE"
+            sudo cp -L "$KUBECONFIG_SOURCE" infra/docker/secrets/kubeconfig
             sudo chown 10001:10001 infra/docker/secrets/kubeconfig
             sudo chmod 644 infra/docker/secrets/kubeconfig
-          elif [ -f "${HOME}/.kube/config" ]; then
-            sudo cp -L "${HOME}/.kube/config" infra/docker/secrets/kubeconfig
-            sudo chown 10001:10001 infra/docker/secrets/kubeconfig
-            sudo chmod 644 infra/docker/secrets/kubeconfig
+            ls -la infra/docker/secrets/kubeconfig
+          else
+            echo "No kubeconfig found in standard paths (/home/oci/.kube/config, $HOME/.kube/config). Searching host:"
+            find /home -name "config" -path "*/.kube/*" 2>/dev/null || true
           fi
 
           export GITHUB_ORG_URL="${{ github.server_url }}/${{ github.repository_owner }}"
