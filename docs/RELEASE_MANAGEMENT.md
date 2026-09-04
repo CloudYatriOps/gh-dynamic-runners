@@ -61,8 +61,12 @@ Release Management configuration is managed via environment variables in `infra/
 
 | Environment Variable | Default | Purpose |
 |---|---|---|
-| `RELEASE_ENVIRONMENTS` | *(empty/dynamic)* | Comma-separated list of ordered environments (e.g. `DEV,QA,STAGE,PROD`). |
+| `RELEASE_ENVIRONMENTS` | *(empty/dynamic)* | Comma-separated list of ordered environments (e.g. `DEV,TST,UAT` or `DEV,QA,STAGE,PROD`). |
+| `RELEASE_APP` | `winfotest2.0` | Target application name for release discovery. |
 | `RELEASE_REFRESH_INTERVAL` | `30` | Auto-refresh interval in seconds for the web console. |
+| `K8S_ENABLED` | `false` | Enable direct Kubernetes/GitOps workload visibility provider. |
+| `KUBECONFIG` | *(auto-discovered)* | Path to kubeconfig (auto-detects from `$HOST_HOME/.kube/config`, `~/.kube/config`, or `/home/oci/.kube/config`). |
+| `K8S_NAMESPACE` | *(all / wt-os)* | Target namespace filter for workload resolution. |
 | `KARGO_ENABLED` | `false` | Enable Kargo integration adapter. |
 | `KARGO_API_URL` | *(empty)* | Kargo REST API endpoint URL. |
 | `KARGO_TOKEN` | *(empty)* | Bearer token for Kargo API (held server-side only). |

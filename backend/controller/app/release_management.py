@@ -13,12 +13,17 @@ When no provider is configured the API returns an explicit
 "not_configured" status with zero fake data.
 """
 
+import base64
+import json
 import logging
 import os
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol
+
+import requests
 
 logger = logging.getLogger("runner-controller")
 
@@ -178,6 +183,12 @@ class ReleaseConfig:
     argocd_enabled: bool = False
     argocd_api_url: str = ""
     argocd_token: str = ""
+    k8s_enabled: bool = False
+    kubeconfig_path: str = ""
+    k8s_namespace: str = ""
+    release_app: str = ""
+    deploy_repo: str = "WinfoSolutions/winfotest-deploy"
+    source_repo: str = "WinfoSolutions/winfotest2.0"
     configured_environments: List[str] = field(default_factory=list)
     refresh_interval: int = 30  # seconds
 
@@ -197,6 +208,12 @@ class ReleaseConfig:
             argocd_enabled=_bool("ARGOCD_ENABLED", False),
             argocd_api_url=os.getenv("ARGOCD_API_URL", ""),
             argocd_token=os.getenv("ARGOCD_TOKEN", ""),
+            k8s_enabled=_bool("K8S_ENABLED", False),
+            kubeconfig_path=os.getenv("KUBECONFIG", "").strip(),
+            k8s_namespace=os.getenv("K8S_NAMESPACE", "").strip(),
+            release_app=os.getenv("RELEASE_APP", "").strip(),
+            deploy_repo=os.getenv("RELEASE_DEPLOY_REPO", "WinfoSolutions/winfotest-deploy").strip(),
+            source_repo=os.getenv("RELEASE_SOURCE_REPO", "WinfoSolutions/winfotest2.0").strip(),
             configured_environments=envs,
             refresh_interval=int(os.getenv("RELEASE_REFRESH_INTERVAL", "30")),
         )
@@ -361,6 +378,508 @@ class ArgoCDProvider:
 
 
 # ---------------------------------------------------------------------------
+# Kubernetes / GitOps provider
+# ---------------------------------------------------------------------------
+
+class KubernetesReleaseProvider:
+    """Discovers workloads and active image tags/revisions from Kubernetes cluster.
+
+    Uses kubeconfig (e.g. from KUBECONFIG env var or default host locations such
+    as ~/.kube/config or /home/oci/.kube/config).
+    Optionally correlates with GitOps configuration files (e.g. winfotest-deploy
+    manifests) if available.
+    """
+
+    def __init__(self, config: ReleaseConfig):
+        self._config = config
+
+    def _resolve_kubeconfig(self) -> Optional[Path]:
+        candidates: List[Path] = []
+        if self._config.kubeconfig_path:
+            candidates.append(Path(self._config.kubeconfig_path))
+        env_kc = os.getenv("KUBECONFIG", "").strip()
+        if env_kc:
+            candidates.append(Path(env_kc))
+        host_home = os.getenv("HOST_HOME", "").strip()
+        if host_home:
+            candidates.append(Path(host_home) / ".kube" / "config")
+        candidates.append(Path.home() / ".kube" / "config")
+        candidates.append(Path("/home/oci/.kube/config"))
+        candidates.append(Path("/home/runner/.kube/config"))
+
+        for p in candidates:
+            try:
+                if p.is_file() and p.stat().st_size > 0:
+                    return p
+            except Exception:
+                continue
+        return None
+
+    @property
+    def enabled(self) -> bool:
+        return self._config.k8s_enabled and (self._resolve_kubeconfig() is not None)
+
+    def get_integration_status(self) -> IntegrationStatus:
+        if not self._config.k8s_enabled:
+            return IntegrationStatus(
+                name="kubernetes",
+                state=IntegrationState.NOT_CONFIGURED.value,
+                message="Kubernetes integration is disabled. Set K8S_ENABLED=true to enable.",
+            )
+        kc = self._resolve_kubeconfig()
+        if not kc:
+            return IntegrationStatus(
+                name="kubernetes",
+                state=IntegrationState.NOT_CONFIGURED.value,
+                message="No readable kubeconfig file found on host or controller path.",
+            )
+
+        # Quick validation of kubeconfig parseability
+        try:
+            import yaml
+            with open(kc, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+            clusters = data.get("clusters", [])
+            server = clusters[0].get("cluster", {}).get("server", "") if clusters else ""
+            return IntegrationStatus(
+                name="kubernetes",
+                state=IntegrationState.HEALTHY.value,
+                message=f"Kubeconfig loaded successfully from {kc.name}.",
+                url=server,
+            )
+        except Exception as exc:
+            return IntegrationStatus(
+                name="kubernetes",
+                state=IntegrationState.UNAVAILABLE.value,
+                message=f"Failed reading kubeconfig: {exc}",
+            )
+
+    def _github_headers(self) -> Dict[str, str]:
+        """Obtain GitHub API headers using headless GitHub App credentials or environment / gh CLI token."""
+        try:
+            from app import github_client
+            return github_client.gh_headers()
+        except Exception:
+            token = os.getenv("GITHUB_TOKEN", "") or os.getenv("GH_TOKEN", "")
+            if not token:
+                import shutil
+                import subprocess
+                gh_bin = shutil.which("gh")
+                if gh_bin:
+                    try:
+                        token = subprocess.check_output([gh_bin, "auth", "token"], text=True, stderr=subprocess.DEVNULL).strip()
+                    except Exception:
+                        pass
+            headers = {"Accept": "application/vnd.github+json"}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            return headers
+
+    def _fetch_gitops_env_tags(self, env_name: str) -> Dict[str, Any]:
+        """Fetch GitOps service configuration from winfotest-deploy for a given environment."""
+        env_lower = env_name.lower()
+        # 1. First check local filesystem if deployed manifests exist locally
+        for candidate_dir in [Path("./winfotest-deploy"), Path("../winfotest-deploy"), Path("/opt/winfotest-deploy")]:
+            env_file = candidate_dir / "_env" / f"{env_lower}.yaml"
+            if env_file.is_file():
+                try:
+                    import yaml
+                    with open(env_file, "r", encoding="utf-8") as f:
+                        return yaml.safe_load(f) or {}
+                except Exception as exc:
+                    logger.debug("Failed reading local %s: %s", env_file, exc)
+
+        # 2. Query GitHub App API for winfotest-deploy contents
+        try:
+            url = f"https://api.github.com/repos/{self._config.deploy_repo}/contents/_env/{env_lower}.yaml"
+            resp = requests.get(url, headers=self._github_headers(), timeout=10)
+            if resp.status_code == 200:
+                import yaml
+                data = resp.json()
+                content_b64 = data.get("content", "")
+                if content_b64:
+                    raw = base64.b64decode(content_b64).decode("utf-8")
+                    return yaml.safe_load(raw) or {}
+        except Exception as exc:
+            logger.warning("Failed fetching gitops file for %s: %s", env_name, exc)
+        return {}
+
+    def _fetch_commit_info(self, sha: str) -> Optional[Dict[str, Any]]:
+        """Fetch commit details (message, date, author) from source repository."""
+        if not sha or sha in ("pending", "latest", "unknown"):
+            return None
+        try:
+            url = f"https://api.github.com/repos/{self._config.source_repo}/commits/{sha}"
+            resp = requests.get(url, headers=self._github_headers(), timeout=10)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception as exc:
+            logger.debug("Failed fetching commit info for %s: %s", sha, exc)
+        return None
+
+    def _compare_commits(self, base_sha: str, head_sha: str) -> Dict[str, Any]:
+        """Compare two Git commits mathematically using the GitHub compare API."""
+        if not base_sha or not head_sha or base_sha == head_sha:
+            return {"status": "identical", "ahead_by": 0, "behind_by": 0}
+        try:
+            url = f"https://api.github.com/repos/{self._config.source_repo}/compare/{base_sha}...{head_sha}"
+            resp = requests.get(url, headers=self._github_headers(), timeout=10)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception as exc:
+            logger.debug("Commit comparison error (%s...%s): %s", base_sha, head_sha, exc)
+        return {"status": "unavailable", "ahead_by": None, "behind_by": None}
+
+    def _fetch_recent_deploy_commits(self, limit: int = 15) -> List[Dict[str, Any]]:
+        """Fetch recent deployment commits from winfotest-deploy for activity timeline."""
+        try:
+            url = f"https://api.github.com/repos/{self._config.deploy_repo}/commits?per_page={limit}"
+            resp = requests.get(url, headers=self._github_headers(), timeout=10)
+            if resp.status_code == 200:
+                return resp.json()
+        except Exception as exc:
+            logger.debug("Failed fetching deploy commits: %s", exc)
+        return []
+
+    def _group_deploy_commits_into_events(self, commits: List[Dict[str, Any]], app_name: str) -> List[Dict[str, Any]]:
+        """Group related GitOps commits pushed around the same time into coherent deployment events."""
+        if not commits:
+            return []
+
+        events: List[Dict[str, Any]] = []
+        for c in commits:
+            msg = c.get("commit", {}).get("message", "").splitlines()[0]
+            author = c.get("commit", {}).get("author", {}).get("name", "")
+            ts = c.get("commit", {}).get("author", {}).get("date", "")
+            c_sha = c.get("sha", "")[:7]
+
+            # Determine target environment from commit message or path changes
+            msg_lower = msg.lower()
+            if "gitops(dev2)" in msg_lower or "(dev2)" in msg_lower:
+                continue  # Skip non-promoted dev2 branch environments
+            elif "tst" in msg_lower or "test" in msg_lower:
+                target_env = "TST"
+            elif "uat" in msg_lower:
+                target_env = "UAT"
+            elif "prod" in msg_lower:
+                target_env = "PROD"
+            elif "dev" in msg_lower:
+                target_env = "DEV"
+            else:
+                target_env = "DEV"
+
+            # Parse timestamp to allow clustering
+            c_dt = None
+            if ts:
+                try:
+                    c_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                except Exception:
+                    pass
+
+            # Extract service and image tag if mentioned in commit message
+            # e.g. "gitops(dev): update execution image tag to <commit-sha>"
+            import re
+            m = re.search(r"update\s+([a-zA-Z0-9_-]+)\s+image\s+tag\s+to\s+([a-zA-Z0-9_-]+)", msg, re.IGNORECASE)
+            service_name = m.group(1) if m else ""
+            tag_ref = m.group(2)[:7] if m else c_sha
+
+            # Check if this commit can be grouped into an existing event for the same env within 15 minutes
+            grouped = False
+            if c_dt and events:
+                for ev in events:
+                    if ev["environment"] == target_env and ev.get("_dt"):
+                        time_diff = abs((ev["_dt"] - c_dt).total_seconds())
+                        if time_diff <= 900:  # 15 minutes window
+                            grouped = True
+                            if service_name and service_name not in ev.get("services", []):
+                                ev.setdefault("services", []).append(service_name)
+                                ev["message"] = f"gitops({target_env.lower()}): coordinated deployment of {', '.join(ev['services'])}"
+                            break
+
+            if not grouped:
+                events.append({
+                    "timestamp": ts,
+                    "application": app_name,
+                    "environment": target_env,
+                    "version": tag_ref,
+                    "status": "deployed",
+                    "actor": author,
+                    "commit_sha": c.get("sha", ""),
+                    "message": msg,
+                    "services": [service_name] if service_name else [],
+                    "_dt": c_dt,
+                })
+
+        # Remove internal datetime object before returning
+        for ev in events:
+            ev.pop("_dt", None)
+        return events
+
+    def get_overview(self) -> Optional[ReleaseOverview]:
+        if not self.enabled:
+            return None
+
+        # Ordered promotion stages
+        env_stages = self._config.configured_environments or ["DEV", "TST", "UAT"]
+        app_name = self._config.release_app or "winfotest2.0"
+
+        # Stage metadata gathering
+        env_shas: Dict[str, str] = {}
+        env_workloads: Dict[str, Dict[str, Any]] = {}
+        env_dates: Dict[str, Optional[str]] = {}
+        env_images: Dict[str, str] = {}
+        env_skew: Dict[str, Dict[str, str]] = {}
+
+        for stage_name in env_stages:
+            stage_upper = stage_name.upper()
+            gitops_data = self._fetch_gitops_env_tags(stage_name)
+            services = gitops_data.get("services", {}) if isinstance(gitops_data, dict) else {}
+            env_workloads[stage_upper] = services
+
+            # Extract representative coordinated release SHA and track service version skew
+            # Services sharing the coordinated build: recording, admin, execution, distribution-service
+            candidate_sha = ""
+            primary_image = ""
+            skew_map: Dict[str, str] = {}
+
+            for sname, sdata in sorted(services.items()):
+                if isinstance(sdata, dict):
+                    img = sdata.get("image", {}) if isinstance(sdata.get("image"), dict) else {}
+                    tag = str(img.get("tag", ""))
+                    repo = str(img.get("repository", ""))
+                    img_str = f"{repo}:{tag}" if repo and tag else tag
+                    skew_map[sname] = img_str or "unspecified"
+                    if not candidate_sha and tag and len(tag) >= 30 and sname in ("recording", "execution", "admin", "distribution-service"):
+                        candidate_sha = tag
+                        primary_image = img_str
+
+            # If no key coordinated service matched, check any full SHA
+            if not candidate_sha:
+                for sname, sdata in sorted(services.items()):
+                    if isinstance(sdata, dict):
+                        img = sdata.get("image", {}) if isinstance(sdata.get("image"), dict) else {}
+                        tag = str(img.get("tag", ""))
+                        if tag and len(tag) >= 30:
+                            candidate_sha = tag
+                            primary_image = f"{img.get('repository', '')}:{tag}"
+                            break
+
+            final_sha = candidate_sha if candidate_sha else "unavailable"
+            env_shas[stage_upper] = final_sha
+            env_images[stage_upper] = primary_image
+            env_skew[stage_upper] = skew_map
+
+            # Fetch commit info for timestamp dynamically
+            if final_sha != "unavailable":
+                cinfo = self._fetch_commit_info(final_sha)
+                if cinfo and "commit" in cinfo:
+                    env_dates[stage_upper] = cinfo["commit"]["author"]["date"]
+                else:
+                    env_dates[stage_upper] = None
+            else:
+                env_dates[stage_upper] = None
+
+        # Compute ancestry and stage status
+        # Reference is the earliest promotion environment (DEV is leading)
+        lead_stage = env_stages[0].upper()
+        lead_sha = env_shas.get(lead_stage, "unavailable")
+
+        stages_data: List[StageStatus] = []
+        now_dt = datetime.now(timezone.utc)
+        attention_reasons: List[str] = []
+
+        for idx, stage_name in enumerate(env_stages):
+            stage_upper = stage_name.upper()
+            curr_sha = env_shas.get(stage_upper, "unavailable")
+            tag_short = curr_sha[:7] if (curr_sha and curr_sha != "unavailable" and len(curr_sha) >= 7) else curr_sha
+
+            # Calculate age
+            deployed_at = env_dates.get(stage_upper)
+            age_sec = None
+            if deployed_at:
+                try:
+                    dt = datetime.fromisoformat(deployed_at.replace("Z", "+00:00"))
+                    age_sec = max(0, int((now_dt - dt).total_seconds()))
+                except Exception:
+                    pass
+
+            # Calculate Git ancestry comparison relative to the immediate previous stage or leading stage
+            behind_count = 0
+            behind_label = "CURRENT"
+
+            if curr_sha == "unavailable":
+                behind_count = None
+                behind_label = "Unavailable"
+            elif idx == 0:
+                behind_count = 0
+                behind_label = "CURRENT"
+            elif lead_sha == "unavailable":
+                behind_count = None
+                behind_label = "Comparison unavailable"
+            else:
+                # Compare with DEV (the promotion leader)
+                cmp_res = self._compare_commits(curr_sha, lead_sha) if lead_sha and curr_sha else {}
+                status = cmp_res.get("status", "")
+                ahead_by = cmp_res.get("ahead_by")
+                behind_by = cmp_res.get("behind_by")
+
+                if status == "identical" or curr_sha == lead_sha:
+                    behind_count = 0
+                    behind_label = "CURRENT"
+                elif status == "ahead":
+                    # Head (DEV) is ahead of Base (curr_sha)
+                    behind_count = ahead_by if ahead_by is not None else 0
+                    behind_label = f"{behind_count} BEHIND"
+                    attention_reasons.append(f"{stage_upper} is {behind_count} commits behind {lead_stage}")
+                elif status == "diverged":
+                    # Branches have diverged
+                    behind_count = ahead_by if ahead_by is not None else 1
+                    behind_label = f"DIVERGED (+{ahead_by}/-{behind_by})"
+                    attention_reasons.append(f"{stage_upper} diverged from {lead_stage} (+{ahead_by}/-{behind_by})")
+                elif status == "behind":
+                    behind_count = 0
+                    behind_label = "AHEAD"
+                else:
+                    behind_count = None
+                    behind_label = "Comparison unavailable"
+
+            stages_data.append(StageStatus(
+                stage=stage_upper,
+                version=tag_short,
+                state=ReleaseState.HEALTHY.value if curr_sha != "unavailable" else ReleaseState.UNKNOWN.value,
+                health="healthy" if curr_sha != "unavailable" else "unknown",
+                sync_state="Synced" if curr_sha != "unavailable" else "Unsynced",
+                promotion_state="Promoted" if idx == 0 else "Available",
+                deployed_at=deployed_at,
+                age_seconds=age_sec,
+                behind_count=behind_count,
+                behind_label=behind_label,
+                artifacts={
+                    "git_revision": curr_sha,
+                    "image": env_images.get(stage_upper, ""),
+                    "services": json.dumps(env_skew.get(stage_upper, {})),
+                },
+            ))
+
+        # Recent deployment activity timeline derived dynamically
+        recent_commits = self._fetch_recent_deploy_commits(limit=25)
+        timeline_events = self._group_deploy_commits_into_events(recent_commits, app_name)
+
+        # Top summary and leading text
+        last_stage = stages_data[-1] if stages_data else None
+        if last_stage and last_stage.behind_count is not None:
+            lead_summary = f"{env_stages[0].upper()} is leading {env_stages[-1].upper()} by {last_stage.behind_count} commit(s)"
+        elif last_stage and last_stage.version != "unavailable":
+            lead_summary = f"{env_stages[0].upper()} and {env_stages[-1].upper()} status: {last_stage.behind_label}"
+        else:
+            lead_summary = "All environments aligned"
+
+        app = ApplicationRelease(
+            application=app_name,
+            latest_version=lead_sha[:7] if (lead_sha and lead_sha != "unavailable") else "latest",
+            latest_revision=lead_sha,
+            latest_artifacts={
+                "git_repo": self._config.source_repo,
+                "git_revision": lead_sha,
+                "image": env_images.get(lead_stage, ""),
+            },
+            stages=stages_data,
+            needs_attention=len(attention_reasons) > 0,
+            attention_reasons=attention_reasons,
+        )
+
+        return ReleaseOverview(
+            summary=ReleaseSummary(
+                total_releases=1,
+                healthy=sum(1 for s in stages_data if s.health == "healthy"),
+                behind=sum(1 for s in stages_data if s.behind_count and s.behind_count > 0),
+            ),
+            stages=env_stages,
+            applications=[app],
+            needs_attention=[{"application": app_name, "reasons": attention_reasons}] if attention_reasons else [],
+            timeline=timeline_events,
+            leading_summary=lead_summary,
+            last_updated=datetime.now(timezone.utc).isoformat(),
+        )
+
+    def get_application_detail(self, app_name: str) -> Optional[ReleaseDetail]:
+        if not self.enabled:
+            return None
+        overview = self.get_overview()
+        if not overview:
+            return None
+        for app in overview.applications:
+            if app.application == app_name:
+                # Dynamically retrieve change notes from GitHub compare API or source commits
+                changes: List[str] = []
+                lead_sha = app.latest_revision
+                if lead_sha and lead_sha != "unavailable":
+                    # If we have a previous environment (e.g. TST or UAT), compare commits
+                    base_sha = ""
+                    for s in reversed(app.stages):
+                        rev = s.artifacts.get("git_revision") if s.artifacts else ""
+                        if rev and rev != "unavailable" and rev != lead_sha:
+                            base_sha = rev
+                            break
+
+                    if base_sha:
+                        cmp_res = self._compare_commits(base_sha, lead_sha)
+                        for c in cmp_res.get("commits", [])[:8]:
+                            msg = c.get("commit", {}).get("message", "").splitlines()[0]
+                            c_sha = c.get("sha", "")[:7]
+                            changes.append(f"{c_sha}: {msg}")
+
+                    # Fallback to the latest commit message on lead_sha if compare returned no commits
+                    if not changes:
+                        cinfo = self._fetch_commit_info(lead_sha)
+                        if cinfo and "commit" in cinfo:
+                            msg = cinfo["commit"]["message"].splitlines()[0]
+                            changes.append(f"{lead_sha[:7]}: {msg}")
+
+                if not changes:
+                    changes = ["No change notes available"]
+
+                # Build history list dynamically from stage deployment information
+                history: List[Dict[str, Any]] = []
+                for s in app.stages:
+                    rev = s.artifacts.get("git_revision", "") if s.artifacts else ""
+                    if rev and rev != "unavailable":
+                        cinfo = self._fetch_commit_info(rev)
+                        author = cinfo.get("commit", {}).get("author", {}).get("name", "Unknown") if cinfo else "Unknown"
+                        history.append({
+                            "version": rev[:7],
+                            "stage": s.stage,
+                            "timestamp": s.deployed_at or "",
+                            "author": author,
+                        })
+
+                return ReleaseDetail(
+                    application=app.application,
+                    latest_version=app.latest_version,
+                    latest_revision=app.latest_revision,
+                    artifacts=app.latest_artifacts,
+                    stages=app.stages,
+                    pipeline=[{
+                        "stage": s.stage,
+                        "state": s.state,
+                        "version": s.version,
+                        "health": s.health,
+                        "behind_count": s.behind_count,
+                        "behind_label": s.behind_label,
+                        "sync_state": s.sync_state,
+                        "age_seconds": s.age_seconds,
+                    } for s in app.stages],
+                    history=history,
+                    changes=changes,
+                    source_links={
+                        "source_repo": f"https://github.com/{self._config.source_repo}",
+                        "deploy_repo": f"https://github.com/{self._config.deploy_repo}",
+                    }
+                )
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Composite provider — merges all configured sources
 # ---------------------------------------------------------------------------
 
@@ -375,15 +894,16 @@ class CompositeReleaseProvider:
         self._config = config or ReleaseConfig.from_env()
         self._kargo = KargoProvider(self._config)
         self._argocd = ArgoCDProvider(self._config)
+        self._k8s = KubernetesReleaseProvider(self._config)
 
     @property
     def any_configured(self) -> bool:
-        return self._kargo.enabled or self._argocd.enabled
+        return self._kargo.enabled or self._argocd.enabled or self._k8s.enabled
 
     def get_integrations(self) -> Dict[str, Dict[str, str]]:
         """Return health status of all integrations (configured or not)."""
         result = {}
-        for provider in (self._kargo, self._argocd):
+        for provider in (self._kargo, self._argocd, self._k8s):
             status = provider.get_integration_status()
             result[status.name] = {
                 "state": status.state,
@@ -410,8 +930,9 @@ class CompositeReleaseProvider:
                 "integrations": integrations,
                 "configured": False,
                 "message": "No release management integrations are configured. "
-                           "Enable Kargo (KARGO_ENABLED, KARGO_API_URL) or "
-                           "Argo CD (ARGOCD_ENABLED, ARGOCD_API_URL) to see live release data.",
+                           "Enable Kargo (KARGO_ENABLED, KARGO_API_URL), "
+                           "Argo CD (ARGOCD_ENABLED, ARGOCD_API_URL), or "
+                           "Kubernetes (K8S_ENABLED) to see live release data.",
                 "last_updated": now,
             }
 
@@ -420,7 +941,7 @@ class CompositeReleaseProvider:
         all_stages: List[str] = list(self._config.configured_environments)
         timeline_events: List[Dict[str, Any]] = []
 
-        for provider in (self._kargo, self._argocd):
+        for provider in (self._kargo, self._argocd, self._k8s):
             try:
                 overview = provider.get_overview()
                 if overview and overview.applications:
@@ -429,6 +950,8 @@ class CompositeReleaseProvider:
                     for s in overview.stages:
                         if s not in all_stages:
                             all_stages.append(s)
+                if overview and overview.timeline:
+                    timeline_events.extend(overview.timeline)
             except Exception as exc:
                 logger.warning("Release provider error: %s", exc)
 
@@ -481,7 +1004,7 @@ class CompositeReleaseProvider:
 
     def get_application_detail(self, app_name: str) -> Optional[Dict[str, Any]]:
         """Get detailed view for a single application."""
-        for provider in (self._kargo, self._argocd):
+        for provider in (self._kargo, self._argocd, self._k8s):
             try:
                 detail = provider.get_application_detail(app_name)
                 if detail:

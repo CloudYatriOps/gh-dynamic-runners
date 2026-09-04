@@ -20,6 +20,7 @@ from app.release_management import (
     ApplicationRelease,
     CompositeReleaseProvider,
     IntegrationState,
+    KubernetesReleaseProvider,
     ReleaseConfig,
     ReleaseState,
     StageStatus,
@@ -274,4 +275,206 @@ def test_configured_environments_setting():
         overview = provider.get_overview()
         assert overview["stages"] == ["DEV", "TEST", "STAGE", "PROD"]
         assert overview["leading_summary"] == "All environments aligned"
+
+
+def test_kubernetes_release_provider_disabled():
+    """Kubernetes provider disabled by default or without kubeconfig."""
+    with patch.dict(os.environ, {"K8S_ENABLED": "false"}, clear=False):
+        cfg = ReleaseConfig.from_env()
+        k8s_provider = KubernetesReleaseProvider(cfg)
+        assert k8s_provider.enabled is False
+        status = k8s_provider.get_integration_status()
+        assert status.state == IntegrationState.NOT_CONFIGURED.value
+        assert k8s_provider.get_overview() is None
+
+
+def test_kubernetes_release_provider_with_mock_kubeconfig(tmp_path):
+    """Kubernetes provider discovers workloads and stages when enabled with kubeconfig."""
+    kubeconfig_file = tmp_path / "kubeconfig"
+    kubeconfig_file.write_text("clusters:\n- cluster:\n    server: https://10.0.0.1:6443\n  name: k8s-test\n")
+    
+    mock_gitops = {
+        "dev": {"services": {"recording": {"image": {"tag": "fbaf868541dcecef8a24f4517be30d8a43b09c73", "repository": "dev/recording"}}}},
+        "tst": {"services": {"recording": {"image": {"tag": "e7c21f078a1fb1e3130303f1358f0357c6d7226e", "repository": "tst/recording"}}}},
+        "uat": {"services": {"recording": {"image": {"tag": "16a5e31b8160d6f677cf7c2d168f5b38b1ecb4ea", "repository": "uat/recording"}}}},
+    }
+
+    def mock_fetch_gitops(self, env):
+        return mock_gitops.get(env.lower(), {})
+
+    def mock_compare(self, base, head):
+        if base == head:
+            return {"status": "identical", "ahead_by": 0, "behind_by": 0}
+        if "e7c21f0" in base:
+            return {"status": "ahead", "ahead_by": 17, "behind_by": 0}
+        if "16a5e31" in base:
+            return {"status": "diverged", "ahead_by": 140, "behind_by": 1}
+        return {"status": "identical", "ahead_by": 0, "behind_by": 0}
+
+    with patch.dict(os.environ, {
+        "K8S_ENABLED": "true",
+        "KUBECONFIG": str(kubeconfig_file),
+        "RELEASE_ENVIRONMENTS": "dev,tst,uat",
+        "RELEASE_APP": "winfotest2.0",
+    }, clear=False), \
+    patch.object(KubernetesReleaseProvider, "_fetch_gitops_env_tags", mock_fetch_gitops), \
+    patch.object(KubernetesReleaseProvider, "_compare_commits", mock_compare), \
+    patch.object(KubernetesReleaseProvider, "_fetch_recent_deploy_commits", return_value=[{"sha": "12345678", "commit": {"message": "gitops(dev): update recording", "author": {"name": "Bot", "date": "2026-09-03T12:00:00Z"}}}]):
+        cfg = ReleaseConfig.from_env()
+        assert cfg.k8s_enabled is True
+        assert cfg.configured_environments == ["DEV", "TST", "UAT"]
+        assert cfg.release_app == "winfotest2.0"
+        
+        provider = CompositeReleaseProvider(cfg)
+        assert provider.any_configured is True
+        
+        overview = provider.get_overview()
+        assert overview["configured"] is True
+        assert overview["stages"] == ["DEV", "TST", "UAT"]
+        assert len(overview["applications"]) == 1
+        app = overview["applications"][0]
+        assert app["application"] == "winfotest2.0"
+        assert len(app["stages"]) == 3
+        assert [s["stage"] for s in app["stages"]] == ["DEV", "TST", "UAT"]
+        
+        integrations = overview["integrations"]
+        assert "kubernetes" in integrations
+        assert integrations["kubernetes"]["state"] == IntegrationState.HEALTHY.value
+        assert overview["summary"]["total_releases"] == 1
+        assert overview["summary"]["healthy"] == 3
+        assert overview["summary"]["behind"] == 2
+        assert len(overview["timeline"]) > 0
+        assert "DEV is leading UAT" in overview["leading_summary"]
+
+
+def test_kubernetes_release_provider_ancestry_and_detail(tmp_path):
+    """Verifies that Kubernetes provider computes mathematical Git ancestry (behind / diverged) and resolves detail drawer."""
+    kubeconfig_file = tmp_path / "kubeconfig"
+    kubeconfig_file.write_text("clusters:\n- cluster:\n    server: https://10.0.0.1:6443\n  name: k8s-test\n")
+
+    mock_gitops = {
+        "dev": {"services": {"recording": {"image": {"tag": "fbaf868541dcecef8a24f4517be30d8a43b09c73", "repository": "dev/recording"}}}},
+        "tst": {"services": {"recording": {"image": {"tag": "e7c21f078a1fb1e3130303f1358f0357c6d7226e", "repository": "tst/recording"}}}},
+        "uat": {"services": {"recording": {"image": {"tag": "16a5e31b8160d6f677cf7c2d168f5b38b1ecb4ea", "repository": "uat/recording"}}}},
+    }
+
+    def mock_fetch_gitops(self, env):
+        return mock_gitops.get(env.lower(), {})
+
+    def mock_compare(self, base, head):
+        if base == head:
+            return {"status": "identical", "ahead_by": 0, "behind_by": 0, "commits": []}
+        if "e7c21f0" in base:
+            return {"status": "ahead", "ahead_by": 17, "behind_by": 0, "commits": [{"sha": "e1af31f", "commit": {"message": "Centralize frontend URLs"}}]}
+        if "16a5e31" in base:
+            return {"status": "diverged", "ahead_by": 140, "behind_by": 1, "commits": []}
+        return {"status": "identical", "ahead_by": 0, "behind_by": 0, "commits": []}
+
+    with patch.dict(os.environ, {
+        "K8S_ENABLED": "true",
+        "KUBECONFIG": str(kubeconfig_file),
+        "RELEASE_ENVIRONMENTS": "dev,tst,uat",
+        "RELEASE_APP": "winfotest2.0",
+    }, clear=False), \
+    patch.object(KubernetesReleaseProvider, "_fetch_gitops_env_tags", mock_fetch_gitops), \
+    patch.object(KubernetesReleaseProvider, "_compare_commits", mock_compare):
+        cfg = ReleaseConfig.from_env()
+        k8s_provider = KubernetesReleaseProvider(cfg)
+        overview = k8s_provider.get_overview()
+        assert overview is not None
+        app = overview.applications[0]
+        assert app.application == "winfotest2.0"
+
+        stage_map = {s.stage: s for s in app.stages}
+        assert stage_map["DEV"].behind_count == 0
+        assert stage_map["DEV"].behind_label == "CURRENT"
+        assert stage_map["TST"].behind_count == 17
+        assert "BEHIND" in stage_map["TST"].behind_label
+        assert stage_map["UAT"].behind_count == 140
+        assert "DIVERGED" in stage_map["UAT"].behind_label
+
+        detail = k8s_provider.get_application_detail("winfotest2.0")
+        assert detail is not None
+        assert detail.application == "winfotest2.0"
+        assert len(detail.pipeline) == 3
+        assert len(detail.changes) > 0
+        assert len(detail.history) == 3
+        assert "source_repo" in detail.source_links
+
+
+def test_kubernetes_provider_missing_gitops_returns_unavailable_not_stale_fallback(tmp_path):
+    """Proves that when GitOps manifests or GitHub API data are unreachable, provider returns unavailable, never stale production data."""
+    kubeconfig_file = tmp_path / "kubeconfig"
+    kubeconfig_file.write_text("clusters:\n- cluster:\n    server: https://10.0.0.1:6443\n  name: k8s-test\n")
+
+    with patch.dict(os.environ, {
+        "K8S_ENABLED": "true",
+        "KUBECONFIG": str(kubeconfig_file),
+        "RELEASE_ENVIRONMENTS": "dev,tst,uat",
+        "RELEASE_APP": "winfotest2.0",
+    }, clear=False):
+        cfg = ReleaseConfig.from_env()
+        provider = KubernetesReleaseProvider(cfg)
+        # Mock _fetch_gitops_env_tags to return empty dictionary (unreachable / no services)
+        with patch.object(provider, "_fetch_gitops_env_tags", return_value={}):
+            overview = provider.get_overview()
+            assert overview is not None
+            app = overview.applications[0]
+            for s in app.stages:
+                assert s.version == "unavailable"
+                assert s.health == "unknown"
+                assert s.behind_count is None
+                assert s.behind_label == "Unavailable"
+
+
+def test_timeline_grouping_clusters_service_updates():
+    """Proves that multiple image-update commits within 15 minutes are grouped into a coherent deployment event."""
+    cfg = ReleaseConfig(release_app="winfotest2.0", deploy_repo="WinfoSolutions/winfotest-deploy")
+    provider = KubernetesReleaseProvider(cfg)
+
+    raw_commits = [
+        {
+            "sha": "84c2367b11111111111111111111111111111111",
+            "commit": {
+                "message": "gitops(dev): update execution image tag to fbaf868541dcecef8a24f4517be30d8a43b09c73",
+                "author": {"name": "CI Bot (Deploy)", "date": "2026-09-03T12:54:36Z"}
+            }
+        },
+        {
+            "sha": "8efd096f22222222222222222222222222222222",
+            "commit": {
+                "message": "gitops(dev): update admin image tag to fbaf868541dcecef8a24f4517be30d8a43b09c73",
+                "author": {"name": "CI Bot (Deploy)", "date": "2026-09-03T12:52:02Z"}
+            }
+        },
+        {
+            "sha": "ee69101e33333333333333333333333333333333",
+            "commit": {
+                "message": "gitops(dev): update recording image tag to fbaf868541dcecef8a24f4517be30d8a43b09c73",
+                "author": {"name": "CI Bot (Deploy)", "date": "2026-09-03T12:51:48Z"}
+            }
+        },
+        {
+            "sha": "08c3b30a44444444444444444444444444444444",
+            "commit": {
+                "message": "gitops(tst): update execution image tag to e7c21f078a1fb1e3130303f1358f0357c6d7226e",
+                "author": {"name": "CI Bot (Deploy)", "date": "2026-09-03T06:32:24Z"}
+            }
+        }
+    ]
+
+    events = provider._group_deploy_commits_into_events(raw_commits, "winfotest2.0")
+    # The 3 DEV commits within 3 minutes must be grouped into 1 event
+    assert len(events) == 2
+    dev_event = next(e for e in events if e["environment"] == "DEV")
+    assert dev_event["actor"] == "CI Bot (Deploy)"
+    assert "coordinated deployment of execution, admin, recording" in dev_event["message"]
+    assert "execution" in dev_event["services"]
+    assert "admin" in dev_event["services"]
+    assert "recording" in dev_event["services"]
+
+    tst_event = next(e for e in events if e["environment"] == "TST")
+    assert tst_event["environment"] == "TST"
+
+
 
