@@ -906,7 +906,9 @@ views.config = async () => {
               }
               const st = c.availability_status || (c.available ? 'available' : 'missing');
               if (st === 'available') return `<span class="pill pill-ok">${esc(c.availability_detail || 'Available')}</span>`;
-              if (st === 'inaccessible') return `<span class="pill pill-warn">${esc(c.availability_detail || 'Permission Denied')}</span>`;
+              if (st === 'inaccessible') {
+                return `<span class="pill pill-warn" title="Host path has restricted permissions (e.g. 700/600). Run 'chmod -R o+rX <path>' on the host or click Edit / Replace to Paste or Upload the secret directly.">${esc(c.availability_detail || 'Permission Denied')}</span>`;
+              }
               return `<span class="pill pill-err">${esc(c.availability_detail || 'Missing on Host')}</span>`;
             }
           },
@@ -2154,6 +2156,8 @@ document.addEventListener('click', async (event) => {
       });
       if (res.valid && res.exists) {
         statusEl.innerHTML = `<span class="pill pill-ok">${esc(res.message || '✓ Path exists and is valid')}</span>`;
+      } else if (res.exists && res.readable === false) {
+        statusEl.innerHTML = `<span class="pill pill-warn">${esc(res.error || 'Permission denied')}</span> <span class="muted small" style="display:block; margin-top:0.25rem;">Tip: Make the host path readable (<span class="mono">chmod -R o+rX &lt;path&gt;</span>) or switch to <strong>Upload File</strong> or <strong>Paste Content</strong> above.</span>`;
       } else {
         statusEl.innerHTML = `<span class="pill pill-err">${esc(res.error || res.message || 'Path does not exist on host')}</span>`;
       }

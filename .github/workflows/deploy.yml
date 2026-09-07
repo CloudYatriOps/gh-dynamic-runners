@@ -108,6 +108,25 @@ jobs:
             find /home -name "config" -path "*/.kube/*" 2>/dev/null || true
           fi
 
+          # Ensure host user home directory and common credential folders have
+          # world read/execute permissions so non-root controller (uid 10001)
+          # and runner containers can access mounted credentials.
+          for user_home in "/home/oci" "${HOME}" "/home/runner"; do
+            if [ -d "$user_home" ]; then
+              sudo chmod o+x "$user_home" 2>/dev/null || true
+              for cred_dir in ".oci" ".aws" ".kube" ".docker" ".azure" ".config/argocd"; do
+                if [ -d "$user_home/$cred_dir" ]; then
+                  sudo chmod -R o+rX "$user_home/$cred_dir" 2>/dev/null || true
+                elif [ -f "$user_home/$cred_dir" ]; then
+                  sudo chmod o+r "$user_home/$cred_dir" 2>/dev/null || true
+                fi
+              done
+              if [ -f "$user_home/.gitconfig" ]; then
+                sudo chmod o+r "$user_home/.gitconfig" 2>/dev/null || true
+              fi
+            fi
+          done
+
           export GITHUB_ORG_URL="${{ github.server_url }}/${{ github.repository_owner }}"
           export CONTROLLER_VERSION="${{ github.ref_name }}-${GITHUB_SHA::12}"
           export HOST_HOME="${HOST_HOME:-${HOME:-/home/oci}}"

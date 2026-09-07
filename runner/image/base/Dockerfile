@@ -21,17 +21,45 @@ ENV DEBIAN_FRONTEND=noninteractive
 # process crashes on startup (FailFast, exit 134).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq libicu74 python3 python3-pip unzip wget \
+      ca-certificates curl git jq libicu74 python3 python3-pip python3-venv unzip wget gnupg apt-transport-https \
  && mkdir -p -m 755 /etc/apt/keyrings \
  && wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
  && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
+ && curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
+ && chmod go+r /etc/apt/keyrings/docker.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null \
  && apt-get update \
- && apt-get install -y --no-install-recommends gh \
+ && apt-get install -y --no-install-recommends gh docker-ce-cli \
  && curl -fsSL -o /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
  && unzip -q /tmp/terraform.zip -d /usr/local/bin/ \
  && chmod +x /usr/local/bin/terraform \
  && rm -f /tmp/terraform.zip \
+ # Install AWS CLI v2
+ && curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip \
+ && unzip -q /tmp/awscliv2.zip -d /tmp/ \
+ && /tmp/aws/install \
+ && rm -rf /tmp/aws /tmp/awscliv2.zip \
+ # Install OCI CLI via pip (with break-system-packages or in system path)
+ && pip3 install --no-cache-dir --break-system-packages oci-cli \
+ # Install kubectl
+ && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
+ && chmod +x /usr/local/bin/kubectl \
+ # Install Helm
+ && curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash \
+ # Install Helmfile
+ && curl -fsSL -o /tmp/helmfile.tar.gz "https://github.com/helmfile/helmfile/releases/download/v0.169.2/helmfile_0.169.2_linux_amd64.tar.gz" \
+ && tar -xzf /tmp/helmfile.tar.gz -C /usr/local/bin helmfile \
+ && chmod +x /usr/local/bin/helmfile \
+ && rm -f /tmp/helmfile.tar.gz \
+ # Install helm-docs
+ && curl -fsSL -o /tmp/helm-docs.tar.gz "https://github.com/norwoodj/helm-docs/releases/download/v1.14.2/helm-docs_1.14.2_Linux_x86_64.tar.gz" \
+ && tar -xzf /tmp/helm-docs.tar.gz -C /usr/local/bin helm-docs \
+ && chmod +x /usr/local/bin/helm-docs \
+ && rm -f /tmp/helm-docs.tar.gz \
+ # Install ArgoCD CLI
+ && curl -fsSL -o /usr/local/bin/argocd "https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64" \
+ && chmod +x /usr/local/bin/argocd \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 RUN useradd --uid 10001 --create-home --shell /bin/bash runner

@@ -1,5 +1,5 @@
-* @WinfoSolutions/devops
-/backend/controller/ @WinfoSolutions/devops
-/runner/image/ @WinfoSolutions/devops
-/infra/ @WinfoSolutions/devops
-/.github/workflows/ @WinfoSolutions/devops
+* @WinfoSolutions/winfo-cloud-operations
+/backend/controller/ @WinfoSolutions/winfo-cloud-operations
+/runner/image/ @WinfoSolutions/winfo-cloud-operations
+/infra/ @WinfoSolutions/winfo-cloud-operations
+/.github/workflows/ @WinfoSolutions/winfo-cloud-operations
