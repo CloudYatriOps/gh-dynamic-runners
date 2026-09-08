@@ -94,6 +94,7 @@ class StageStatus:
     behind_label: str = ""
     blocker: Optional[Dict[str, str]] = None
     artifacts: Optional[Dict[str, str]] = None
+    ingress_hosts: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -634,189 +635,281 @@ class KubernetesReleaseProvider:
             ev.pop("_dt", None)
         return events
 
+    def _fetch_ingress_hosts(self, namespace: str = "wt-os", credential_name: str = "kube") -> List[str]:
+        """Fetch live ingress hostnames from Kubernetes cluster using kubectl or direct kubeconfig."""
+        import shutil
+        import subprocess
+
+        kc = self._resolve_kubeconfig()
+        if not kc:
+            # Check if kubeconfig exists under credentials dir
+            for cand in [Path(f"/run/secrets/{credential_name}"), Path(f"/run/secrets/{credential_name}/config")]:
+                if cand.is_file():
+                    kc = cand
+                    break
+
+        kubectl_bin = shutil.which("kubectl") or "/usr/local/bin/kubectl"
+        if not kubectl_bin or not (Path(kubectl_bin).is_file() or shutil.which("kubectl")):
+            return []
+
+        cmd = [kubectl_bin]
+        if kc and Path(kc).is_file():
+            cmd.extend(["--kubeconfig", str(kc)])
+        cmd.extend(["get", "ingress", "-n", namespace, "-o", "json"])
+
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            if res.returncode == 0 and res.stdout.strip():
+                data = json.loads(res.stdout)
+                hosts = []
+                for item in data.get("items", []):
+                    for rule in item.get("spec", {}).get("rules", []):
+                        h = rule.get("host")
+                        if h and h not in hosts:
+                            hosts.append(h)
+                return hosts
+        except Exception as exc:
+            logger.debug("Ingress discovery failed for ns %s: %s", namespace, exc)
+        return []
+
     def get_overview(self) -> Optional[ReleaseOverview]:
         if not self.enabled:
             return None
 
-        # Ordered promotion stages
-        env_stages = self._config.configured_environments or ["DEV", "TST", "UAT"]
-        app_name = self._config.release_app or "winfotest2.0"
+        # Check if user configured custom applications in database
+        db_apps = []
+        try:
+            from app import database
+            if database.available():
+                db_apps = database.list_release_applications(active_only=True)
+        except Exception as exc:
+            logger.debug("Could not query release_applications table: %s", exc)
 
-        # Stage metadata gathering
-        env_shas: Dict[str, str] = {}
-        env_workloads: Dict[str, Dict[str, Any]] = {}
-        env_dates: Dict[str, Optional[str]] = {}
-        env_images: Dict[str, str] = {}
-        env_skew: Dict[str, Dict[str, str]] = {}
+        apps_to_process = []
+        if db_apps:
+            for da in db_apps:
+                apps_to_process.append({
+                    "name": da.get("app_name", "app"),
+                    "display_name": da.get("display_name") or da.get("app_name", "app"),
+                    "source_repo": da.get("source_repo") or self._config.source_repo,
+                    "deploy_repo": da.get("deploy_repo") or self._config.deploy_repo,
+                    "environments": da.get("environments") or self._config.configured_environments or ["DEV", "TST", "UAT"],
+                    "k8s_namespace": da.get("k8s_namespace") or "wt-os",
+                    "credential_name": da.get("credential_name") or "kube",
+                    "gitops_file_pattern": da.get("gitops_file_pattern") or "_env/{env}.yaml",
+                })
+        else:
+            apps_to_process.append({
+                "name": self._config.release_app or "winfotest2.0",
+                "display_name": self._config.release_app or "winfotest2.0",
+                "source_repo": self._config.source_repo,
+                "deploy_repo": self._config.deploy_repo,
+                "environments": self._config.configured_environments or ["DEV", "TST", "UAT"],
+                "k8s_namespace": self._config.k8s_namespace or "wt-os",
+                "credential_name": "kube",
+                "gitops_file_pattern": "_env/{env}.yaml",
+            })
 
-        for stage_name in env_stages:
-            stage_upper = stage_name.upper()
-            gitops_data = self._fetch_gitops_env_tags(stage_name)
-            services = gitops_data.get("services", {}) if isinstance(gitops_data, dict) else {}
-            env_workloads[stage_upper] = services
+        all_apps_data: List[ApplicationRelease] = []
+        all_stages_collected: List[str] = []
+        all_timeline_events: List[Dict[str, Any]] = []
+        all_attention_reasons: List[str] = []
+        needs_attention_list: List[Dict[str, Any]] = []
 
-            # Extract representative coordinated release SHA and track service version skew
-            # Services sharing the coordinated build: recording, admin, execution, distribution-service
-            candidate_sha = ""
-            primary_image = ""
-            skew_map: Dict[str, str] = {}
+        now_dt = datetime.now(timezone.utc)
 
-            for sname, sdata in sorted(services.items()):
-                if isinstance(sdata, dict):
-                    img = sdata.get("image", {}) if isinstance(sdata.get("image"), dict) else {}
-                    tag = str(img.get("tag", ""))
-                    repo = str(img.get("repository", ""))
-                    img_str = f"{repo}:{tag}" if repo and tag else tag
-                    skew_map[sname] = img_str or "unspecified"
-                    if not candidate_sha and tag and len(tag) >= 30 and sname in ("recording", "execution", "admin", "distribution-service"):
-                        candidate_sha = tag
-                        primary_image = img_str
+        # Cache ingress hosts per namespace to prevent redundant kubectl calls
+        ingress_cache: Dict[str, List[str]] = {}
 
-            # If no key coordinated service matched, check any full SHA
-            if not candidate_sha:
+        for app_info in apps_to_process:
+            app_name = app_info["name"]
+            env_stages = app_info["environments"]
+            ns = app_info["k8s_namespace"]
+            cred_name = app_info["credential_name"]
+
+            for s in env_stages:
+                if s not in all_stages_collected:
+                    all_stages_collected.append(s)
+
+            if ns not in ingress_cache:
+                ingress_cache[ns] = self._fetch_ingress_hosts(namespace=ns, credential_name=cred_name)
+            discovered_hosts = ingress_cache[ns]
+
+            env_shas: Dict[str, str] = {}
+            env_workloads: Dict[str, Dict[str, Any]] = {}
+            env_dates: Dict[str, Optional[str]] = {}
+            env_images: Dict[str, str] = {}
+            env_skew: Dict[str, Dict[str, str]] = {}
+
+            for stage_name in env_stages:
+                stage_upper = stage_name.upper()
+                gitops_data = self._fetch_gitops_env_tags(stage_name)
+                services = gitops_data.get("services", {}) if isinstance(gitops_data, dict) else {}
+                env_workloads[stage_upper] = services
+
+                candidate_sha = ""
+                primary_image = ""
+                skew_map: Dict[str, str] = {}
+
                 for sname, sdata in sorted(services.items()):
                     if isinstance(sdata, dict):
                         img = sdata.get("image", {}) if isinstance(sdata.get("image"), dict) else {}
                         tag = str(img.get("tag", ""))
-                        if tag and len(tag) >= 30:
+                        repo = str(img.get("repository", ""))
+                        img_str = f"{repo}:{tag}" if repo and tag else tag
+                        skew_map[sname] = img_str or "unspecified"
+                        if not candidate_sha and tag and len(tag) >= 30 and sname in ("recording", "execution", "admin", "distribution-service"):
                             candidate_sha = tag
-                            primary_image = f"{img.get('repository', '')}:{tag}"
-                            break
+                            primary_image = img_str
 
-            final_sha = candidate_sha if candidate_sha else "unavailable"
-            env_shas[stage_upper] = final_sha
-            env_images[stage_upper] = primary_image
-            env_skew[stage_upper] = skew_map
+                if not candidate_sha:
+                    for sname, sdata in sorted(services.items()):
+                        if isinstance(sdata, dict):
+                            img = sdata.get("image", {}) if isinstance(sdata.get("image"), dict) else {}
+                            tag = str(img.get("tag", ""))
+                            if tag and len(tag) >= 30:
+                                candidate_sha = tag
+                                primary_image = f"{img.get('repository', '')}:{tag}"
+                                break
 
-            # Fetch commit info for timestamp dynamically
-            if final_sha != "unavailable":
-                cinfo = self._fetch_commit_info(final_sha)
-                if cinfo and "commit" in cinfo:
-                    env_dates[stage_upper] = cinfo["commit"]["author"]["date"]
+                final_sha = candidate_sha if candidate_sha else "unavailable"
+                env_shas[stage_upper] = final_sha
+                env_images[stage_upper] = primary_image
+                env_skew[stage_upper] = skew_map
+
+                if final_sha != "unavailable":
+                    cinfo = self._fetch_commit_info(final_sha)
+                    if cinfo and "commit" in cinfo:
+                        env_dates[stage_upper] = cinfo["commit"]["author"]["date"]
+                    else:
+                        env_dates[stage_upper] = None
                 else:
                     env_dates[stage_upper] = None
-            else:
-                env_dates[stage_upper] = None
 
-        # Compute ancestry and stage status
-        # Reference is the earliest promotion environment (DEV is leading)
-        lead_stage = env_stages[0].upper()
-        lead_sha = env_shas.get(lead_stage, "unavailable")
+            lead_stage = env_stages[0].upper()
+            lead_sha = env_shas.get(lead_stage, "unavailable")
 
-        stages_data: List[StageStatus] = []
-        now_dt = datetime.now(timezone.utc)
-        attention_reasons: List[str] = []
+            stages_data: List[StageStatus] = []
+            app_attention_reasons: List[str] = []
 
-        for idx, stage_name in enumerate(env_stages):
-            stage_upper = stage_name.upper()
-            curr_sha = env_shas.get(stage_upper, "unavailable")
-            tag_short = curr_sha[:7] if (curr_sha and curr_sha != "unavailable" and len(curr_sha) >= 7) else curr_sha
+            for idx, stage_name in enumerate(env_stages):
+                stage_upper = stage_name.upper()
+                curr_sha = env_shas.get(stage_upper, "unavailable")
+                tag_short = curr_sha[:7] if (curr_sha and curr_sha != "unavailable" and len(curr_sha) >= 7) else curr_sha
 
-            # Calculate age
-            deployed_at = env_dates.get(stage_upper)
-            age_sec = None
-            if deployed_at:
-                try:
-                    dt = datetime.fromisoformat(deployed_at.replace("Z", "+00:00"))
-                    age_sec = max(0, int((now_dt - dt).total_seconds()))
-                except Exception:
-                    pass
+                deployed_at = env_dates.get(stage_upper)
+                age_sec = None
+                if deployed_at:
+                    try:
+                        dt = datetime.fromisoformat(deployed_at.replace("Z", "+00:00"))
+                        age_sec = max(0, int((now_dt - dt).total_seconds()))
+                    except Exception:
+                        pass
 
-            # Calculate Git ancestry comparison relative to the immediate previous stage or leading stage
-            behind_count = 0
-            behind_label = "CURRENT"
-
-            if curr_sha == "unavailable":
-                behind_count = None
-                behind_label = "Unavailable"
-            elif idx == 0:
                 behind_count = 0
                 behind_label = "CURRENT"
-            elif lead_sha == "unavailable":
-                behind_count = None
-                behind_label = "Comparison unavailable"
-            else:
-                # Compare with DEV (the promotion leader)
-                cmp_res = self._compare_commits(curr_sha, lead_sha) if lead_sha and curr_sha else {}
-                status = cmp_res.get("status", "")
-                ahead_by = cmp_res.get("ahead_by")
-                behind_by = cmp_res.get("behind_by")
 
-                if status == "identical" or curr_sha == lead_sha:
+                if curr_sha == "unavailable":
+                    behind_count = None
+                    behind_label = "Unavailable"
+                elif idx == 0:
                     behind_count = 0
                     behind_label = "CURRENT"
-                elif status == "ahead":
-                    # Head (DEV) is ahead of Base (curr_sha)
-                    behind_count = ahead_by if ahead_by is not None else 0
-                    behind_label = f"{behind_count} BEHIND"
-                    attention_reasons.append(f"{stage_upper} is {behind_count} commits behind {lead_stage}")
-                elif status == "diverged":
-                    # Branches have diverged
-                    behind_count = ahead_by if ahead_by is not None else 1
-                    behind_label = f"DIVERGED (+{ahead_by}/-{behind_by})"
-                    attention_reasons.append(f"{stage_upper} diverged from {lead_stage} (+{ahead_by}/-{behind_by})")
-                elif status == "behind":
-                    behind_count = 0
-                    behind_label = "AHEAD"
-                else:
+                elif lead_sha == "unavailable":
                     behind_count = None
                     behind_label = "Comparison unavailable"
+                else:
+                    cmp_res = self._compare_commits(curr_sha, lead_sha) if lead_sha and curr_sha else {}
+                    status = cmp_res.get("status", "")
+                    ahead_by = cmp_res.get("ahead_by")
+                    behind_by = cmp_res.get("behind_by")
 
-            stages_data.append(StageStatus(
-                stage=stage_upper,
-                version=tag_short,
-                state=ReleaseState.HEALTHY.value if curr_sha != "unavailable" else ReleaseState.UNKNOWN.value,
-                health="healthy" if curr_sha != "unavailable" else "unknown",
-                sync_state="Synced" if curr_sha != "unavailable" else "Unsynced",
-                promotion_state="Promoted" if idx == 0 else "Available",
-                deployed_at=deployed_at,
-                age_seconds=age_sec,
-                behind_count=behind_count,
-                behind_label=behind_label,
-                artifacts={
-                    "git_revision": curr_sha,
-                    "image": env_images.get(stage_upper, ""),
-                    "services": json.dumps(env_skew.get(stage_upper, {})),
+                    if status == "identical" or curr_sha == lead_sha:
+                        behind_count = 0
+                        behind_label = "CURRENT"
+                    elif status == "ahead":
+                        behind_count = ahead_by if ahead_by is not None else 0
+                        behind_label = f"{behind_count} BEHIND"
+                        app_attention_reasons.append(f"{stage_upper} is {behind_count} commits behind {lead_stage}")
+                    elif status == "diverged":
+                        behind_count = ahead_by if ahead_by is not None else 1
+                        behind_label = f"DIVERGED (+{ahead_by}/-{behind_by})"
+                        app_attention_reasons.append(f"{stage_upper} diverged from {lead_stage} (+{ahead_by}/-{behind_by})")
+                    elif status == "behind":
+                        behind_count = 0
+                        behind_label = "AHEAD"
+                    else:
+                        behind_count = None
+                        behind_label = "Comparison unavailable"
+
+                # Filter hosts matching this stage/environment if possible
+                stage_hosts = [h for h in discovered_hosts if stage_upper.lower() in h.lower()]
+                if not stage_hosts and discovered_hosts:
+                    stage_hosts = discovered_hosts
+
+                stages_data.append(StageStatus(
+                    stage=stage_upper,
+                    version=tag_short,
+                    state=ReleaseState.HEALTHY.value if curr_sha != "unavailable" else ReleaseState.UNKNOWN.value,
+                    health="healthy" if curr_sha != "unavailable" else "unknown",
+                    sync_state="Synced" if curr_sha != "unavailable" else "Unsynced",
+                    promotion_state="Promoted" if idx == 0 else "Available",
+                    deployed_at=deployed_at,
+                    age_seconds=age_sec,
+                    behind_count=behind_count,
+                    behind_label=behind_label,
+                    artifacts={
+                        "git_revision": curr_sha,
+                        "image": env_images.get(stage_upper, ""),
+                        "services": json.dumps(env_skew.get(stage_upper, {})),
+                    },
+                    ingress_hosts=stage_hosts,
+                ))
+
+            # Fetch recent commits for this app
+            recent_commits = self._fetch_recent_deploy_commits(limit=20)
+            timeline_events = self._group_deploy_commits_into_events(recent_commits, app_name)
+            all_timeline_events.extend(timeline_events)
+
+            if app_attention_reasons:
+                needs_attention_list.append({"application": app_name, "reasons": app_attention_reasons})
+                all_attention_reasons.extend(app_attention_reasons)
+
+            app = ApplicationRelease(
+                application=app_name,
+                latest_version=lead_sha[:7] if (lead_sha and lead_sha != "unavailable") else "latest",
+                latest_revision=lead_sha,
+                latest_artifacts={
+                    "git_repo": app_info["source_repo"],
+                    "git_revision": lead_sha,
+                    "image": env_images.get(lead_stage, ""),
                 },
-            ))
+                stages=stages_data,
+                needs_attention=len(app_attention_reasons) > 0,
+                attention_reasons=app_attention_reasons,
+            )
+            all_apps_data.append(app)
 
-        # Recent deployment activity timeline derived dynamically
-        recent_commits = self._fetch_recent_deploy_commits(limit=25)
-        timeline_events = self._group_deploy_commits_into_events(recent_commits, app_name)
-
-        # Top summary and leading text
-        last_stage = stages_data[-1] if stages_data else None
-        if last_stage and last_stage.behind_count is not None:
-            lead_summary = f"{env_stages[0].upper()} is leading {env_stages[-1].upper()} by {last_stage.behind_count} commit(s)"
-        elif last_stage and last_stage.version != "unavailable":
-            lead_summary = f"{env_stages[0].upper()} and {env_stages[-1].upper()} status: {last_stage.behind_label}"
-        else:
-            lead_summary = "All environments aligned"
-
-        app = ApplicationRelease(
-            application=app_name,
-            latest_version=lead_sha[:7] if (lead_sha and lead_sha != "unavailable") else "latest",
-            latest_revision=lead_sha,
-            latest_artifacts={
-                "git_repo": self._config.source_repo,
-                "git_revision": lead_sha,
-                "image": env_images.get(lead_stage, ""),
-            },
-            stages=stages_data,
-            needs_attention=len(attention_reasons) > 0,
-            attention_reasons=attention_reasons,
-        )
+        # Build overview text
+        first_app = all_apps_data[0] if all_apps_data else None
+        lead_summary = "All environments aligned"
+        if first_app and first_app.stages:
+            last_stage = first_app.stages[-1]
+            if last_stage.behind_count is not None and last_stage.behind_count > 0:
+                lead_summary = f"{first_app.stages[0].stage} is leading {last_stage.stage} by {last_stage.behind_count} commit(s)"
+            elif last_stage.version != "unavailable":
+                lead_summary = f"{first_app.stages[0].stage} and {last_stage.stage} status: {last_stage.behind_label}"
 
         return ReleaseOverview(
             summary=ReleaseSummary(
-                total_releases=1,
-                healthy=sum(1 for s in stages_data if s.health == "healthy"),
-                behind=sum(1 for s in stages_data if s.behind_count and s.behind_count > 0),
+                total_releases=len(all_apps_data),
+                healthy=sum(1 for a in all_apps_data for s in a.stages if s.health == "healthy"),
+                behind=sum(1 for a in all_apps_data for s in a.stages if s.behind_count and s.behind_count > 0),
             ),
-            stages=env_stages,
-            applications=[app],
-            needs_attention=[{"application": app_name, "reasons": attention_reasons}] if attention_reasons else [],
-            timeline=timeline_events,
+            stages=all_stages_collected,
+            applications=all_apps_data,
+            needs_attention=needs_attention_list,
+            timeline=all_timeline_events[:30],
             leading_summary=lead_summary,
             last_updated=datetime.now(timezone.utc).isoformat(),
         )

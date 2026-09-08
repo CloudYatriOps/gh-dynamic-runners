@@ -310,6 +310,65 @@
   </div>
 </div>
 
+<!-- Release Application Modal -->
+<div id="release-app-modal" class="modal" hidden>
+  <div class="modal-card modal-lg">
+    <div class="modal-head">
+      <h3 id="release-app-modal-title">Configure Release Application</h3>
+      <button type="button" class="icon-btn-close" id="release-app-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p class="muted small">Add or edit multi-application release definitions. Auto-discovers environments and ingress routing automatically.</p>
+    
+    <form id="release-app-modal-form">
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="rel-app-modal-name">Application Identifier (e.g. winfotest2.0, payment-svc)</label>
+          <input id="rel-app-modal-name" name="app_name" placeholder="winfotest2.0" required pattern="^[a-zA-Z0-9_.-]+$">
+        </div>
+        <div class="field-group">
+          <label for="rel-app-modal-disp">Display Name</label>
+          <input id="rel-app-modal-disp" name="display_name" placeholder="Winfo Test Platform">
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="rel-app-modal-source">Source Repository (org/repo)</label>
+          <input id="rel-app-modal-source" name="source_repo" placeholder="WinfoSolutions/winfotest2.0" required>
+        </div>
+        <div class="field-group">
+          <label for="rel-app-modal-deploy">GitOps Deploy Repository (org/repo)</label>
+          <input id="rel-app-modal-deploy" name="deploy_repo" placeholder="WinfoSolutions/winfotest-deploy" required>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="rel-app-modal-envs">Stages / Environments (comma-separated)</label>
+          <input id="rel-app-modal-envs" name="environments" value="DEV, TST, UAT" required>
+        </div>
+        <div class="field-group">
+          <label for="rel-app-modal-ns">Kubernetes Namespace (for Ingress auto-fetch)</label>
+          <input id="rel-app-modal-ns" name="k8s_namespace" value="wt-os" required>
+        </div>
+      </div>
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="rel-app-modal-cred">Cluster Kubeconfig Credential Name</label>
+          <input id="rel-app-modal-cred" name="credential_name" value="kube">
+        </div>
+        <div class="field-group">
+          <label for="rel-app-modal-pat">GitOps Manifest File Pattern</label>
+          <input id="rel-app-modal-pat" name="gitops_file_pattern" value="_env/{env}.yaml">
+        </div>
+      </div>
+      <div id="release-app-modal-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="release-app-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="release-app-modal-submit-btn">Save Application</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- User Management Modal -->
 <div id="user-modal" class="modal" hidden>
   <div class="modal-card">
@@ -388,6 +447,12 @@
 <!-- Main Application (Shown when authenticated) -->
 <div id="app-view" class="app" hidden>
   <aside class="sidebar">
+    <!-- Interactive Runner Companion Toy -->
+    <div id="runner-mascot" class="runner-mascot" title="Runner Bot Companion (click to interact)">
+      <div class="runner-mascot-inner">🤖</div>
+      <div id="mascot-bubble" class="mascot-bubble">Ready!</div>
+    </div>
+
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">◎</span>
       <div class="brand-text">
@@ -440,11 +505,16 @@
       <div class="user-chip">
         <span class="user-avatar">👤</span>
         <div class="user-meta">
-          <span id="current-user-name" class="user-name">admin</span>
-          <span id="current-user-role" class="user-role-badge">ADMIN</span>
-          <span id="session-expiry-text" class="user-session">Session: 1h</span>
+          <div style="display:flex; align-items:center; gap:0.4rem;">
+            <span id="current-user-name" class="user-name">admin</span>
+            <span id="current-user-role" class="user-role-badge">ADMIN</span>
+          </div>
+          <span id="session-expiry-text" class="user-session">Session: Active</span>
         </div>
-        <button id="logout-btn" class="icon-btn-logout" title="Sign out" aria-label="Sign out">⎋</button>
+        <div style="display:flex; gap:0.35rem; align-items:center;">
+          <button id="btn-change-own-pwd" class="icon-btn-logout" title="Update my password" aria-label="Update my password">🔑</button>
+          <button id="logout-btn" class="icon-btn-logout" title="Sign out" aria-label="Sign out">⎋</button>
+        </div>
       </div>
       <div class="platform-version">
         <span id="version" class="muted"></span>
@@ -459,6 +529,15 @@
       </div>
       
       <div class="topbar-actions">
+        <!-- Auto-Refresh Play/Pause Control -->
+        <div class="topbar-control-widget" id="auto-refresh-widget" title="Live Auto-Refresh Controller">
+          <button type="button" class="topbar-control-btn" id="btn-toggle-autorefresh" title="Toggle Auto-Refresh (Active)">⏸️</button>
+          <span id="autorefresh-label" class="muted small">30s</span>
+        </div>
+
+        <!-- Light / Dark Theme Switcher -->
+        <button id="theme-toggle-btn" class="icon-btn" type="button" title="Switch Theme (Light / Dark)" aria-label="Toggle Theme">🌓</button>
+
         <div class="health-cluster">
           <div class="system-status-indicator" id="system-status-indicator" title="System Operational (Controller: ok, Docker: ok, GitHub App: ok)">
             <span class="status-pulse-dot" id="system-status-dot"></span>
@@ -466,7 +545,7 @@
           </div>
         </div>
         
-        <button id="refresh-btn" class="icon-btn" type="button" title="Refresh this view" aria-label="Refresh">⟳</button>
+        <button id="refresh-btn" class="icon-btn" type="button" title="Refresh this view now" aria-label="Refresh">⟳</button>
       </div>
     </header>
 

@@ -1269,6 +1269,77 @@ def test_runner_name_collision_resistance_and_long_inputs():
     assert name2.endswith("-20260903-120002")
 
 
+def test_release_applications_crud(monkeypatch):
+    """Verify CRUD endpoints for release applications."""
+    from flask import Flask
+    from app.api import bp
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    # Mock admin authentication
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True, "can_read": True, "can_audit": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    fake_db = {}
+    monkeypatch.setattr("app.database.available", lambda: True)
+    monkeypatch.setattr("app.database.list_release_applications", lambda: list(fake_db.values()))
+    monkeypatch.setattr("app.database.get_release_application", lambda name: fake_db.get(name))
+    def mock_upsert(app_name, source_repo, deploy_repo, environments=None, display_name="", k8s_namespace="wt-os", credential_name="kube", gitops_file_pattern="_env/{env}.yaml", is_active=True):
+        fake_db[app_name] = {
+            "app_name": app_name,
+            "source_repo": source_repo,
+            "deploy_repo": deploy_repo,
+            "environments": environments or ["DEV", "TST", "UAT"],
+            "display_name": display_name or app_name,
+            "k8s_namespace": k8s_namespace,
+            "credential_name": credential_name,
+            "gitops_file_pattern": gitops_file_pattern,
+            "is_active": is_active,
+        }
+    monkeypatch.setattr("app.database.upsert_release_application", mock_upsert)
+    def mock_delete(name):
+        return fake_db.pop(name, None) is not None
+    monkeypatch.setattr("app.database.delete_release_application", mock_delete)
+    monkeypatch.setattr("app.database.audit", lambda *args, **kwargs: None)
+
+    # List (empty initially)
+    res = client.get("/api/release-applications")
+    assert res.status_code == 200
+    assert res.get_json().get("applications") == []
+
+    # Put / Create
+    payload = {
+        "app_name": "test-app",
+        "display_name": "Test Application",
+        "source_repo": "WinfoSolutions/test-app",
+        "deploy_repo": "WinfoSolutions/test-deploy",
+        "environments": ["DEV", "TST"],
+        "k8s_namespace": "default",
+        "credential_name": "kube",
+        "gitops_file_pattern": "envs/{env}.yaml",
+        "is_active": True,
+    }
+    res = client.put("/api/release-applications", json=payload)
+    assert res.status_code == 200
+    assert res.get_json().get("saved") == "test-app"
+
+    # Get Single
+    res = client.get("/api/release-applications/test-app")
+    assert res.status_code == 200
+    app_data = res.get_json()
+    assert app_data["app_name"] == "test-app"
+    assert app_data["source_repo"] == "WinfoSolutions/test-app"
+
+    # Delete
+    res = client.delete("/api/release-applications/test-app")
+    assert res.status_code == 200
+    assert res.get_json().get("deleted") == "test-app"
+
+
+
+
 
 
 

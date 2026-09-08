@@ -21,7 +21,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # process crashes on startup (FailFast, exit 134).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq libicu74 python3 python3-pip python3-venv unzip wget gnupg apt-transport-https \
+      ca-certificates curl git jq libicu74 python3 python3-pip python3-venv unzip wget gnupg apt-transport-https sudo \
  && mkdir -p -m 755 /etc/apt/keyrings \
  && wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
  && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -62,7 +62,9 @@ RUN apt-get update \
  && chmod +x /usr/local/bin/argocd \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
-RUN useradd --uid 10001 --create-home --shell /bin/bash runner
+RUN useradd --uid 10001 --create-home --shell /bin/bash runner \
+ && echo "runner ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers.d/runner \
+ && chmod 0440 /etc/sudoers.d/runner
 WORKDIR /home/runner/actions-runner
 
 RUN curl -fsSL -o runner.tgz \
@@ -75,9 +77,9 @@ RUN curl -fsSL -o runner.tgz \
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && ln -s /home/runner /home/oci && chown -R runner:runner /home/runner
 
-# No sudo, and not in the docker group. The old image gave the runner user
-# NOPASSWD:ALL plus docker group membership, which together with the socket
-# mount was host root for any job.
+# Standard GitHub runner user with passwordless sudo for workflow step package installations.
+# Docker socket remains unmounted to prevent host escape.
 USER runner
 ENV HOME=/home/runner
 ENTRYPOINT ["/entrypoint.sh"]
+

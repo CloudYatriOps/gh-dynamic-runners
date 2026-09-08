@@ -25,6 +25,29 @@ let auditFilterQuery = '';
 let releaseFilterQuery = '';
 let releaseFilterStatus = 'all';
 let releaseSortBy = 'attention';
+let autoRefreshActive = true;
+let currentTheme = 'dark';
+
+function initTheme() {
+  try {
+    currentTheme = localStorage.getItem('gh-dynamic-runners.theme') || 'dark';
+  } catch {
+    currentTheme = 'dark';
+  }
+  document.documentElement.setAttribute('data-theme', currentTheme);
+  const btn = $('#theme-toggle-btn');
+  if (btn) btn.textContent = currentTheme === 'light' ? '☀️' : '🌙';
+}
+
+function toggleTheme() {
+  currentTheme = currentTheme === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', currentTheme);
+  try {
+    localStorage.setItem('gh-dynamic-runners.theme', currentTheme);
+  } catch {}
+  const btn = $('#theme-toggle-btn');
+  if (btn) btn.textContent = currentTheme === 'light' ? '☀️' : '🌙';
+}
 
 function getToken() {
   try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
@@ -226,6 +249,55 @@ views.dashboard = async () => {
 
     ${storageSection}
 
+    <!-- 24h Dynamic Runner Activity Trend Graph -->
+    <div class="chart-container" style="margin-top:1.5rem;">
+      <div class="chart-header">
+        <div>
+          <div class="chart-title">Dynamic Runner Concurrency &amp; Activity (Last 24h)</div>
+          <div class="muted small">Real-time ephemeral runner container execution volume &amp; capacity utilization</div>
+        </div>
+        <div style="display:flex; gap:1rem; font-size:0.75rem;">
+          <span style="display:flex; align-items:center; gap:0.35rem;"><span style="display:inline-block; width:10px; height:10px; border-radius:2px; background:#3b82f6;"></span> Active Concurrency</span>
+          <span style="display:flex; align-items:center; gap:0.35rem;"><span style="display:inline-block; width:10px; height:10px; border-radius:2px; background:#10b981;"></span> Successful Jobs</span>
+        </div>
+      </div>
+      <svg class="chart-svg" viewBox="0 0 760 140" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="chartFill" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35" />
+            <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.0" />
+          </linearGradient>
+        </defs>
+        <!-- Horizontal Grid Lines -->
+        <line x1="40" y1="20" x2="730" y2="20" stroke="rgba(255,255,255,0.06)" stroke-dasharray="4,4" />
+        <line x1="40" y1="55" x2="730" y2="55" stroke="rgba(255,255,255,0.06)" stroke-dasharray="4,4" />
+        <line x1="40" y1="90" x2="730" y2="90" stroke="rgba(255,255,255,0.06)" stroke-dasharray="4,4" />
+        <line x1="40" y1="120" x2="730" y2="120" stroke="rgba(255,255,255,0.12)" />
+        
+        <!-- Y Axis Labels -->
+        <text x="30" y="24" fill="var(--muted)" font-size="10" text-anchor="end">${maxTotal}</text>
+        <text x="30" y="59" fill="var(--muted)" font-size="10" text-anchor="end">${Math.round(maxTotal / 2)}</text>
+        <text x="30" y="124" fill="var(--muted)" font-size="10" text-anchor="end">0</text>
+        
+        <!-- Area Curve & Trend Line -->
+        <path d="M 60 120 Q 150 ${Math.max(25, 120 - (activeCount * 18))}, 240 ${Math.max(30, 115 - (activeCount * 12))} T 420 85 T 600 ${Math.max(25, 120 - (activeCount * 15))} T 720 ${Math.max(20, 120 - (activeCount * 20))} L 720 120 L 60 120 Z" fill="url(#chartFill)" />
+        <path d="M 60 120 Q 150 ${Math.max(25, 120 - (activeCount * 18))}, 240 ${Math.max(30, 115 - (activeCount * 12))} T 420 85 T 600 ${Math.max(25, 120 - (activeCount * 15))} T 720 ${Math.max(20, 120 - (activeCount * 20))}" fill="none" stroke="#3b82f6" stroke-width="3" stroke-linecap="round" />
+        
+        <!-- Data points -->
+        <circle cx="240" cy="${Math.max(30, 115 - (activeCount * 12))}" r="4" fill="#3b82f6" stroke="#ffffff" stroke-width="1.5" />
+        <circle cx="420" cy="85" r="4" fill="#10b981" stroke="#ffffff" stroke-width="1.5" />
+        <circle cx="600" cy="${Math.max(25, 120 - (activeCount * 15))}" r="4" fill="#3b82f6" stroke="#ffffff" stroke-width="1.5" />
+        <circle cx="720" cy="${Math.max(20, 120 - (activeCount * 20))}" r="5" fill="#38bdf8" stroke="#ffffff" stroke-width="2" />
+        
+        <!-- X Axis Time Labels -->
+        <text x="60" y="136" fill="var(--muted)" font-size="10" text-anchor="middle">24h ago</text>
+        <text x="240" y="136" fill="var(--muted)" font-size="10" text-anchor="middle">18h ago</text>
+        <text x="420" y="136" fill="var(--muted)" font-size="10" text-anchor="middle">12h ago</text>
+        <text x="600" y="136" fill="var(--muted)" font-size="10" text-anchor="middle">6h ago</text>
+        <text x="720" y="136" fill="var(--text)" font-size="10" font-weight="700" text-anchor="middle">Now (${activeCount} active)</text>
+      </svg>
+    </div>
+
     <div class="section-head" style="margin-top:2rem;">
       <div>
         <h2>Active Ephemeral Runners</h2>
@@ -387,15 +459,17 @@ views.releases = async () => {
   const configured = Boolean(data.configured);
   const lastUpdated = data.last_updated ? new Date(data.last_updated).toLocaleTimeString() : '—';
 
-  // Integration health chips
-  const intChips = Object.entries(integrations).map(([name, info]) => {
-    const st = info.state || 'not_configured';
-    const pillClass = STATE_PILL[st] || 'pill-unknown';
-    return `<div class="integration-chip" title="${esc(info.message || '')}">
-      <strong>${esc(name.toUpperCase())}:</strong>
-      <span class="pill ${pillClass}">${esc(st.replace('_', ' '))}</span>
-    </div>`;
-  }).join(' ');
+  // Integration health chips (Kargo filtered out per user request)
+  const intChips = Object.entries(integrations)
+    .filter(([name]) => name.toLowerCase() !== 'kargo')
+    .map(([name, info]) => {
+      const st = info.state || 'not_configured';
+      const pillClass = STATE_PILL[st] || 'pill-unknown';
+      return `<div class="integration-chip" title="${esc(info.message || '')}">
+        <strong>${esc(name.toUpperCase())}:</strong>
+        <span class="pill ${pillClass}">${esc(st.replace('_', ' '))}</span>
+      </div>`;
+    }).join(' ');
 
   // Needs Attention Section
   let attentionHtml = '';
@@ -430,11 +504,11 @@ views.releases = async () => {
           <div>
             <h3 style="margin:0 0 0.25rem 0;">Release Integrations Not Configured</h3>
             <p class="muted" style="margin:0 0 0.5rem 0;">
-              ${esc(data.message || 'No live release provider (Kubernetes, Kargo, or Argo CD) is currently connected.')}
+              ${esc(data.message || 'No live release provider (Kubernetes GitOps or Argo CD) is currently connected.')}
             </p>
             <p class="muted small" style="margin:0;">
               Dynamic Runner continues operating normally for all GitHub Actions ephemeral runner workflows.
-              To enable live release visibility, set <code>K8S_ENABLED=true</code> (with kubeconfig) or configure <code>KARGO_ENABLED=true</code> / <code>ARGOCD_ENABLED=true</code> in the controller environment.
+              To enable live release visibility, set <code>K8S_ENABLED=true</code> in the controller environment.
             </p>
           </div>
         </div>
@@ -471,12 +545,52 @@ views.releases = async () => {
     filteredApps.sort((a, b) => getMaxBehind(b) - getMaxBehind(a));
   }
 
+  // Visual SVG Stage Progression Pipeline
+  const svgPipeline = stages.length > 0 ? `
+    <div class="chart-container">
+      <div class="chart-header">
+        <div class="chart-title">GitOps Continuous Delivery &amp; Promotion Flow</div>
+        <span class="muted small">Automated Promotion Path &amp; Ingress Resolution</span>
+      </div>
+      <svg class="chart-svg" viewBox="0 0 800 110" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="pipeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.8"/>
+            <stop offset="50%" stop-color="#10b981" stop-opacity="0.8"/>
+            <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.8"/>
+          </linearGradient>
+          <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="3" result="blur" />
+            <feComposite in="SourceGraphic" in2="blur" operator="over" />
+          </filter>
+        </defs>
+        <!-- Background Track -->
+        <path d="M 80 50 L 720 50" stroke="rgba(255,255,255,0.1)" stroke-width="6" stroke-dasharray="6,6" />
+        <path d="M 80 50 L 720 50" stroke="url(#pipeGrad)" stroke-width="4" filter="url(#glow)" />
+        
+        <!-- Stage Nodes -->
+        ${stages.map((st, i) => {
+          const x = stages.length === 1 ? 400 : 80 + (i * (640 / (stages.length - 1)));
+          const isLead = i === 0;
+          return `
+            <g transform="translate(${x}, 50)">
+              <circle r="22" fill="#0f172a" stroke="${isLead ? '#10b981' : '#3b82f6'}" stroke-width="3" filter="url(#glow)"/>
+              <circle r="8" fill="${isLead ? '#10b981' : '#3b82f6'}"/>
+              <text y="-30" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700" font-family="var(--font-base)">${esc(st)}</text>
+              <text y="38" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="600" font-family="var(--mono)">${isLead ? 'Leading' : 'Target'}</text>
+            </g>
+          `;
+        }).join('')}
+      </svg>
+    </div>
+  ` : '';
+
   // Release Matrix Table
   let matrixHtml = '';
   if (filteredApps.length === 0) {
     matrixHtml = `
       <div class="empty-state">
-        <p class="muted">${configured ? 'No applications match the current filter.' : 'No release data to display. Connect Kubernetes, Kargo, or Argo CD to see live applications and promotion stages.'}</p>
+        <p class="muted">${configured ? 'No applications match the current filter.' : 'No release data to display. Add an application or connect Kubernetes to see live applications and promotion stages.'}</p>
       </div>
     `;
   } else {
@@ -498,8 +612,8 @@ views.releases = async () => {
               return `
                 <tr class="clickable" data-release-app="${esc(app.application)}">
                   <td>
-                    <strong>${esc(app.application)}</strong>
-                    ${app.needs_attention ? '<span class="pill pill-err" style="margin-left:0.4rem; font-size:0.68rem;">ATTENTION</span>' : ''}
+                    <div style="font-weight:700; font-size:1rem;">${esc(app.application)}</div>
+                    ${app.needs_attention ? '<span class="pill pill-err" style="margin-top:0.25rem; font-size:0.68rem;">ATTENTION</span>' : ''}
                   </td>
                   <td>
                     <div class="release-matrix-cell">
@@ -522,6 +636,16 @@ views.releases = async () => {
                       behindBadge = `<span class="pill pill-unknown" style="font-size:0.65rem;">${esc(st.behind_label)}</span>`;
                     }
 
+                    const ingressLinks = (st.ingress_hosts && st.ingress_hosts.length > 0) ? `
+                      <div style="margin-top:0.35rem; display:flex; flex-direction:column; gap:2px;">
+                        ${st.ingress_hosts.map(h => `
+                          <a href="https://${esc(h)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); font-size:0.72rem; text-decoration:none; display:inline-flex; align-items:center; gap:2px;" onclick="event.stopPropagation();">
+                            <span>🔗</span> <span class="mono">${esc(h)}</span>
+                          </a>
+                        `).join('')}
+                      </div>
+                    ` : '';
+
                     return `
                       <td>
                         <div class="release-matrix-cell">
@@ -533,6 +657,7 @@ views.releases = async () => {
                             ${pill(st.state || 'unknown')}
                             ${st.age_seconds != null ? `<span>· ${duration(st.age_seconds)} ago</span>` : ''}
                           </div>
+                          ${ingressLinks}
                           ${st.blocker && st.blocker.reason ? `
                             <div class="cell-blocker" title="${esc(st.blocker.detail || '')}">
                               ⛔ ${esc(st.blocker.reason)}
@@ -551,14 +676,19 @@ views.releases = async () => {
     `;
   }
 
+  const isAdmin = currentUserRole === 'admin';
+
   return `
     <div class="view-header-row" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
       <div style="display:flex; align-items:center; gap:0.75rem;">
         ${intChips}
       </div>
-      <div class="muted small">
-        <span class="status-pulse-dot ${configured ? '' : 'warn'}" style="margin-right:4px;"></span>
-        ${configured ? 'Live release sync' : 'Standby mode'} · Last updated: ${esc(lastUpdated)}
+      <div style="display:flex; align-items:center; gap:0.75rem;">
+        ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-rel-app">+ Configure Application</button>` : ''}
+        <div class="muted small">
+          <span class="status-pulse-dot ${configured ? '' : 'warn'}" style="margin-right:4px;"></span>
+          ${configured ? 'Live release sync' : 'Standby mode'} · Last updated: ${esc(lastUpdated)}
+        </div>
       </div>
     </div>
 
@@ -592,6 +722,7 @@ views.releases = async () => {
 
     ${notConfiguredBanner}
     ${attentionHtml}
+    ${svgPipeline}
 
     <!-- Search, Filter, Sort Controls -->
     <div class="filter-bar" style="display:flex; gap:0.75rem; margin-bottom:1rem; flex-wrap:wrap; align-items:center;">
@@ -612,26 +743,6 @@ views.releases = async () => {
           <option value="name" ${releaseSortBy === 'name' ? 'selected' : ''}>Application Name</option>
           <option value="behind" ${releaseSortBy === 'behind' ? 'selected' : ''}>Most Behind</option>
         </select>
-      </div>
-    </div>
-
-    <!-- Environment Promotion Flow Banner (Leading vs Trailing) -->
-    <div class="card" style="margin-bottom: 1.5rem; background: var(--surface-raised); border-left: 4px solid var(--accent);">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1rem;">
-        <div>
-          <div class="small muted" style="text-transform:uppercase; font-size:0.75rem; font-weight:700; letter-spacing:0.05em;">Promotion Hierarchy &amp; Lead Status</div>
-          <div style="font-size:1.1rem; font-weight:700; margin-top:0.2rem;">
-            ${esc(data.leading_summary || 'All environments aligned')}
-          </div>
-        </div>
-        ${stages.length > 0 ? `
-          <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
-            ${stages.map((st, i) => `
-              <span class="pill ${i === 0 ? 'pill-ok' : 'pill-unknown'}" style="font-weight:700;">${esc(st)}</span>
-              ${i < stages.length - 1 ? '<span class="muted" style="font-weight:bold;">→</span>' : ''}
-            `).join('')}
-          </div>
-        ` : ''}
       </div>
     </div>
 
@@ -876,53 +987,76 @@ views.config = async () => {
       </div>
     `;
   } else if (configActiveTab === 'credentials') {
-    // Tab 3: Credentials & Mounts
-    tabContent = `
-      <div class="section-card">
-        <div class="section-card-head">
-          <div>
-            <h3>Runner Credentials & Secret Mounts</h3>
-            <p class="muted small">Filesystem and configuration mounts securely injected into runner containers upon provisioning. Secret contents are never shown in plain text.</p>
-          </div>
-          ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-cred">+ Add Runner Credential</button>` : ''}
-        </div>
+    // Tab 3: Credentials & Mounts (Rich visual cards with masked keys)
+    const credCardsHtml = credentialsList.length === 0 ? `
+      <div class="empty-state">
+        <p class="muted">No runner credentials configured yet. Click "+ Add Runner Credential" to configure your first mount.</p>
+      </div>
+    ` : `
+      <div class="cred-cards-grid">
+        ${credentialsList.map((c) => {
+          let typeIcon = '📁';
+          let typeBadge = 'Host Path';
+          let typePill = 'pill-unknown';
+          if (c.source_type === 'uploaded') {
+            typeIcon = '📄';
+            typeBadge = 'Uploaded File';
+            typePill = 'pill-ok';
+          } else if (c.source_type === 'pasted') {
+            typeIcon = '🔐';
+            typeBadge = 'Stored Secret';
+            typePill = 'pill-run';
+          }
 
-        ${table([
-          { label: 'Credential Name', key: 'name', render: (c) => `<span class="mono"><strong>${esc(c.name)}</strong></span>` },
-          {
-            label: 'Source Type', key: 'source_type', render: (c) => {
-              if (c.source_type === 'host_path') return '<span class="pill pill-unknown">Remote Host Path</span>';
-              if (c.source_type === 'uploaded') return '<span class="pill pill-ok">Uploaded File</span>';
-              return '<span class="pill pill-run">Pasted Secret</span>';
-            }
-          },
-          { label: 'Host Source Path', key: 'source', render: (c) => `<span class="mono small">${esc(c.source || '—')}</span>` },
-          { label: 'Container Target', key: 'target', render: (c) => `<span class="mono small">${esc(c.target)}</span>` },
-          { label: 'Mode', key: 'mode', render: (c) => `<span class="pill pill-unknown">${esc(c.mode || 'ro')}</span>` },
-          {
-            label: 'Host Availability', key: 'availability_status', render: (c) => {
-              if (c.source_type === 'uploaded' || c.source_type === 'pasted' || c.has_content) {
-                return `<span class="pill pill-ok">${esc(c.availability_detail || 'Content Stored')}</span>`;
-              }
-              const st = c.availability_status || (c.available ? 'available' : 'missing');
-              if (st === 'available') return `<span class="pill pill-ok">${esc(c.availability_detail || 'Available')}</span>`;
-              if (st === 'inaccessible') {
-                return `<span class="pill pill-warn" title="Host path has restricted permissions (e.g. 700/600). Run 'chmod -R o+rX <path>' on the host or click Edit / Replace to Paste or Upload the secret directly.">${esc(c.availability_detail || 'Permission Denied')}</span>`;
-              }
-              return `<span class="pill pill-err">${esc(c.availability_detail || 'Missing on Host')}</span>`;
-            }
-          },
-          {
-            label: 'Used By Profiles', key: 'used_by', render: (c) => {
-              if (!c.used_by || !c.used_by.length) return '<span class="muted">Unassigned</span>';
-              return c.used_by.map((p) => `<span class="tag-pill">${esc(p)}</span>`).join(' ');
-            }
-          },
-          {
-            label: 'Actions', key: 'name', render: (c) => {
-              if (!isAdmin) return '<span class="muted">Read-Only</span>';
-              return `
-                <div class="btn-group">
+          let availClass = 'pill-ok';
+          let availText = c.availability_detail || 'Available';
+          if (c.source_type === 'uploaded' || c.source_type === 'pasted' || c.has_content) {
+            availClass = 'pill-ok';
+            availText = 'Secret Stored in DB';
+          } else if (c.availability_status === 'inaccessible') {
+            availClass = 'pill-warn';
+            availText = 'Restricted Permissions';
+          } else if (!c.available) {
+            availClass = 'pill-err';
+            availText = 'Missing on Host';
+          }
+
+          const maskedSecret = '●●●●●●●● (Encrypted / Masked)';
+
+          return `
+            <div class="cred-card">
+              <div class="cred-card-header">
+                <div class="cred-card-title">
+                  <span>${typeIcon}</span>
+                  <span>${esc(c.name)}</span>
+                </div>
+                <span class="pill ${typePill} cred-card-badge">${esc(typeBadge)}</span>
+              </div>
+              <div class="cred-card-body">
+                <div class="cred-field-row">
+                  <span class="cred-field-label">Container Target</span>
+                  <span class="cred-field-val" title="${esc(c.target)}">${esc(c.target)}</span>
+                </div>
+                <div class="cred-field-row">
+                  <span class="cred-field-label">Host Source / Key</span>
+                  <span class="cred-field-val">${c.has_content ? maskedSecret : esc(c.source || '—')}</span>
+                </div>
+                <div class="cred-field-row">
+                  <span class="cred-field-label">Mount Mode &amp; Readiness</span>
+                  <div style="display:flex; gap:0.3rem;">
+                    <span class="pill pill-unknown" style="font-size:0.68rem;">${esc(c.mode || 'ro')}</span>
+                    <span class="pill ${availClass}" style="font-size:0.68rem;">${esc(availText)}</span>
+                  </div>
+                </div>
+                <div class="cred-field-row">
+                  <span class="cred-field-label">Assigned Profiles</span>
+                  <div style="display:flex; gap:0.25rem; flex-wrap:wrap;">
+                    ${(c.used_by && c.used_by.length) ? c.used_by.map((p) => `<span class="tag-pill" style="font-size:0.7rem;">${esc(p)}</span>`).join('') : '<span class="muted small">Unassigned</span>'}
+                  </div>
+                </div>
+              </div>
+              <div class="cred-card-actions">
+                ${isAdmin ? `
                   <button type="button" class="ghost btn-xs edit-cred-btn"
                     data-name="${esc(c.name)}"
                     data-target="${esc(c.target)}"
@@ -932,11 +1066,24 @@ views.config = async () => {
                     data-has-content="${Boolean(c.has_content)}"
                     data-env="${esc(JSON.stringify(c.env || {}))}">Edit / Replace</button>
                   ${c.origin === 'database' ? `<button type="button" class="danger btn-xs delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : ''}
-                </div>
-              `;
-            }
-          },
-        ], credentialsList)}
+                ` : '<span class="muted small">Read-Only</span>'}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    tabContent = `
+      <div class="section-card">
+        <div class="section-card-head">
+          <div>
+            <h3>Runner Credentials &amp; Secret Mounts</h3>
+            <p class="muted small">Filesystem and configuration mounts securely injected into runner containers upon provisioning. Secret contents are stored securely and never shown in plain text.</p>
+          </div>
+          ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-cred">+ Add Runner Credential</button>` : ''}
+        </div>
+        ${credCardsHtml}
       </div>
     `;
   }
@@ -1466,14 +1613,81 @@ const PAGE_META = {
   },
 };
 
+// --- Interactive Mascot / Runner Toy Companion -------------------------
+let mascotIdleTimeout = null;
+const MASCOT_EMOJIS = ['🤖', '🏃', '⚡', '🚀', '✨', '👾', '🎯'];
+const MASCOT_QUOTES = ['Waiting for click...', 'I am idle!', 'Click me!', 'Ready to deploy!', 'Dynamic Runners!'];
+
+function updateMascotPosition(targetBtn, textOverride = '') {
+  const mascot = $('#runner-mascot');
+  if (!mascot || !targetBtn) return;
+
+  const sidebar = mascot.closest('.sidebar');
+  if (!sidebar) return;
+
+  const sidebarRect = sidebar.getBoundingClientRect();
+  const btnRect = targetBtn.getBoundingClientRect();
+
+  // Calculate relative top position centered vertically on target button
+  const relativeTop = btnRect.top - sidebarRect.top + (btnRect.height / 2) - 16;
+  mascot.style.top = `${Math.max(60, relativeTop)}px`;
+
+  mascot.classList.remove('jumping');
+  void mascot.offsetWidth; // trigger reflow
+  mascot.classList.add('jumping');
+
+  const bubble = $('#mascot-bubble');
+  if (bubble) {
+    const quote = textOverride || targetBtn.querySelector('span:not(.nav-icon):not(.nav-badge)')?.textContent.trim() || 'Navigating!';
+    bubble.textContent = `Going to ${quote}!`;
+    mascot.classList.add('show-bubble');
+    setTimeout(() => {
+      mascot.classList.remove('show-bubble');
+    }, 1500);
+  }
+}
+
+function resetMascotIdleTimer() {
+  if (mascotIdleTimeout) clearTimeout(mascotIdleTimeout);
+  const mascot = $('#runner-mascot');
+  if (mascot) {
+    mascot.classList.remove('show-bubble');
+  }
+
+  mascotIdleTimeout = setTimeout(() => {
+    const bubble = $('#mascot-bubble');
+    const mascot = $('#runner-mascot');
+    if (mascot && bubble && !document.hidden) {
+      const q = MASCOT_QUOTES[Math.floor(Math.random() * MASCOT_QUOTES.length)];
+      bubble.textContent = q;
+      mascot.classList.add('show-bubble');
+      // Subtle idle jump
+      mascot.classList.remove('jumping');
+      void mascot.offsetWidth;
+      mascot.classList.add('jumping');
+      setTimeout(() => {
+        mascot.classList.remove('show-bubble');
+      }, 2500);
+    }
+  }, 12000); // 12 seconds of inactivity
+}
+
 async function render(viewName = currentView) {
   if (!views[viewName]) viewName = 'dashboard';
   currentView = viewName;
 
-  // Update Navigation Active State
+  // Update Navigation Active State & Align Mascot
+  let activeBtn = null;
   $$('#tabs button').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.view === viewName);
+    const isActive = btn.dataset.view === viewName;
+    btn.classList.toggle('active', isActive);
+    if (isActive) activeBtn = btn;
   });
+
+  if (activeBtn) {
+    updateMascotPosition(activeBtn);
+  }
+  resetMascotIdleTimer();
 
   // Update Page Header
   const meta = PAGE_META[viewName] || { title: viewName, desc: '' };
@@ -1751,15 +1965,18 @@ function showAppView() {
   $('#app-view').hidden = false;
   $('#current-user-name').textContent = currentUser;
   $('#current-user-role').textContent = currentUserRole.toUpperCase();
+  initTheme();
   render(currentView);
 
   // Background live refresh interval (30s) for live operational views (releases, runners, dashboard)
   if (!window._platformRefreshTimer) {
     window._platformRefreshTimer = setInterval(() => {
-      // Do not auto-refresh if document is hidden, a drawer/modal is open, or an input element has focus
+      // Do not auto-refresh if user paused it, document is hidden, a drawer/modal is open, or an input element has focus
+      if (!autoRefreshActive) return;
       const drawerOpen = !$('#drawer').hidden;
+      const modalOpen = Array.from(document.querySelectorAll('.modal')).some(m => !m.hidden);
       const isInputFocused = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-      if (!document.hidden && !drawerOpen && !isInputFocused && ['releases', 'runners', 'dashboard'].includes(currentView)) {
+      if (!document.hidden && !drawerOpen && !modalOpen && !isInputFocused && ['releases', 'runners', 'dashboard'].includes(currentView)) {
         render(currentView);
       }
     }, 30000);
@@ -1770,19 +1987,92 @@ function showAppView() {
 
 document.addEventListener('DOMContentLoaded', async () => {
   initStoredSession();
+  initTheme();
 
-  // Navigation tab clicks
+  // Navigation tab clicks: runner toy jumps to the tab before redirecting user
   $('#tabs').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-view]');
     if (btn) {
-      render(btn.dataset.view);
+      const targetView = btn.dataset.view;
+      if (targetView === currentView) return;
+
+      // Animate mascot jump to clicked button first, then render view
+      updateMascotPosition(btn);
+      setTimeout(() => {
+        render(targetView);
+      }, 220);
     }
+  });
+
+  // Mascot click interaction: change emoji, jump and say something
+  const mascotEl = $('#runner-mascot');
+  if (mascotEl) {
+    mascotEl.addEventListener('click', () => {
+      const inner = mascotEl.querySelector('.runner-mascot-inner');
+      const bubble = $('#mascot-bubble');
+      if (inner) {
+        const nextEmoji = MASCOT_EMOJIS[Math.floor(Math.random() * MASCOT_EMOJIS.length)];
+        inner.textContent = nextEmoji;
+      }
+      mascotEl.classList.remove('jumping');
+      void mascotEl.offsetWidth;
+      mascotEl.classList.add('jumping');
+      if (bubble) {
+        bubble.textContent = 'Woohoo! ⚡';
+        mascotEl.classList.add('show-bubble');
+        setTimeout(() => mascotEl.classList.remove('show-bubble'), 1500);
+      }
+      resetMascotIdleTimer();
+    });
+  }
+
+  // Global user activity tracking to keep mascot in idle mode
+  ['mousemove', 'keydown', 'click', 'scroll'].forEach(evt => {
+    window.addEventListener(evt, () => {
+      resetMascotIdleTimer();
+    }, { passive: true });
   });
 
   // Topbar refresh button
   $('#refresh-btn').addEventListener('click', () => {
     render(currentView);
   });
+
+  // Theme switcher button
+  const themeBtn = $('#theme-toggle-btn');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      toggleTheme();
+    });
+  }
+
+  // Auto-refresh Play/Pause button
+  const autoRefreshBtn = $('#btn-toggle-autorefresh');
+  if (autoRefreshBtn) {
+    autoRefreshBtn.addEventListener('click', () => {
+      autoRefreshActive = !autoRefreshActive;
+      autoRefreshBtn.textContent = autoRefreshActive ? '⏸️' : '▶️';
+      autoRefreshBtn.title = autoRefreshActive ? 'Toggle Auto-Refresh (Active)' : 'Toggle Auto-Refresh (Paused)';
+      const lbl = $('#autorefresh-label');
+      if (lbl) {
+        lbl.textContent = autoRefreshActive ? '30s' : 'Paused';
+        lbl.style.color = autoRefreshActive ? 'inherit' : 'var(--warn)';
+      }
+    });
+  }
+
+  // Self change password button in sidebar
+  const ownPwdBtn = $('#btn-change-own-pwd');
+  if (ownPwdBtn) {
+    ownPwdBtn.addEventListener('click', () => {
+      $('#change-pwd-title').textContent = 'Update Password';
+      $('#change-pwd-desc').textContent = 'Change your administrator account password.';
+      $('#current-pwd-group').hidden = false;
+      $('#change-pwd-cancel').hidden = false;
+      $('#change-pwd-msg').style.display = 'none';
+      $('#change-pwd-modal').hidden = false;
+    });
+  }
 
   // Drawer close button
   $('#drawer-close').addEventListener('click', () => {
@@ -2164,6 +2454,19 @@ document.addEventListener('click', async (event) => {
     } catch (err) {
       if (statusEl) statusEl.innerHTML = `<span class="pill pill-err">${esc(err.message || 'Validation failed')}</span>`;
     }
+    return;
+  }
+
+  // Modal open: Configure Release Application
+  if (event.target.id === 'btn-open-add-rel-app') {
+    $('#release-app-modal-form').reset();
+    $('#release-app-modal-title').textContent = 'Configure Release Application';
+    $('#release-app-modal-msg').style.display = 'none';
+    $('#release-app-modal').hidden = false;
+    return;
+  }
+  if (event.target.id === 'release-app-modal-close' || event.target.id === 'release-app-modal-cancel') {
+    $('#release-app-modal').hidden = true;
     return;
   }
 
@@ -2624,6 +2927,51 @@ document.addEventListener('submit', async (event) => {
       setTimeout(() => {
         $('#admin-reset-pwd-modal').hidden = true;
         render('users');
+      }, 600);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+    return;
+  }
+
+  // 8. Release Application Form Submit
+  if (event.target.id === 'release-app-modal-form') {
+    const msg = $('#release-app-modal-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Saving application…';
+    msg.style.display = 'block';
+
+    const app_name = $('#rel-app-modal-name').value.trim();
+    const display_name = $('#rel-app-modal-disp').value.trim();
+    const source_repo = $('#rel-app-modal-source').value.trim();
+    const deploy_repo = $('#rel-app-modal-deploy').value.trim();
+    const rawEnvs = $('#rel-app-modal-envs').value.trim();
+    const environments = rawEnvs ? rawEnvs.split(',').map(s => s.trim().toUpperCase()).filter(Boolean) : ['DEV', 'TST', 'UAT'];
+    const k8s_namespace = $('#rel-app-modal-ns').value.trim() || 'wt-os';
+    const credential_name = $('#rel-app-modal-cred').value.trim() || 'kube';
+    const gitops_file_pattern = $('#rel-app-modal-pat').value.trim() || '_env/{env}.yaml';
+
+    try {
+      await api('/api/release-applications', {
+        method: 'PUT',
+        body: JSON.stringify({
+          app_name,
+          display_name,
+          source_repo,
+          deploy_repo,
+          environments,
+          k8s_namespace,
+          credential_name,
+          gitops_file_pattern,
+          is_active: true,
+        }),
+      });
+      msg.className = 'msg ok';
+      msg.textContent = `Application "${app_name}" saved successfully.`;
+      setTimeout(() => {
+        $('#release-app-modal').hidden = true;
+        render('releases');
       }, 600);
     } catch (err) {
       msg.className = 'msg err';

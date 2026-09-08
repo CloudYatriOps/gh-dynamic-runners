@@ -279,6 +279,27 @@ MIGRATIONS: List[tuple] = [
     ON CONFLICT (name) DO UPDATE SET
         is_active = TRUE;
     """),
+    (13, "release application repository configurations and ingress cache", """
+    CREATE TABLE IF NOT EXISTS release_applications (
+        id                  BIGSERIAL PRIMARY KEY,
+        app_name            TEXT UNIQUE NOT NULL,
+        display_name        TEXT,
+        source_repo         TEXT NOT NULL,
+        deploy_repo         TEXT NOT NULL,
+        environments        JSONB NOT NULL DEFAULT '["DEV", "TST", "UAT"]'::jsonb,
+        k8s_namespace       TEXT NOT NULL DEFAULT 'wt-os',
+        credential_name     TEXT NOT NULL DEFAULT 'kube',
+        gitops_file_pattern TEXT NOT NULL DEFAULT '_env/{env}.yaml',
+        is_active           BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS release_applications_app_name_idx ON release_applications (app_name);
+
+    INSERT INTO release_applications (app_name, display_name, source_repo, deploy_repo, environments, k8s_namespace, credential_name, gitops_file_pattern, is_active, updated_at)
+    VALUES ('winfotest2.0', 'WinfoTest Platform 2.0', 'WinfoSolutions/winfotest2.0', 'WinfoSolutions/winfotest-deploy', '["DEV", "TST", "UAT"]'::jsonb, 'wt-os', 'kube', '_env/{env}.yaml', TRUE, now())
+    ON CONFLICT (app_name) DO NOTHING;
+    """),
 ]
 
 
@@ -1214,4 +1235,116 @@ def delete_runner_profile(name: str) -> bool:
     with cursor(commit=True) as cur:
         cur.execute("DELETE FROM runner_profiles WHERE name = %s", (name,))
         return (cur.rowcount or 0) > 0
+
+
+# --------------------------------------------------------------------------
+# Release Applications
+# --------------------------------------------------------------------------
+
+
+def list_release_applications() -> List[Dict]:
+    if not available():
+        return []
+    try:
+        with cursor() as cur:
+            cur.execute("""
+                SELECT id, app_name, display_name, source_repo, deploy_repo,
+                       environments, k8s_namespace, credential_name, gitops_file_pattern,
+                       is_active, created_at, updated_at
+                FROM release_applications
+                ORDER BY id ASC
+            """)
+            rows = []
+            for r in cur.fetchall():
+                row = dict(r)
+                if isinstance(row.get("environments"), str):
+                    try:
+                        row["environments"] = json.loads(row["environments"])
+                    except Exception:
+                        row["environments"] = ["DEV", "TST", "UAT"]
+                row["is_active"] = bool(row.get("is_active", True))
+                rows.append(row)
+            return rows
+    except Exception:
+        logger.exception("list_release_applications_failed", extra={"component": "database"})
+        return []
+
+
+def get_release_application(app_name: str) -> Optional[Dict]:
+    if not available() or not app_name:
+        return None
+    try:
+        with cursor() as cur:
+            cur.execute("""
+                SELECT id, app_name, display_name, source_repo, deploy_repo,
+                       environments, k8s_namespace, credential_name, gitops_file_pattern,
+                       is_active, created_at, updated_at
+                FROM release_applications
+                WHERE app_name = %s
+            """, (app_name,))
+            r = cur.fetchone()
+            if not r:
+                return None
+            row = dict(r)
+            if isinstance(row.get("environments"), str):
+                try:
+                    row["environments"] = json.loads(row["environments"])
+                except Exception:
+                    row["environments"] = ["DEV", "TST", "UAT"]
+            row["is_active"] = bool(row.get("is_active", True))
+            return row
+    except Exception:
+        logger.exception("get_release_application_failed", extra={"component": "database"})
+        return None
+
+
+def upsert_release_application(
+    app_name: str,
+    source_repo: str,
+    deploy_repo: str,
+    environments: Optional[List[str]] = None,
+    display_name: str = "",
+    k8s_namespace: str = "wt-os",
+    credential_name: str = "kube",
+    gitops_file_pattern: str = "_env/{env}.yaml",
+    is_active: bool = True,
+) -> None:
+    if not available() or not app_name:
+        return
+    envs = environments or ["DEV", "TST", "UAT"]
+    with cursor(commit=True) as cur:
+        cur.execute(
+            """
+            INSERT INTO release_applications (
+                app_name, display_name, source_repo, deploy_repo,
+                environments, k8s_namespace, credential_name, gitops_file_pattern,
+                is_active, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, now())
+            ON CONFLICT (app_name) DO UPDATE SET
+                display_name = EXCLUDED.display_name,
+                source_repo = EXCLUDED.source_repo,
+                deploy_repo = EXCLUDED.deploy_repo,
+                environments = EXCLUDED.environments,
+                k8s_namespace = EXCLUDED.k8s_namespace,
+                credential_name = EXCLUDED.credential_name,
+                gitops_file_pattern = EXCLUDED.gitops_file_pattern,
+                is_active = EXCLUDED.is_active,
+                updated_at = now()
+            """,
+            (
+                app_name, display_name or app_name, source_repo, deploy_repo,
+                json.dumps(envs), k8s_namespace, credential_name,
+                gitops_file_pattern, is_active,
+            ),
+        )
+
+
+def delete_release_application(app_name: str) -> bool:
+    if not available() or not app_name:
+        return False
+    with cursor(commit=True) as cur:
+        cur.execute("DELETE FROM release_applications WHERE app_name = %s", (app_name,))
+        return (cur.rowcount or 0) > 0
+
 

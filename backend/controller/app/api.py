@@ -1343,3 +1343,78 @@ def get_releases_health():
     provider = release_management.get_provider()
     return jsonify(provider.get_health())
 
+
+# --------------------------------------------------------------------------
+# Release Applications Configuration CRUD
+# --------------------------------------------------------------------------
+
+
+@bp.get("/api/release-applications")
+@require_auth
+def get_release_applications():
+    """List configured release applications."""
+    apps = database.list_release_applications()
+    return jsonify({"applications": apps})
+
+
+@bp.get("/api/release-applications/<app_name>")
+@require_auth
+def get_release_application(app_name):
+    """Get single release application config."""
+    app = database.get_release_application(app_name)
+    if not app:
+        return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found"}), 404
+    return jsonify(app)
+
+
+@bp.put("/api/release-applications")
+@require_admin
+def put_release_application():
+    """Create or update a release application."""
+    body = request.get_json(silent=True) or {}
+    app_name = str(body.get("app_name", "")).strip()
+    source_repo = str(body.get("source_repo", "")).strip()
+    deploy_repo = str(body.get("deploy_repo", "")).strip()
+    display_name = str(body.get("display_name", "")).strip() or app_name
+    k8s_namespace = str(body.get("k8s_namespace", "wt-os")).strip()
+    credential_name = str(body.get("credential_name", "kube")).strip()
+    gitops_file_pattern = str(body.get("gitops_file_pattern", "_env/{env}.yaml")).strip()
+    is_active = bool(body.get("is_active", True))
+
+    environments = body.get("environments") or ["DEV", "TST", "UAT"]
+    if isinstance(environments, str):
+        environments = [e.strip().upper() for e in environments.split(",") if e.strip()]
+
+    if not app_name:
+        return jsonify({"error": "app_name_required"}), 400
+    if not source_repo:
+        return jsonify({"error": "source_repo_required"}), 400
+    if not deploy_repo:
+        return jsonify({"error": "deploy_repo_required"}), 400
+
+    database.upsert_release_application(
+        app_name=app_name,
+        source_repo=source_repo,
+        deploy_repo=deploy_repo,
+        environments=environments,
+        display_name=display_name,
+        k8s_namespace=k8s_namespace,
+        credential_name=credential_name,
+        gitops_file_pattern=gitops_file_pattern,
+        is_active=is_active,
+    )
+    database.audit("admin_api", "release_application_upserted", target=app_name)
+    return jsonify({"saved": app_name})
+
+
+@bp.delete("/api/release-applications/<app_name>")
+@require_admin
+def delete_release_application(app_name):
+    """Delete a release application config."""
+    success = database.delete_release_application(app_name)
+    if not success:
+        return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found"}), 404
+    database.audit("admin_api", "release_application_deleted", target=app_name)
+    return jsonify({"deleted": app_name})
+
+
