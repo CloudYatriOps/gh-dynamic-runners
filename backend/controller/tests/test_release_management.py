@@ -612,7 +612,7 @@ def test_api_release_history(client):
 def test_api_release_dispatch_workflow(client):
     """POST /api/releases/<app>/dispatch triggers GitHub workflow_dispatch."""
     with patch("app.database.get_release_application") as mock_get_app, \
-         patch("app.database.audit") as mock_audit, \
+         patch("app.database.audit"), \
          patch("requests.post") as mock_post:
         
         mock_get_app.return_value = {
