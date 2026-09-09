@@ -84,6 +84,8 @@ class StageStatus:
     """Deployment state of a release in one environment/stage."""
     stage: str = ""
     version: str = ""
+    git_sha: str = ""
+    semver: str = ""
     state: str = ReleaseState.UNKNOWN.value
     health: str = ""
     sync_state: str = ""
@@ -103,6 +105,7 @@ class ApplicationRelease:
     application: str = ""
     latest_version: str = ""
     latest_revision: str = ""
+    current_semver: str = ""
     latest_artifacts: Optional[Dict[str, str]] = None
     stages: List[StageStatus] = field(default_factory=list)
     needs_attention: bool = False
@@ -495,12 +498,15 @@ class KubernetesReleaseProvider:
             headers["Authorization"] = f"Bearer {token}"
         return headers
 
-    def _fetch_gitops_env_tags(self, env_name: str) -> Dict[str, Any]:
-        """Fetch GitOps service configuration from winfotest-deploy for a given environment."""
+    def _fetch_gitops_env_tags(self, env_name: str, deploy_repo: str = "", pattern: str = "_env/{env}.yaml") -> Dict[str, Any]:
+        """Fetch GitOps service configuration for a given environment and repository."""
+        target_repo = deploy_repo or self._config.deploy_repo
         env_lower = env_name.lower()
+        file_subpath = pattern.replace("{env}", env_lower).replace("{ENV}", env_name.upper())
+
         # 1. First check local filesystem if deployed manifests exist locally
         for candidate_dir in [Path("./winfotest-deploy"), Path("../winfotest-deploy"), Path("/opt/winfotest-deploy")]:
-            env_file = candidate_dir / "_env" / f"{env_lower}.yaml"
+            env_file = candidate_dir / file_subpath
             if env_file.is_file():
                 try:
                     import yaml
@@ -509,9 +515,9 @@ class KubernetesReleaseProvider:
                 except Exception as exc:
                     logger.debug("Failed reading local %s: %s", env_file, exc)
 
-        # 2. Query GitHub App API for winfotest-deploy contents
+        # 2. Query GitHub App API for contents
         try:
-            url = f"https://api.github.com/repos/{self._config.deploy_repo}/contents/_env/{env_lower}.yaml"
+            url = f"https://api.github.com/repos/{target_repo}/contents/{file_subpath}"
             resp = requests.get(url, headers=self._github_headers(), timeout=10)
             if resp.status_code == 200:
                 import yaml
@@ -521,44 +527,47 @@ class KubernetesReleaseProvider:
                     raw = base64.b64decode(content_b64).decode("utf-8")
                     return yaml.safe_load(raw) or {}
         except Exception as exc:
-            logger.warning("Failed fetching gitops file for %s: %s", env_name, exc)
+            logger.warning("Failed fetching gitops file for %s in %s: %s", env_name, target_repo, exc)
         return {}
 
-    def _fetch_commit_info(self, sha: str) -> Optional[Dict[str, Any]]:
+    def _fetch_commit_info(self, sha: str, source_repo: str = "") -> Optional[Dict[str, Any]]:
         """Fetch commit details (message, date, author) from source repository."""
         if not sha or sha in ("pending", "latest", "unknown"):
             return None
+        target_repo = source_repo or self._config.source_repo
         try:
-            url = f"https://api.github.com/repos/{self._config.source_repo}/commits/{sha}"
+            url = f"https://api.github.com/repos/{target_repo}/commits/{sha}"
             resp = requests.get(url, headers=self._github_headers(), timeout=10)
             if resp.status_code == 200:
                 return resp.json()
         except Exception as exc:
-            logger.debug("Failed fetching commit info for %s: %s", sha, exc)
+            logger.debug("Failed fetching commit info for %s in %s: %s", sha, target_repo, exc)
         return None
 
-    def _compare_commits(self, base_sha: str, head_sha: str) -> Dict[str, Any]:
+    def _compare_commits(self, base_sha: str, head_sha: str, source_repo: str = "") -> Dict[str, Any]:
         """Compare two Git commits mathematically using the GitHub compare API."""
         if not base_sha or not head_sha or base_sha == head_sha:
             return {"status": "identical", "ahead_by": 0, "behind_by": 0}
+        target_repo = source_repo or self._config.source_repo
         try:
-            url = f"https://api.github.com/repos/{self._config.source_repo}/compare/{base_sha}...{head_sha}"
+            url = f"https://api.github.com/repos/{target_repo}/compare/{base_sha}...{head_sha}"
             resp = requests.get(url, headers=self._github_headers(), timeout=10)
             if resp.status_code == 200:
                 return resp.json()
         except Exception as exc:
-            logger.debug("Commit comparison error (%s...%s): %s", base_sha, head_sha, exc)
+            logger.debug("Commit comparison error (%s...%s in %s): %s", base_sha, head_sha, target_repo, exc)
         return {"status": "unavailable", "ahead_by": None, "behind_by": None}
 
-    def _fetch_recent_deploy_commits(self, limit: int = 15) -> List[Dict[str, Any]]:
-        """Fetch recent deployment commits from winfotest-deploy for activity timeline."""
+    def _fetch_recent_deploy_commits(self, limit: int = 15, deploy_repo: str = "") -> List[Dict[str, Any]]:
+        """Fetch recent deployment commits from deploy repository for activity timeline."""
+        target_repo = deploy_repo or self._config.deploy_repo
         try:
-            url = f"https://api.github.com/repos/{self._config.deploy_repo}/commits?per_page={limit}"
+            url = f"https://api.github.com/repos/{target_repo}/commits?per_page={limit}"
             resp = requests.get(url, headers=self._github_headers(), timeout=10)
             if resp.status_code == 200:
                 return resp.json()
         except Exception as exc:
-            logger.debug("Failed fetching deploy commits: %s", exc)
+            logger.debug("Failed fetching deploy commits for %s: %s", target_repo, exc)
         return []
 
     def _group_deploy_commits_into_events(self, commits: List[Dict[str, Any]], app_name: str) -> List[Dict[str, Any]]:
@@ -597,7 +606,6 @@ class KubernetesReleaseProvider:
                     pass
 
             # Extract service and image tag if mentioned in commit message
-            # e.g. "gitops(dev): update execution image tag to <commit-sha>"
             import re
             m = re.search(r"update\s+([a-zA-Z0-9_-]+)\s+image\s+tag\s+to\s+([a-zA-Z0-9_-]+)", msg, re.IGNORECASE)
             service_name = m.group(1) if m else ""
@@ -723,6 +731,9 @@ class KubernetesReleaseProvider:
 
         for app_info in apps_to_process:
             app_name = app_info["name"]
+            app_source = app_info["source_repo"]
+            app_deploy = app_info["deploy_repo"]
+            app_pattern = app_info["gitops_file_pattern"]
             env_stages = app_info["environments"]
             ns = app_info["k8s_namespace"]
             cred_name = app_info["credential_name"]
@@ -743,7 +754,7 @@ class KubernetesReleaseProvider:
 
             for stage_name in env_stages:
                 stage_upper = stage_name.upper()
-                gitops_data = self._fetch_gitops_env_tags(stage_name)
+                gitops_data = self._fetch_gitops_env_tags(stage_name, deploy_repo=app_deploy, pattern=app_pattern)
                 services = gitops_data.get("services", {}) if isinstance(gitops_data, dict) else {}
                 env_workloads[stage_upper] = services
 
@@ -778,7 +789,7 @@ class KubernetesReleaseProvider:
                 env_skew[stage_upper] = skew_map
 
                 if final_sha != "unavailable":
-                    cinfo = self._fetch_commit_info(final_sha)
+                    cinfo = self._fetch_commit_info(final_sha, source_repo=app_source)
                     if cinfo and "commit" in cinfo:
                         env_dates[stage_upper] = cinfo["commit"]["author"]["date"]
                     else:
@@ -819,7 +830,7 @@ class KubernetesReleaseProvider:
                     behind_count = None
                     behind_label = "Comparison unavailable"
                 else:
-                    cmp_res = self._compare_commits(curr_sha, lead_sha) if lead_sha and curr_sha else {}
+                    cmp_res = self._compare_commits(curr_sha, lead_sha, source_repo=app_source) if lead_sha and curr_sha else {}
                     status = cmp_res.get("status", "")
                     ahead_by = cmp_res.get("ahead_by")
                     behind_by = cmp_res.get("behind_by")
@@ -847,9 +858,29 @@ class KubernetesReleaseProvider:
                 if not stage_hosts and discovered_hosts:
                     stage_hosts = discovered_hosts
 
+                # Lookup authoritative or matching semver for this stage commit/version
+                stage_semver = ""
+                try:
+                    from app import database
+                    if database.available():
+                        matching_v = database.get_version_by_name(app_name, tag_short)
+                        if not matching_v and curr_sha and curr_sha != "unavailable":
+                            # Check if latest deployment recorded version for this env
+                            deps = database.list_deployments(app_name=app_name, limit=10)
+                            for d in deps:
+                                if d.get("environment") == stage_upper:
+                                    stage_semver = d.get("version", "")
+                                    break
+                        if matching_v:
+                            stage_semver = matching_v.get("version", "")
+                except Exception:
+                    pass
+
                 stages_data.append(StageStatus(
                     stage=stage_upper,
-                    version=tag_short,
+                    version=stage_semver or tag_short,
+                    git_sha=curr_sha[:7] if curr_sha and curr_sha != "unavailable" else "",
+                    semver=stage_semver,
                     state=ReleaseState.HEALTHY.value if curr_sha != "unavailable" else ReleaseState.UNKNOWN.value,
                     health="healthy" if curr_sha != "unavailable" else "unknown",
                     sync_state="Synced" if curr_sha != "unavailable" else "Unsynced",
@@ -867,7 +898,7 @@ class KubernetesReleaseProvider:
                 ))
 
             # Fetch recent commits for this app
-            recent_commits = self._fetch_recent_deploy_commits(limit=20)
+            recent_commits = self._fetch_recent_deploy_commits(limit=20, deploy_repo=app_deploy)
             timeline_events = self._group_deploy_commits_into_events(recent_commits, app_name)
             all_timeline_events.extend(timeline_events)
 
@@ -875,10 +906,22 @@ class KubernetesReleaseProvider:
                 needs_attention_list.append({"application": app_name, "reasons": app_attention_reasons})
                 all_attention_reasons.extend(app_attention_reasons)
 
+            # Query authoritative current semver from database
+            auth_semver = ""
+            try:
+                from app import database
+                if database.available():
+                    curr_ver_obj = database.get_current_release_version(app_name)
+                    if curr_ver_obj:
+                        auth_semver = curr_ver_obj.get("version", "")
+            except Exception:
+                pass
+
             app = ApplicationRelease(
                 application=app_name,
-                latest_version=lead_sha[:7] if (lead_sha and lead_sha != "unavailable") else "latest",
+                latest_version=auth_semver or (lead_sha[:7] if (lead_sha and lead_sha != "unavailable") else "1.0.0"),
                 latest_revision=lead_sha,
+                current_semver=auth_semver,
                 latest_artifacts={
                     "git_repo": app_info["source_repo"],
                     "git_revision": lead_sha,
@@ -920,6 +963,20 @@ class KubernetesReleaseProvider:
         overview = self.get_overview()
         if not overview:
             return None
+
+        # Look up configured app info to get correct source and deploy repo
+        app_source = self._config.source_repo
+        app_deploy = self._config.deploy_repo
+        try:
+            from app import database
+            if database.available():
+                rec = database.get_release_application(app_name)
+                if rec:
+                    app_source = rec.get("source_repo") or app_source
+                    app_deploy = rec.get("deploy_repo") or app_deploy
+        except Exception:
+            pass
+
         for app in overview.applications:
             if app.application == app_name:
                 # Dynamically retrieve change notes from GitHub compare API or source commits
@@ -935,7 +992,7 @@ class KubernetesReleaseProvider:
                             break
 
                     if base_sha:
-                        cmp_res = self._compare_commits(base_sha, lead_sha)
+                        cmp_res = self._compare_commits(base_sha, lead_sha, source_repo=app_source)
                         for c in cmp_res.get("commits", [])[:8]:
                             msg = c.get("commit", {}).get("message", "").splitlines()[0]
                             c_sha = c.get("sha", "")[:7]
@@ -943,7 +1000,7 @@ class KubernetesReleaseProvider:
 
                     # Fallback to the latest commit message on lead_sha if compare returned no commits
                     if not changes:
-                        cinfo = self._fetch_commit_info(lead_sha)
+                        cinfo = self._fetch_commit_info(lead_sha, source_repo=app_source)
                         if cinfo and "commit" in cinfo:
                             msg = cinfo["commit"]["message"].splitlines()[0]
                             changes.append(f"{lead_sha[:7]}: {msg}")
@@ -956,7 +1013,7 @@ class KubernetesReleaseProvider:
                 for s in app.stages:
                     rev = s.artifacts.get("git_revision", "") if s.artifacts else ""
                     if rev and rev != "unavailable":
-                        cinfo = self._fetch_commit_info(rev)
+                        cinfo = self._fetch_commit_info(rev, source_repo=app_source)
                         author = cinfo.get("commit", {}).get("author", {}).get("name", "Unknown") if cinfo else "Unknown"
                         history.append({
                             "version": rev[:7],
@@ -984,8 +1041,8 @@ class KubernetesReleaseProvider:
                     history=history,
                     changes=changes,
                     source_links={
-                        "source_repo": f"https://github.com/{self._config.source_repo}",
-                        "deploy_repo": f"https://github.com/{self._config.deploy_repo}",
+                        "source_repo": f"https://github.com/{app_source}",
+                        "deploy_repo": f"https://github.com/{app_deploy}",
                     }
                 )
         return None

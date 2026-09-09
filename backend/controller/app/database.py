@@ -300,6 +300,98 @@ MIGRATIONS: List[tuple] = [
     VALUES ('winfotest2.0', 'WinfoTest Platform 2.0', 'WinfoSolutions/winfotest2.0', 'WinfoSolutions/winfotest-deploy', '["DEV", "TST", "UAT"]'::jsonb, 'wt-os', 'kube', '_env/{env}.yaml', TRUE, now())
     ON CONFLICT (app_name) DO NOTHING;
     """),
+    (14, "semantic versions, release control plane, and deployment history", """
+    CREATE TABLE IF NOT EXISTS release_versions (
+        id               BIGSERIAL PRIMARY KEY,
+        app_name         TEXT NOT NULL,
+        version          TEXT NOT NULL,
+        major            INTEGER NOT NULL,
+        minor            INTEGER NOT NULL,
+        patch            INTEGER NOT NULL,
+        change_type      TEXT NOT NULL,
+        commit_sha       TEXT NOT NULL,
+        source_repo      TEXT NOT NULL,
+        deploy_repo      TEXT NOT NULL,
+        pr_number        INTEGER,
+        pr_title         TEXT,
+        author           TEXT,
+        release_summary  TEXT,
+        image            TEXT,
+        image_digest     TEXT,
+        previous_version TEXT,
+        classification_source TEXT DEFAULT 'conventional_commit',
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (app_name, version)
+    );
+    CREATE INDEX IF NOT EXISTS release_versions_app_idx ON release_versions (app_name, created_at DESC);
+    CREATE INDEX IF NOT EXISTS release_versions_commit_idx ON release_versions (commit_sha);
+
+    CREATE TABLE IF NOT EXISTS release_deployments (
+        id               BIGSERIAL PRIMARY KEY,
+        deployment_id    TEXT UNIQUE NOT NULL,
+        app_name         TEXT NOT NULL,
+        version          TEXT NOT NULL,
+        environment      TEXT NOT NULL,
+        customer         TEXT,
+        status           TEXT NOT NULL,
+        current_step     TEXT,
+        elapsed_seconds  INTEGER DEFAULT 0,
+        commit_sha       TEXT NOT NULL,
+        image            TEXT,
+        image_digest     TEXT,
+        initiated_by     TEXT NOT NULL,
+        action_type      TEXT NOT NULL DEFAULT 'deploy',
+        workflow_run_id  BIGINT,
+        workflow_url     TEXT,
+        steps            JSONB NOT NULL DEFAULT '[]'::jsonb,
+        logs             TEXT,
+        started_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        completed_at     TIMESTAMPTZ,
+        error_message    TEXT
+    );
+    CREATE INDEX IF NOT EXISTS release_deployments_app_idx ON release_deployments (app_name, started_at DESC);
+    CREATE INDEX IF NOT EXISTS release_deployments_status_idx ON release_deployments (status);
+
+    -- Seed authoritative initial version for winfotest2.0
+    INSERT INTO release_versions (
+        app_name, version, major, minor, patch, change_type, commit_sha,
+        source_repo, deploy_repo, pr_number, author, release_summary,
+        image, previous_version, classification_source, created_at
+    )
+    VALUES (
+        'winfotest2.0', '1.5.3', 1, 5, 3, 'PATCH', 'fbaf868b4efc',
+        'WinfoSolutions/winfotest2.0', 'WinfoSolutions/winfotest-deploy', 42, 'karan.parmar',
+        'Automated runner orchestration and release management stability updates',
+        'ghcr.io/winfosolutions/winfotest:1.5.3', '1.5.2', 'conventional_commit', now()
+    )
+    ON CONFLICT (app_name, version) DO NOTHING;
+
+    -- Seed baseline deployment state for winfotest2.0 across DEV, TST, UAT
+    INSERT INTO release_deployments (
+        deployment_id, app_name, version, environment, status, current_step,
+        commit_sha, image, initiated_by, action_type, steps, started_at, completed_at
+    )
+    VALUES 
+    (
+        'dep-seed-winfotest-dev', 'winfotest2.0', '1.5.3', 'DEV', 'completed', 'Deployment complete',
+        'fbaf868b4efc', 'ghcr.io/winfosolutions/winfotest:1.5.3', 'system', 'deploy',
+        '[{"name": "Preparing release", "status": "completed"}, {"name": "Semantic version", "status": "completed"}, {"name": "Build image", "status": "completed"}, {"name": "Push image", "status": "completed"}, {"name": "Deploy DEV", "status": "completed"}, {"name": "Health check", "status": "completed"}, {"name": "Deployment complete", "status": "completed"}]'::jsonb,
+        now() - INTERVAL '2 hours', now() - INTERVAL '1 hour 55 minutes'
+    ),
+    (
+        'dep-seed-winfotest-tst', 'winfotest2.0', '1.5.2', 'TST', 'completed', 'Deployment complete',
+        '3a12bcd456ef', 'ghcr.io/winfosolutions/winfotest:1.5.2', 'system', 'deploy',
+        '[{"name": "Preparing release", "status": "completed"}, {"name": "Semantic version", "status": "completed"}, {"name": "Deploy TST", "status": "completed"}, {"name": "Health check", "status": "completed"}, {"name": "Deployment complete", "status": "completed"}]'::jsonb,
+        now() - INTERVAL '1 day', now() - INTERVAL '23 hours 55 minutes'
+    ),
+    (
+        'dep-seed-winfotest-uat', 'winfotest2.0', '1.4.9', 'UAT', 'completed', 'Deployment complete',
+        '9c88ffe1234a', 'ghcr.io/winfosolutions/winfotest:1.4.9', 'system', 'deploy',
+        '[{"name": "Preparing release", "status": "completed"}, {"name": "Semantic version", "status": "completed"}, {"name": "Deploy UAT", "status": "completed"}, {"name": "Health check", "status": "completed"}, {"name": "Deployment complete", "status": "completed"}]'::jsonb,
+        now() - INTERVAL '3 days', now() - INTERVAL '2 days 23 hours 55 minutes'
+    )
+    ON CONFLICT (deployment_id) DO NOTHING;
+    """),
 ]
 
 
@@ -1346,5 +1438,360 @@ def delete_release_application(app_name: str) -> bool:
     with cursor(commit=True) as cur:
         cur.execute("DELETE FROM release_applications WHERE app_name = %s", (app_name,))
         return (cur.rowcount or 0) > 0
+
+
+# --------------------------------------------------------------------------
+# Authoritative Release Versions & Deployment Persistence
+# --------------------------------------------------------------------------
+
+def get_current_release_version(app_name: str) -> Optional[Dict]:
+    """Fetch authoritative current (latest) release version for an application."""
+    if not available() or not app_name:
+        return None
+    try:
+        with cursor() as cur:
+            cur.execute("""
+                SELECT id, app_name, version, major, minor, patch, change_type,
+                       commit_sha, source_repo, deploy_repo, pr_number, pr_title,
+                       author, release_summary, image, image_digest, previous_version,
+                       classification_source, created_at
+                FROM release_versions
+                WHERE app_name = %s
+                ORDER BY major DESC, minor DESC, patch DESC, id DESC
+                LIMIT 1
+            """, (app_name,))
+            r = cur.fetchone()
+            return dict(r) if r else None
+    except Exception:
+        logger.exception("get_current_release_version_failed", extra={"component": "database"})
+        return None
+
+
+def get_version_history(app_name: str, limit: int = 50) -> List[Dict]:
+    """Fetch complete immutable version history for an application."""
+    if not available() or not app_name:
+        return []
+    try:
+        with cursor() as cur:
+            cur.execute("""
+                SELECT id, app_name, version, major, minor, patch, change_type,
+                       commit_sha, source_repo, deploy_repo, pr_number, pr_title,
+                       author, release_summary, image, image_digest, previous_version,
+                       classification_source, created_at
+                FROM release_versions
+                WHERE app_name = %s
+                ORDER BY major DESC, minor DESC, patch DESC, id DESC
+                LIMIT %s
+            """, (app_name, limit))
+            return [dict(r) for r in cur.fetchall()]
+    except Exception:
+        logger.exception("get_version_history_failed", extra={"component": "database"})
+        return []
+
+
+def get_version_by_name(app_name: str, version: str) -> Optional[Dict]:
+    """Fetch a specific version record by version string."""
+    if not available() or not app_name or not version:
+        return None
+    v = version.lstrip("v")
+    try:
+        with cursor() as cur:
+            cur.execute("""
+                SELECT id, app_name, version, major, minor, patch, change_type,
+                       commit_sha, source_repo, deploy_repo, pr_number, pr_title,
+                       author, release_summary, image, image_digest, previous_version,
+                       classification_source, created_at
+                FROM release_versions
+                WHERE app_name = %s AND (version = %s OR version = %s)
+                LIMIT 1
+            """, (app_name, v, f"v{v}"))
+            r = cur.fetchone()
+            return dict(r) if r else None
+    except Exception:
+        logger.exception("get_version_by_name_failed", extra={"component": "database"})
+        return None
+
+
+def register_release_version(
+    app_name: str,
+    change_type: str,
+    commit_sha: str,
+    source_repo: str = "",
+    deploy_repo: str = "",
+    pr_number: Optional[int] = None,
+    pr_title: str = "",
+    author: str = "",
+    release_summary: str = "",
+    image: str = "",
+    image_digest: str = "",
+    explicit_version: Optional[str] = None,
+    classification_source: str = "conventional_commit",
+) -> Dict:
+    """Calculate and register the next authoritative semantic version or store explicit version."""
+    if not available():
+        raise RuntimeError("Database not available")
+
+    # Clean change type
+    c_type = change_type.upper().strip()
+    if c_type not in ("MAJOR", "MINOR", "PATCH"):
+        c_type = "PATCH"
+
+    with cursor(commit=True) as cur:
+        # Concurrency safety: Lock the latest version row for this application during transaction
+        cur.execute("""
+            SELECT id, app_name, version, major, minor, patch, change_type,
+                   commit_sha, source_repo, deploy_repo, pr_number, pr_title,
+                   author, release_summary, image, image_digest, previous_version,
+                   classification_source, created_at
+            FROM release_versions
+            WHERE app_name = %s
+            ORDER BY major DESC, minor DESC, patch DESC, id DESC
+            LIMIT 1
+            FOR UPDATE
+        """, (app_name,))
+        current = cur.fetchone()
+        if current:
+            current = dict(current)
+
+        prev_v_str = current.get("version") if current else "0.0.0"
+        prev_major = current.get("major", 0) if current else 0
+        prev_minor = current.get("minor", 0) if current else 0
+        prev_patch = current.get("patch", 0) if current else 0
+
+        if explicit_version:
+            clean_v = explicit_version.lstrip("v")
+            parts = clean_v.split(".")
+            new_major = int(parts[0]) if len(parts) > 0 and parts[0].isdigit() else prev_major
+            new_minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else prev_minor
+            new_patch = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else prev_patch
+            new_v_str = f"{new_major}.{new_minor}.{new_patch}"
+        else:
+            # Automatic semantic bump calculation
+            if c_type == "MAJOR":
+                new_major = prev_major + 1
+                new_minor = 0
+                new_patch = 0
+            elif c_type == "MINOR":
+                new_major = prev_major
+                new_minor = prev_minor + 1
+                new_patch = 0
+            else: # PATCH
+                new_major = prev_major
+                new_minor = prev_minor
+                new_patch = prev_patch + 1
+            new_v_str = f"{new_major}.{new_minor}.{new_patch}"
+
+        cur.execute("""
+            INSERT INTO release_versions (
+                app_name, version, major, minor, patch, change_type,
+                commit_sha, source_repo, deploy_repo, pr_number, pr_title,
+                author, release_summary, image, image_digest, previous_version,
+                classification_source, created_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+            ON CONFLICT (app_name, version) DO UPDATE SET
+                commit_sha = EXCLUDED.commit_sha,
+                pr_number = EXCLUDED.pr_number,
+                pr_title = EXCLUDED.pr_title,
+                author = EXCLUDED.author,
+                release_summary = EXCLUDED.release_summary,
+                image = EXCLUDED.image,
+                image_digest = EXCLUDED.image_digest,
+                classification_source = EXCLUDED.classification_source
+            RETURNING id, app_name, version, major, minor, patch, change_type,
+                      commit_sha, source_repo, deploy_repo, pr_number, pr_title,
+                      author, release_summary, image, image_digest, previous_version,
+                      classification_source, created_at
+        """, (
+            app_name, new_v_str, new_major, new_minor, new_patch, c_type,
+            commit_sha, source_repo, deploy_repo, pr_number, pr_title,
+            author, release_summary, image, image_digest, prev_v_str,
+            classification_source
+        ))
+        row = cur.fetchone()
+        return dict(row)
+
+
+def create_release_deployment(
+    app_name: str,
+    version: str,
+    environment: str,
+    commit_sha: str,
+    initiated_by: str,
+    action_type: str = "deploy",
+    customer: Optional[str] = None,
+    image: str = "",
+    image_digest: str = "",
+    workflow_run_id: Optional[int] = None,
+    workflow_url: str = "",
+    steps: Optional[List[Dict]] = None,
+) -> Dict:
+    """Create a new deployment record."""
+    if not available():
+        raise RuntimeError("Database not available")
+    import uuid
+    dep_id = f"dep-{int(datetime.now(timezone.utc).timestamp())}-{uuid.uuid4().hex[:6]}"
+    default_steps = [
+        {"name": "Preparing release", "status": "in_progress"},
+        {"name": "Semantic version validation", "status": "pending"},
+        {"name": "Verify immutable image", "status": "pending"},
+        {"name": f"Deploy to {environment}", "status": "pending"},
+        {"name": "Kubernetes health check", "status": "pending"},
+        {"name": "Deployment complete", "status": "pending"},
+    ]
+    st = steps or default_steps
+
+    with cursor(commit=True) as cur:
+        cur.execute("""
+            INSERT INTO release_deployments (
+                deployment_id, app_name, version, environment, customer, status,
+                current_step, elapsed_seconds, commit_sha, image, image_digest,
+                initiated_by, action_type, workflow_run_id, workflow_url, steps,
+                logs, started_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, now())
+            RETURNING id, deployment_id, app_name, version, environment, customer,
+                      status, current_step, elapsed_seconds, commit_sha, image,
+                      image_digest, initiated_by, action_type, workflow_run_id,
+                      workflow_url, steps, logs, started_at, completed_at, error_message
+        """, (
+            dep_id, app_name, version, environment, customer, "running",
+            "Preparing release", 0, commit_sha, image, image_digest,
+            initiated_by, action_type, workflow_run_id, workflow_url,
+            json.dumps(st), f"Deployment of {app_name} {version} to {environment} initiated by {initiated_by}.\n"
+        ))
+        row = cur.fetchone()
+        return dict(row)
+
+
+def get_deployment(deployment_id: str) -> Optional[Dict]:
+    """Fetch single deployment detail."""
+    if not available() or not deployment_id:
+        return None
+    try:
+        with cursor() as cur:
+            cur.execute("""
+                SELECT id, deployment_id, app_name, version, environment, customer,
+                       status, current_step, elapsed_seconds, commit_sha, image,
+                       image_digest, initiated_by, action_type, workflow_run_id,
+                       workflow_url, steps, logs, started_at, completed_at, error_message
+                FROM release_deployments
+                WHERE deployment_id = %s
+            """, (deployment_id,))
+            r = cur.fetchone()
+            if not r:
+                return None
+            row = dict(r)
+            if isinstance(row.get("steps"), str):
+                try:
+                    row["steps"] = json.loads(row["steps"])
+                except Exception:
+                    row["steps"] = []
+            return row
+    except Exception:
+        logger.exception("get_deployment_failed", extra={"component": "database"})
+        return None
+
+
+def update_deployment_step(
+    deployment_id: str,
+    current_step: str,
+    status: str,
+    step_name: Optional[str] = None,
+    step_status: Optional[str] = None,
+    log_append: str = "",
+    error_message: Optional[str] = None,
+) -> Optional[Dict]:
+    """Progress deployment step and update status."""
+    if not available():
+        return None
+    dep = get_deployment(deployment_id)
+    if not dep:
+        return None
+
+    steps = dep.get("steps") or []
+    if step_name:
+        for s in steps:
+            if s.get("name") == step_name:
+                s["status"] = step_status or "completed"
+                break
+
+    logs = (dep.get("logs") or "") + (f"{log_append}\n" if log_append else "")
+    completed_at = datetime.now(timezone.utc) if status in ("completed", "failed") else None
+
+    # Calculate elapsed seconds
+    elapsed = 0
+    if dep.get("started_at"):
+        try:
+            started = dep["started_at"]
+            if isinstance(started, str):
+                started = datetime.fromisoformat(started.replace("Z", "+00:00"))
+            elapsed = max(0, int((datetime.now(timezone.utc) - started).total_seconds()))
+        except Exception:
+            pass
+
+    with cursor(commit=True) as cur:
+        cur.execute("""
+            UPDATE release_deployments
+            SET current_step = %s,
+                status = %s,
+                steps = %s::jsonb,
+                logs = %s,
+                completed_at = %s,
+                elapsed_seconds = %s,
+                error_message = COALESCE(%s, error_message)
+            WHERE deployment_id = %s
+            RETURNING id, deployment_id, app_name, version, environment, customer,
+                      status, current_step, elapsed_seconds, commit_sha, image,
+                      image_digest, initiated_by, action_type, workflow_run_id,
+                      workflow_url, steps, logs, started_at, completed_at, error_message
+        """, (
+            current_step, status, json.dumps(steps), logs, completed_at, elapsed, error_message, deployment_id
+        ))
+        row = cur.fetchone()
+        return dict(row) if row else None
+
+
+def list_deployments(app_name: Optional[str] = None, limit: int = 50) -> List[Dict]:
+    """Fetch deployment history."""
+    if not available():
+        return []
+    try:
+        with cursor() as cur:
+            if app_name:
+                cur.execute("""
+                    SELECT id, deployment_id, app_name, version, environment, customer,
+                           status, current_step, elapsed_seconds, commit_sha, image,
+                           image_digest, initiated_by, action_type, workflow_run_id,
+                           workflow_url, steps, started_at, completed_at, error_message
+                    FROM release_deployments
+                    WHERE app_name = %s
+                    ORDER BY started_at DESC
+                    LIMIT %s
+                """, (app_name, limit))
+            else:
+                cur.execute("""
+                    SELECT id, deployment_id, app_name, version, environment, customer,
+                           status, current_step, elapsed_seconds, commit_sha, image,
+                           image_digest, initiated_by, action_type, workflow_run_id,
+                           workflow_url, steps, started_at, completed_at, error_message
+                    FROM release_deployments
+                    ORDER BY started_at DESC
+                    LIMIT %s
+                """, (limit,))
+            rows = []
+            for r in cur.fetchall():
+                row = dict(r)
+                if isinstance(row.get("steps"), str):
+                    try:
+                        row["steps"] = json.loads(row["steps"])
+                    except Exception:
+                        row["steps"] = []
+                rows.append(row)
+            return rows
+    except Exception:
+        logger.exception("list_deployments_failed", extra={"component": "database"})
+        return []
+
 
 

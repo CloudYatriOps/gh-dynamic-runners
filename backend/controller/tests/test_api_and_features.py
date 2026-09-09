@@ -1338,6 +1338,203 @@ def test_release_applications_crud(monkeypatch):
     assert res.get_json().get("deleted") == "test-app"
 
 
+def test_release_applications_discover(monkeypatch):
+    """Test auto-discovery endpoint for GitOps environments, workloads, and ingresses."""
+    from flask import Flask
+    from app.api import bp
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True, "can_read": True, "can_audit": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    res = client.post("/api/release-applications/discover", json={
+        "source_repo": "WinfoSolutions/winfotest2.0",
+        "deploy_repo": "WinfoSolutions/winfotest-deploy",
+        "k8s_namespace": "wt-os",
+    })
+    assert res.status_code == 200
+    data = res.get_json()
+    assert "discovered_environments" in data
+    assert "suggested_gitops_pattern" in data
+    assert "discovered_services" in data
+    assert "discovered_ingresses" in data
+
+
+def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
+    """Verify semantic version authority, automatic bumps, deployment triggering, promotion, and rollback."""
+    from flask import Flask
+    from app.api import bp
+    import app.database as db
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True, "can_read": True, "can_audit": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    # In-memory mock storage for test
+    version_db = {
+        "winfotest2.0": [
+            {
+                "id": 1,
+                "app_name": "winfotest2.0",
+                "version": "1.5.3",
+                "major": 1,
+                "minor": 5,
+                "patch": 3,
+                "change_type": "PATCH",
+                "commit_sha": "fbaf868b4efc",
+                "source_repo": "WinfoSolutions/winfotest2.0",
+                "deploy_repo": "WinfoSolutions/winfotest-deploy",
+                "pr_number": 42,
+                "pr_title": "Platform stabilization",
+                "author": "karan.parmar",
+                "release_summary": "Bug fix updates",
+                "image": "ghcr.io/winfosolutions/winfotest:1.5.3",
+                "image_digest": "sha256:abcd1234",
+                "previous_version": "1.5.2",
+                "created_at": "2026-09-08T10:00:00Z",
+            }
+        ]
+    }
+    deployments_db = {}
+
+    monkeypatch.setattr(db, "get_current_release_version", lambda app_name: version_db.get(app_name, [])[0] if version_db.get(app_name) else None)
+    monkeypatch.setattr(db, "get_version_history", lambda app_name, limit=50: version_db.get(app_name, []))
+    def mock_get_v_by_name(app_name, v):
+        clean = v.lstrip("v")
+        for item in version_db.get(app_name, []):
+            if item["version"] == clean or item["version"] == f"v{clean}":
+                return item
+        return None
+    monkeypatch.setattr(db, "get_version_by_name", mock_get_v_by_name)
+
+    def mock_register_version(app_name, change_type, commit_sha, **kwargs):
+        curr = version_db.get(app_name, [{}])[0]
+        maj, min_v, pat = curr.get("major", 1), curr.get("minor", 5), curr.get("patch", 3)
+        if change_type == "MAJOR":
+            maj, min_v, pat = maj + 1, 0, 0
+        elif change_type == "MINOR":
+            min_v, pat = min_v + 1, 0
+        else:
+            pat = pat + 1
+        new_v = f"{maj}.{min_v}.{pat}"
+        rec = {
+            "id": len(version_db.get(app_name, [])) + 1,
+            "app_name": app_name,
+            "version": new_v,
+            "major": maj,
+            "minor": min_v,
+            "patch": pat,
+            "change_type": change_type,
+            "commit_sha": commit_sha,
+            "previous_version": curr.get("version"),
+            "classification_source": kwargs.get("classification_source", "conventional_commit"),
+            "author": kwargs.get("author", "operator"),
+            "image": kwargs.get("image", f"ghcr.io/winfosolutions/{app_name}:{new_v}"),
+            "image_digest": kwargs.get("image_digest", "sha256:newdigest"),
+            "created_at": "2026-09-09T11:00:00Z",
+        }
+        version_db.setdefault(app_name, []).insert(0, rec)
+        return rec
+    monkeypatch.setattr(db, "register_release_version", mock_register_version)
+
+    def mock_create_deployment(app_name, version, environment, **kwargs):
+        dep_id = f"dep-test-{len(deployments_db) + 1}"
+        rec = {
+            "deployment_id": dep_id,
+            "app_name": app_name,
+            "version": version,
+            "environment": environment,
+            "status": "running",
+            "current_step": "Deploying",
+            "commit_sha": kwargs.get("commit_sha", "latest"),
+            "image": kwargs.get("image", ""),
+            "action_type": kwargs.get("action_type", "deploy"),
+            "steps": kwargs.get("steps", []),
+            "logs": "Initiated\n",
+            "started_at": "2026-09-09T11:00:00Z",
+        }
+        deployments_db[dep_id] = rec
+        return rec
+    monkeypatch.setattr(db, "create_release_deployment", mock_create_deployment)
+    monkeypatch.setattr(db, "get_deployment", lambda dep_id: deployments_db.get(dep_id))
+    monkeypatch.setattr(db, "list_deployments", lambda app_name=None, limit=50: list(deployments_db.values()))
+    monkeypatch.setattr(db, "update_deployment_step", lambda deployment_id, current_step, status, **kwargs: (deployments_db[deployment_id].update({"current_step": current_step, "status": status}), deployments_db[deployment_id])[1])
+    monkeypatch.setattr(db, "audit", lambda *args, **kwargs: None)
+
+    # 1. GET current version & next predictions
+    res_curr = client.get("/api/releases/winfotest2.0/versions/current")
+    assert res_curr.status_code == 200
+    data_curr = res_curr.get_json()
+    assert data_curr["current_version"] == "1.5.3"
+    assert data_curr["next_versions"]["patch"] == "1.5.4"
+    assert data_curr["next_versions"]["minor"] == "1.6.0"
+    assert data_curr["next_versions"]["major"] == "2.0.0"
+
+    # 2. POST register release version (automatic MINOR bump)
+    res_reg = client.post("/api/releases/winfotest2.0/versions/register", json={
+        "change_type": "MINOR",
+        "classification_source": "conventional_commit",
+        "commit_sha": "a1b2c3d4",
+        "author": "devops-bot",
+        "release_summary": "Added customer promotion and rollback control plane",
+    })
+    assert res_reg.status_code == 201
+    reg_data = res_reg.get_json()
+    assert reg_data["registered"] is True
+    assert reg_data["release"]["version"] == "1.6.0"
+    assert reg_data["release"]["previous_version"] == "1.5.3"
+    assert reg_data["release"]["classification_source"] == "conventional_commit"
+
+    # 3. GET version history
+    res_hist = client.get("/api/releases/winfotest2.0/versions")
+    assert res_hist.status_code == 200
+    hist_data = res_hist.get_json()
+    assert hist_data["total"] >= 2
+    assert hist_data["versions"][0]["version"] == "1.6.0"
+    assert hist_data["versions"][0]["classification_source"] == "conventional_commit"
+
+    # 4. POST trigger deployment to DEV
+    res_deploy = client.post("/api/releases/winfotest2.0/deploy", json={
+        "version": "1.6.0",
+        "environment": "DEV",
+    })
+    assert res_deploy.status_code == 202
+    dep_data = res_deploy.get_json()
+    assert dep_data["initiated"] is True
+    dep_id = dep_data["deployment"]["deployment_id"]
+
+    # 5. GET deployment status
+    res_status = client.get(f"/api/releases/deployments/{dep_id}")
+    assert res_status.status_code == 200
+    assert res_status.get_json()["deployment"]["deployment_id"] == dep_id
+
+    # 6. POST promote release to TST (reusing exact immutable artifact)
+    res_promote = client.post("/api/releases/winfotest2.0/promote", json={
+        "version": "1.6.0",
+        "to_environment": "TST",
+    })
+    assert res_promote.status_code == 202
+    assert res_promote.get_json()["initiated"] is True
+
+    # 7. POST rollback to previously built 1.5.3
+    res_rollback = client.post("/api/releases/winfotest2.0/rollback", json={
+        "environment": "DEV",
+        "target_version": "1.5.3",
+    })
+    assert res_rollback.status_code == 202
+    rb_data = res_rollback.get_json()
+    assert rb_data["initiated"] is True
+    assert rb_data["deployment"]["action_type"] == "rollback"
+    assert rb_data["deployment"]["version"] == "1.5.3"
+
+
+
 
 
 

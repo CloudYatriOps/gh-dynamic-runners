@@ -299,10 +299,10 @@ def test_kubernetes_release_provider_with_mock_kubeconfig(tmp_path):
         "uat": {"services": {"recording": {"image": {"tag": "16a5e31b8160d6f677cf7c2d168f5b38b1ecb4ea", "repository": "uat/recording"}}}},
     }
 
-    def mock_fetch_gitops(self, env):
+    def mock_fetch_gitops(self, env, *args, **kwargs):
         return mock_gitops.get(env.lower(), {})
 
-    def mock_compare(self, base, head):
+    def mock_compare(self, base, head, *args, **kwargs):
         if base == head:
             return {"status": "identical", "ahead_by": 0, "behind_by": 0}
         if "e7c21f0" in base:
@@ -358,10 +358,10 @@ def test_kubernetes_release_provider_ancestry_and_detail(tmp_path):
         "uat": {"services": {"recording": {"image": {"tag": "16a5e31b8160d6f677cf7c2d168f5b38b1ecb4ea", "repository": "uat/recording"}}}},
     }
 
-    def mock_fetch_gitops(self, env):
+    def mock_fetch_gitops(self, env, *args, **kwargs):
         return mock_gitops.get(env.lower(), {})
 
-    def mock_compare(self, base, head):
+    def mock_compare(self, base, head, *args, **kwargs):
         if base == head:
             return {"status": "identical", "ahead_by": 0, "behind_by": 0, "commits": []}
         if "e7c21f0" in base:

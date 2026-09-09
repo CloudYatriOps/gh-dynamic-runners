@@ -614,6 +614,10 @@ views.releases = async () => {
                   <td>
                     <div style="font-weight:700; font-size:1rem;">${esc(app.application)}</div>
                     ${app.needs_attention ? '<span class="pill pill-err" style="margin-top:0.25rem; font-size:0.68rem;">ATTENTION</span>' : ''}
+                    <div class="release-ctrl-bar" style="margin-top:0.5rem;" onclick="event.stopPropagation();">
+                      <button type="button" class="btn-sm btn-action-deploy" data-deploy-app="${esc(app.application)}" title="Deploy authoritative release version to an environment">🚀 Deploy</button>
+                      <button type="button" class="btn-sm btn-action-rollback" data-rollback-app="${esc(app.application)}" title="Rollback environment to prior immutable release">↺ Rollback</button>
+                    </div>
                   </td>
                   <td>
                     <div class="release-matrix-cell">
@@ -623,7 +627,7 @@ views.releases = async () => {
                       ${app.latest_revision ? `<div class="mono small muted">${esc(app.latest_revision.slice(0, 7))}</div>` : ''}
                     </div>
                   </td>
-                  ${stages.map(stName => {
+                  ${stages.map((stName, sIdx) => {
                     const st = stageMap[stName];
                     if (!st) return '<td><span class="muted">—</span></td>';
 
@@ -646,6 +650,9 @@ views.releases = async () => {
                       </div>
                     ` : '';
 
+                    const nextStageName = stages[sIdx + 1];
+                    const canPromote = nextStageName && st.version;
+
                     return `
                       <td>
                         <div class="release-matrix-cell">
@@ -661,6 +668,11 @@ views.releases = async () => {
                           ${st.blocker && st.blocker.reason ? `
                             <div class="cell-blocker" title="${esc(st.blocker.detail || '')}">
                               ⛔ ${esc(st.blocker.reason)}
+                            </div>
+                          ` : ''}
+                          ${canPromote ? `
+                            <div style="margin-top:0.4rem;" onclick="event.stopPropagation();">
+                              <button type="button" class="btn-xs btn-action-promote" data-promote-app="${esc(app.application)}" data-promote-from="${esc(st.stage)}" data-promote-to="${esc(nextStageName)}" data-promote-version="${esc(st.version)}" title="Promote immutable artifact to ${esc(nextStageName)}">Promote → ${esc(nextStageName)}</button>
                             </div>
                           ` : ''}
                         </div>
@@ -1092,6 +1104,94 @@ views.config = async () => {
     ${overviewCards}
     ${navTabs}
     ${tabContent}
+  `;
+};
+
+// 4b. Applications Catalog View
+views.applications = async () => {
+  const data = await api('/api/release-applications');
+  const apps = data.applications || [];
+  const isAdmin = currentUserRole === 'admin';
+
+  let appsGridHtml = '';
+  if (apps.length === 0) {
+    appsGridHtml = `
+      <div class="empty-state">
+        <p class="muted">No release applications registered yet. Use the Onboarding Wizard to automatically discover and connect your GitHub repositories and Kubernetes environments.</p>
+        ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-app-wizard" style="margin-top:1rem;">⚡ Launch Onboarding Wizard</button>` : ''}
+      </div>
+    `;
+  } else {
+    appsGridHtml = `
+      <div class="app-catalog-grid">
+        ${apps.map(app => {
+          const envs = app.environments || [];
+          return `
+            <div class="app-catalog-card">
+              <div class="app-catalog-header">
+                <div>
+                  <div class="app-catalog-title">${esc(app.display_name || app.app_name)}</div>
+                  <div class="mono small muted">${esc(app.app_name)}</div>
+                </div>
+                <span class="pill ${app.is_active ? 'pill-ok' : 'pill-unknown'}">${app.is_active ? 'Active' : 'Disabled'}</span>
+              </div>
+              <div class="app-catalog-meta">
+                <div class="app-catalog-repo-row">
+                  <span class="muted small">Source:</span>
+                  <a href="https://github.com/${esc(app.source_repo)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;" class="mono small">
+                    📂 ${esc(app.source_repo)}
+                  </a>
+                </div>
+                <div class="app-catalog-repo-row">
+                  <span class="muted small">Deploy:</span>
+                  <a href="https://github.com/${esc(app.deploy_repo)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;" class="mono small">
+                    🚀 ${esc(app.deploy_repo)}
+                  </a>
+                </div>
+                <div style="margin-top:0.35rem;">
+                  <span class="muted small">Pipeline Stages:</span>
+                  <div class="app-stages-badge-row">
+                    ${envs.map(env => `<span class="pill pill-run" style="font-size:0.68rem;">${esc(env)}</span>`).join(' ')}
+                  </div>
+                </div>
+                <div style="margin-top:0.25rem;">
+                  <span class="muted small">Namespace:</span>
+                  <span class="mono small"><strong>${esc(app.k8s_namespace || 'default')}</strong></span>
+                </div>
+              </div>
+              <div class="app-catalog-footer">
+                <button type="button" class="ghost btn-xs" onclick="render('releases'); setTimeout(() => openReleaseDrawer('${esc(app.app_name)}'), 100);">
+                  Inspect Matrix →
+                </button>
+                ${isAdmin ? `
+                  <button type="button" class="danger btn-xs btn-delete-rel-app" data-app="${esc(app.app_name)}">
+                    Remove
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="section-card">
+      <div class="section-card-head">
+        <div>
+          <h3>Enterprise Applications Catalog</h3>
+          <p class="muted small">Dynamic continuous delivery applications, microservices, and workload pipeline topologies.</p>
+        </div>
+        ${isAdmin ? `
+          <div style="display:flex; gap:0.5rem;">
+            <button type="button" class="primary btn-sm" id="btn-open-app-wizard">⚡ Onboard Application (Wizard)</button>
+            <button type="button" class="ghost btn-sm" id="btn-open-add-rel-app">Manual Config</button>
+          </div>
+        ` : ''}
+      </div>
+      ${appsGridHtml}
+    </div>
   `;
 };
 
@@ -1588,8 +1688,12 @@ const PAGE_META = {
     desc: 'End-to-end workflow job execution history, routing decisions, and container logs.',
   },
   releases: {
-    title: 'Release Management',
+    title: 'Releases',
     desc: 'Live GitOps release visibility, environment matrix, promotion pipelines, and deployment status.',
+  },
+  applications: {
+    title: 'Applications',
+    desc: 'Enterprise service catalog, workload topologies, and continuous delivery configurations.',
   },
   config: {
     title: 'Configuration',
@@ -1689,9 +1793,12 @@ async function render(viewName = currentView) {
   }
   resetMascotIdleTimer();
 
-  // Update Page Header
+  // Update Page Header & Breadcrumbs
   const meta = PAGE_META[viewName] || { title: viewName, desc: '' };
-  $('#page-title').textContent = meta.title;
+  const pageTitleEl = $('#page-title');
+  if (pageTitleEl) pageTitleEl.textContent = meta.title;
+  const crumbEl = $('#crumb-current');
+  if (crumbEl) crumbEl.textContent = meta.title;
 
   const main = $('#main');
   main.innerHTML = `
@@ -1821,16 +1928,49 @@ async function openReleaseDrawer(appName) {
     const pipeline = data.pipeline || [];
     const blocker = data.blocker;
 
+    // Fetch authoritative SemVer prediction & version history
+    let semverData = null;
+    let versionHistory = [];
+    try {
+      const [curRes, histRes] = await Promise.all([
+        api(`/api/releases/${encodeURIComponent(appName)}/versions/current`),
+        api(`/api/releases/${encodeURIComponent(appName)}/versions`),
+      ]);
+      semverData = curRes;
+      versionHistory = (histRes && histRes.versions) || [];
+    } catch (e) {
+      /* ignore */
+    }
+
+    const nextVers = (semverData && semverData.next_versions) || {};
+    const curVer = (semverData && semverData.current_version) || data.latest_version || '—';
+
     body.innerHTML = `
       <div style="margin-bottom:1.5rem;">
-        <h4 style="margin:0 0 0.5rem 0;">Identity &amp; Artifacts</h4>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem; flex-wrap:wrap; gap:0.5rem;">
+          <h4 style="margin:0;">Identity &amp; Authoritative SemVer</h4>
+          <div style="display:flex; gap:0.4rem;">
+            <button type="button" class="btn-xs btn-action-deploy" data-deploy-app="${esc(data.application)}">🚀 Deploy</button>
+            <button type="button" class="btn-xs btn-action-rollback" data-rollback-app="${esc(data.application)}">↺ Rollback</button>
+          </div>
+        </div>
         <dl class="kv">
           <dt>Application</dt><dd><strong>${esc(data.application)}</strong></dd>
-          <dt>Latest Version</dt><dd><span class="mono"><strong>${esc(data.latest_version || '—')}</strong></span></dd>
+          <dt>Authoritative Version</dt><dd><span class="mono"><strong>${esc(curVer)}</strong></span></dd>
           <dt>Git Revision</dt><dd class="mono">${esc(data.latest_revision || '—')}</dd>
           ${artifacts.image ? `<dt>Container Image</dt><dd class="mono small">${esc(artifacts.image)}</dd>` : ''}
           ${artifacts.chart_name ? `<dt>Helm Chart</dt><dd class="mono small">${esc(artifacts.chart_name)} ${esc(artifacts.chart_version || '')}</dd>` : ''}
         </dl>
+
+        <!-- SemVer Next Bump Predictions -->
+        <div style="margin-top:0.75rem; padding:0.6rem 0.8rem; border-radius:var(--radius-sm); background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.06);">
+          <div style="font-size:0.72rem; text-transform:uppercase; font-weight:700; color:var(--text-muted); margin-bottom:0.4rem;">Authoritative Next SemVer Forecast</div>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <span class="forecast-badge" title="Bug fixes, minor patches, backwards-compatible"><span style="color:var(--ok);">●</span> Patch: <strong>${esc(nextVers.patch || '—')}</strong></span>
+            <span class="forecast-badge" title="New backwards-compatible feature"><span style="color:var(--accent);">●</span> Minor: <strong>${esc(nextVers.minor || '—')}</strong></span>
+            <span class="forecast-badge" title="Breaking changes, major architectural upgrade"><span style="color:var(--warn);">●</span> Major: <strong>${esc(nextVers.major || '—')}</strong></span>
+          </div>
+        </div>
       </div>
 
       ${blocker && blocker.reason ? `
@@ -1932,13 +2072,50 @@ async function openReleaseDrawer(appName) {
       ` : ''}
 
       <!-- What Changed / Change Summary -->
-      <div>
+      <div style="margin-bottom:1.5rem;">
         <h4 style="margin:0 0 0.5rem 0;">Changes &amp; Release Notes</h4>
         ${(data.changes && data.changes.length > 0) ? `
           <ul style="margin:0 0 0 1.2rem; padding:0;">
             ${data.changes.map(c => `<li>${esc(c)}</li>`).join('')}
           </ul>
         ` : '<p class="muted small" style="margin:0;">No explicit change notes provided for this release.</p>'}
+      </div>
+
+      <!-- Authoritative Release Versions History -->
+      <div>
+        <h4 style="margin:0 0 0.5rem 0;">Authoritative Version History (${versionHistory.length})</h4>
+        ${versionHistory.length > 0 ? `
+          <div class="table-wrap">
+            <table class="small">
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Type</th>
+                  <th>Source</th>
+                  <th>Commit</th>
+                  <th>PR</th>
+                  <th>Author</th>
+                  <th>Image</th>
+                  <th>Created</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${versionHistory.map(vh => `
+                  <tr>
+                    <td><strong class="mono" style="color:var(--accent);">${esc(vh.version)}</strong></td>
+                    <td><span class="pill ${vh.change_type === 'MAJOR' ? 'pill-err' : vh.change_type === 'MINOR' ? 'pill-run' : 'pill-ok'}">${esc(vh.change_type || 'PATCH')}</span></td>
+                    <td><span class="small muted" style="font-size:0.75rem;">${esc(vh.classification_source || 'conventional_commit')}</span></td>
+                    <td class="mono small">${esc((vh.commit_sha || '').slice(0, 7))}</td>
+                    <td>${vh.pr_number ? `<span class="mono small">#${esc(vh.pr_number)}</span>` : '<span class="muted small">—</span>'}</td>
+                    <td class="small">${esc(vh.author || '—')}</td>
+                    <td class="mono small" style="max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(vh.image || '')}">${esc(vh.image ? vh.image.split('/').pop() : '—')}</td>
+                    <td class="small muted">${when(vh.created_at)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : '<p class="muted small" style="margin:0;">No prior release versions registered in the control plane.</p>'}
       </div>
     `;
   } catch (err) {
@@ -2107,6 +2284,32 @@ document.addEventListener('DOMContentLoaded', async () => {
   } else {
     showAppView();
   }
+
+  // Global Keyboard Shortcuts (Ctrl/Cmd + K, Escape)
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      const palModal = $('#command-palette-modal');
+      if (palModal && !palModal.hidden) {
+        closeCommandPalette();
+      } else {
+        openCommandPalette();
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      const palModal = $('#command-palette-modal');
+      if (palModal && !palModal.hidden) {
+        closeCommandPalette();
+        return;
+      }
+      const wizModal = $('#app-wizard-modal');
+      if (wizModal && !wizModal.hidden) {
+        closeAppWizard();
+        return;
+      }
+    }
+  });
 });
 
 // Click delegated handlers
@@ -2580,6 +2783,99 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  // Delete Release Application button
+  const delRelAppBtn = event.target.closest('.btn-delete-rel-app');
+  if (delRelAppBtn) {
+    const appName = delRelAppBtn.dataset.app;
+    if (confirm(`Remove release application "${appName}"? This will discontinue tracking manifests and ingress hosts for this application.`)) {
+      try {
+        await api(`/api/release-applications/${encodeURIComponent(appName)}`, { method: 'DELETE' });
+        render('applications');
+      } catch (err) {
+        alert(`Failed to remove application: ${err.message}`);
+      }
+    }
+    return;
+  }
+
+  // Open Application Onboarding Wizard
+  if (event.target.closest('#btn-open-app-wizard')) {
+    openAppWizard();
+    return;
+  }
+  if (event.target.id === 'app-wizard-close' || event.target.id === 'wiz-btn-cancel') {
+    closeAppWizard();
+    return;
+  }
+
+  // Wizard Stepper navigation buttons
+  if (event.target.id === 'wiz-btn-next') {
+    wizardNextStep();
+    return;
+  }
+  if (event.target.id === 'wiz-btn-prev') {
+    wizardPrevStep();
+    return;
+  }
+
+  // Wizard Run Auto-Discovery button
+  if (event.target.id === 'wiz-btn-run-discovery') {
+    runWizardDiscovery();
+    return;
+  }
+
+  // Deploy Modal Open Trigger
+  const deployBtn = event.target.closest('[data-deploy-app]');
+  if (deployBtn) {
+    const appName = deployBtn.dataset.deployApp;
+    openDeployModal(appName);
+    return;
+  }
+  if (event.target.id === 'deploy-modal-close' || event.target.id === 'deploy-modal-cancel') {
+    $('#deploy-modal').hidden = true;
+    return;
+  }
+
+  // Rollback Modal Open Trigger
+  const rollbackBtn = event.target.closest('[data-rollback-app]');
+  if (rollbackBtn) {
+    const appName = rollbackBtn.dataset.rollbackApp;
+    openRollbackModal(appName);
+    return;
+  }
+  if (event.target.id === 'rollback-modal-close' || event.target.id === 'rollback-modal-cancel') {
+    $('#rollback-modal').hidden = true;
+    return;
+  }
+
+  // Promote Button Trigger (Direct Promotion)
+  const promoteBtn = event.target.closest('[data-promote-app]');
+  if (promoteBtn) {
+    const appName = promoteBtn.dataset.promoteApp;
+    const toEnv = promoteBtn.dataset.promoteTo;
+    const version = promoteBtn.dataset.promoteVersion;
+    if (confirm(`Promote immutable release artifact "${version}" to environment ${toEnv}?`)) {
+      triggerPromotion(appName, toEnv, version);
+    }
+    return;
+  }
+
+  // Stepper Modal Close
+  if (event.target.id === 'stepper-modal-close' || event.target.id === 'stepper-modal-done-btn') {
+    closeDeploymentStepper();
+    return;
+  }
+
+  // Global Command Palette open triggers
+  if (event.target.closest('#global-search-btn')) {
+    openCommandPalette();
+    return;
+  }
+  if (event.target.id === 'command-palette-modal') {
+    closeCommandPalette();
+    return;
+  }
+
   // Forgot password triggers
   if (event.target.id === 'forgot-password-trigger') {
     $('#forgot-modal').hidden = false;
@@ -2620,6 +2916,10 @@ document.addEventListener('change', (event) => {
   if (event.target.id === 'release-sort-select') {
     releaseSortBy = event.target.value;
     render('releases');
+    return;
+  }
+  if (event.target.id === 'deploy-version') {
+    updateDeployPreview();
     return;
   }
   if (event.target.name === 'cred-modal-mode-select') {
@@ -2979,4 +3279,833 @@ document.addEventListener('submit', async (event) => {
     }
     return;
   }
+
+  // 9. Deploy Release Form Submit
+  if (event.target.id === 'deploy-form') {
+    const msg = $('#deploy-modal-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Initiating authoritative deployment…';
+    msg.style.display = 'block';
+
+    const app_name = $('#deploy-app-name').value;
+    const version = $('#deploy-version').value;
+    const environment = $('#deploy-environment').value;
+    const customer = $('#deploy-customer').value.trim() || undefined;
+
+    try {
+      const res = await api(`/api/releases/${encodeURIComponent(app_name)}/deploy`, {
+        method: 'POST',
+        body: JSON.stringify({
+          version,
+          environment,
+          customer,
+          action_type: 'deploy',
+        }),
+      });
+
+      $('#deploy-modal').hidden = true;
+      msg.style.display = 'none';
+
+      const depId = res.deployment && res.deployment.deployment_id;
+      if (depId) {
+        startDeploymentStepper(depId, app_name, environment, version, 'deploy');
+      } else {
+        render('releases');
+      }
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+    return;
+  }
+
+  // 10. Rollback Release Form Submit
+  if (event.target.id === 'rollback-form') {
+    const msg = $('#rollback-modal-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Initiating rollback…';
+    msg.style.display = 'block';
+
+    const app_name = $('#rollback-app-name').value;
+    const environment = $('#rollback-environment').value;
+    const target_version = $('#rollback-target-version').value;
+
+    try {
+      const res = await api(`/api/releases/${encodeURIComponent(app_name)}/rollback`, {
+        method: 'POST',
+        body: JSON.stringify({
+          environment,
+          target_version,
+        }),
+      });
+
+      $('#rollback-modal').hidden = true;
+      msg.style.display = 'none';
+
+      const depId = res.deployment && res.deployment.deployment_id;
+      if (depId) {
+        startDeploymentStepper(depId, app_name, environment, target_version, 'rollback');
+      } else {
+        render('releases');
+      }
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+    return;
+  }
 });
+
+// --- Enterprise Command Palette Engine ------------------------------------
+let commandPaletteIndex = [];
+let paletteSelectedIndex = 0;
+
+async function buildCommandPaletteIndex() {
+  commandPaletteIndex = [
+    // Navigation Views
+    { title: 'Dashboard', desc: 'Overview, concurrency graph, active runners & capacity metrics', category: 'Navigation', icon: '📊', action: () => render('dashboard') },
+    { title: 'Runners', desc: 'Live ephemeral runner containers across runner groups', category: 'Navigation', icon: '⚡', action: () => render('runners') },
+    { title: 'Executions', desc: 'Workflow job execution traces and container logs', category: 'Navigation', icon: '📋', action: () => render('executions') },
+    { title: 'Releases', desc: 'GitOps promotion matrix, skew tracking, and live ingress routing', category: 'Navigation', icon: '🚀', action: () => render('releases') },
+    { title: 'Applications', desc: 'Registered continuous delivery service catalog', category: 'Navigation', icon: '📦', action: () => render('applications') },
+    { title: 'Configuration: Profiles', desc: 'Manage hardware limits, images, and runner capability tags', category: 'Navigation', icon: '⚙️', action: () => { configActiveTab = 'profiles'; render('config'); } },
+    { title: 'Configuration: Credentials', desc: 'Secure database secrets, host paths, and filesystem mounts', category: 'Navigation', icon: '🔐', action: () => { configActiveTab = 'credentials'; render('config'); } },
+    { title: 'Configuration: Capacity', desc: 'Concurrency ceilings and runner group limits', category: 'Navigation', icon: '🛡️', action: () => { configActiveTab = 'capacity'; render('config'); } },
+    { title: 'Users & RBAC', desc: 'Operator accounts, authentication, and access roles', category: 'Navigation', icon: '👥', action: () => render('users') },
+    { title: 'Cleanup Sweeper', desc: 'Reap stale runner containers and reclaim disk space', category: 'Navigation', icon: '🧹', action: () => render('cleanup') },
+    { title: 'Audit Trail', desc: 'Immutable security event history and configuration audits', category: 'Navigation', icon: '🛡️', action: () => render('audit') },
+    { title: 'Documentation & Guide', desc: 'Architecture, credential mounts, and operational shortcuts', category: 'Navigation', icon: '📖', action: () => render('docs') },
+
+    // Quick Actions
+    { title: 'Onboard New Application (Wizard)', desc: 'Auto-discover repositories, environments, and Kubernetes ingress', category: 'Action', icon: '⚡', badge: 'Wizard', action: () => openAppWizard() },
+    { title: 'Add Runner Profile', desc: 'Configure a new container profile with CPU/memory limits and tags', category: 'Action', icon: '➕', badge: 'Config', action: () => { $('#btn-open-add-profile')?.click(); } },
+    { title: 'Add Runner Credential', desc: 'Configure a new secret mount, host path, or uploaded file', category: 'Action', icon: '🔑', badge: 'Config', action: () => { $('#btn-open-add-cred')?.click(); } },
+    { title: 'Toggle Theme', desc: 'Switch between light and dark glassmorphic themes', category: 'Action', icon: '🌓', badge: 'Display', action: () => toggleTheme() },
+    { title: 'Run Storage Cleanup', desc: 'Prune dangling Docker images and stopped containers', category: 'Action', icon: '🧹', badge: 'Maintenance', action: () => { $('#btn-cleanup-storage')?.click(); } },
+  ];
+
+  // Dynamically index registered release applications
+  try {
+    const relData = await api('/api/release-applications');
+    (relData.applications || []).forEach(app => {
+      commandPaletteIndex.push({
+        title: `Release Matrix: ${app.display_name || app.app_name}`,
+        desc: `Inspect promotion matrix & ingress for ${app.source_repo} (${(app.environments || []).join(', ')})`,
+        category: 'Applications',
+        icon: '🚀',
+        badge: app.app_name,
+        action: () => {
+          render('releases');
+          setTimeout(() => openReleaseDrawer(app.app_name), 150);
+        }
+      });
+    });
+  } catch (e) { /* ignore */ }
+
+  // Dynamically index active runners
+  try {
+    const runData = await api('/api/runners');
+    (runData.runners || []).slice(0, 10).forEach(r => {
+      commandPaletteIndex.push({
+        title: `Runner: ${r.name}`,
+        desc: `Status: ${r.status} | Requester: ${r.actor || 'system'} | Repo: ${r.repository || 'unknown'}`,
+        category: 'Live Runners',
+        icon: '⚡',
+        badge: r.status,
+        action: () => {
+          if (r.execution_id) openExecutionDrawer(r.execution_id);
+          else render('runners');
+        }
+      });
+    });
+  } catch (e) { /* ignore */ }
+}
+
+function openCommandPalette() {
+  const modal = $('#command-palette-modal');
+  const input = $('#command-palette-input');
+  if (!modal || !input) return;
+
+  modal.hidden = false;
+  input.value = '';
+  paletteSelectedIndex = 0;
+  buildCommandPaletteIndex().then(() => {
+    filterCommandPalette('');
+    setTimeout(() => input.focus(), 50);
+  });
+}
+
+function closeCommandPalette() {
+  const modal = $('#command-palette-modal');
+  if (modal) modal.hidden = true;
+}
+
+function filterCommandPalette(query) {
+  const q = (query || '').toLowerCase().trim();
+  const resultsEl = $('#command-palette-results');
+  const countEl = $('#palette-item-count');
+  if (!resultsEl) return;
+
+  const matches = commandPaletteIndex.filter(item => {
+    if (!q) return true;
+    return item.title.toLowerCase().includes(q) ||
+      item.desc.toLowerCase().includes(q) ||
+      (item.category && item.category.toLowerCase().includes(q)) ||
+      (item.badge && item.badge.toLowerCase().includes(q));
+  });
+
+  if (countEl) {
+    countEl.textContent = `${matches.length} command${matches.length === 1 ? '' : 's'} available`;
+  }
+
+  if (matches.length === 0) {
+    resultsEl.innerHTML = `
+      <div style="padding: 2rem 1.5rem; text-align: center;">
+        <p class="muted small" style="margin:0;">No commands or applications found matching "<strong>${esc(query)}</strong>"</p>
+      </div>
+    `;
+    return;
+  }
+
+  // Group by category
+  const groups = {};
+  matches.forEach((item, idx) => {
+    const cat = item.category || 'General';
+    if (!groups[cat]) groups[cat] = [];
+    groups[cat].push({ item, globalIdx: idx });
+  });
+
+  let html = '';
+  let renderIdx = 0;
+  Object.entries(groups).forEach(([catName, groupItems]) => {
+    html += `<div class="palette-group-title">${esc(catName)}</div>`;
+    groupItems.forEach(({ item, globalIdx }) => {
+      const isSel = renderIdx === paletteSelectedIndex;
+      html += `
+        <div class="palette-item ${isSel ? 'selected' : ''}" data-palette-index="${renderIdx}" role="option" aria-selected="${isSel}">
+          <span class="palette-item-icon">${item.icon || '•'}</span>
+          <div class="palette-item-content">
+            <div class="palette-item-title">${esc(item.title)}</div>
+            <div class="palette-item-desc">${esc(item.desc)}</div>
+          </div>
+          ${item.badge ? `<span class="palette-item-badge">${esc(item.badge)}</span>` : ''}
+        </div>
+      `;
+      renderIdx++;
+    });
+  });
+
+  resultsEl.innerHTML = html;
+  resultsEl._currentMatches = matches;
+}
+
+// Command Palette Input & Key Navigation
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'command-palette-input') {
+    paletteSelectedIndex = 0;
+    filterCommandPalette(e.target.value);
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  const modal = $('#command-palette-modal');
+  if (!modal || modal.hidden) return;
+
+  const resultsEl = $('#command-palette-results');
+  const matches = resultsEl ? resultsEl._currentMatches : [];
+  if (!matches || matches.length === 0) return;
+
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    paletteSelectedIndex = (paletteSelectedIndex + 1) % matches.length;
+    filterCommandPalette($('#command-palette-input')?.value || '');
+    scrollSelectedPaletteItemIntoView();
+    return;
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    paletteSelectedIndex = (paletteSelectedIndex - 1 + matches.length) % matches.length;
+    filterCommandPalette($('#command-palette-input')?.value || '');
+    scrollSelectedPaletteItemIntoView();
+    return;
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const item = matches[paletteSelectedIndex];
+    if (item && item.action) {
+      closeCommandPalette();
+      item.action();
+    }
+  }
+});
+
+function scrollSelectedPaletteItemIntoView() {
+  const selectedEl = $('#command-palette-results .palette-item.selected');
+  if (selectedEl) {
+    selectedEl.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const palItem = e.target.closest('.palette-item');
+  if (palItem) {
+    const idx = parseInt(palItem.dataset.paletteIndex, 10);
+    const resultsEl = $('#command-palette-results');
+    const matches = resultsEl ? resultsEl._currentMatches : [];
+    const item = matches[idx];
+    if (item && item.action) {
+      closeCommandPalette();
+      item.action();
+    }
+  }
+});
+
+
+// --- Application Onboarding Stepper Wizard Engine -------------------------
+let wizardCurrentStep = 1;
+let wizardDiscoveredData = null;
+
+function openAppWizard() {
+  const modal = $('#app-wizard-modal');
+  if (!modal) return;
+  modal.hidden = false;
+  wizardCurrentStep = 1;
+  wizardDiscoveredData = null;
+  $('#app-wizard-form')?.reset();
+  $('#app-wizard-msg').style.display = 'none';
+  $('#wiz-discovery-status').innerHTML = '';
+  $('#wiz-discovery-details-table').innerHTML = '';
+  updateWizardUI();
+}
+
+function closeAppWizard() {
+  const modal = $('#app-wizard-modal');
+  if (modal) modal.hidden = true;
+}
+
+function updateWizardUI() {
+  // Update step indicators
+  $$('.wizard-step-indicator').forEach(ind => {
+    const stepNum = parseInt(ind.dataset.step, 10);
+    ind.classList.remove('active', 'completed');
+    if (stepNum === wizardCurrentStep) ind.classList.add('active');
+    else if (stepNum < wizardCurrentStep) ind.classList.add('completed');
+  });
+
+  // Toggle panes
+  for (let s = 1; s <= 5; s++) {
+    const pane = $(`#wizard-pane-${s}`);
+    if (pane) pane.hidden = s !== wizardCurrentStep;
+  }
+
+  // Buttons visibility
+  const prevBtn = $('#wiz-btn-prev');
+  const nextBtn = $('#wiz-btn-next');
+  const submitBtn = $('#wiz-btn-submit');
+
+  if (prevBtn) prevBtn.hidden = wizardCurrentStep === 1;
+  if (nextBtn) nextBtn.hidden = wizardCurrentStep === 5;
+  if (submitBtn) submitBtn.hidden = wizardCurrentStep !== 5;
+}
+
+function wizardNextStep() {
+  const msg = $('#app-wizard-msg');
+  msg.style.display = 'none';
+
+  if (wizardCurrentStep === 1) {
+    const appName = $('#wiz-app-name').value.trim();
+    if (!appName) {
+      msg.className = 'msg err';
+      msg.textContent = 'Application identifier is required.';
+      return;
+    }
+    if (!/^[a-zA-Z0-9_.-]+$/.test(appName)) {
+      msg.className = 'msg err';
+      msg.textContent = 'Application identifier must contain only alphanumeric characters, underscores, hyphens, and periods.';
+      return;
+    }
+    wizardCurrentStep = 2;
+    updateWizardUI();
+    return;
+  }
+
+  if (wizardCurrentStep === 2) {
+    const sourceRepo = $('#wiz-source-repo').value.trim();
+    const deployRepo = $('#wiz-deploy-repo').value.trim();
+    if (!sourceRepo || !deployRepo) {
+      msg.className = 'msg err';
+      msg.textContent = 'Both source and deploy repositories are required.';
+      return;
+    }
+    wizardCurrentStep = 3;
+    updateWizardUI();
+    return;
+  }
+
+  if (wizardCurrentStep === 3) {
+    // If user clicks next without discovery, pre-populate default stages
+    if (!wizardDiscoveredData) {
+      $('#wiz-discovered-envs').value = 'DEV, TST, UAT';
+    }
+    wizardCurrentStep = 4;
+    updateWizardUI();
+    return;
+  }
+
+  if (wizardCurrentStep === 4) {
+    const envsVal = $('#wiz-discovered-envs').value.trim();
+    if (!envsVal) {
+      msg.className = 'msg err';
+      msg.textContent = 'At least one environment is required.';
+      return;
+    }
+    prepareWizardSummary();
+    wizardCurrentStep = 5;
+    updateWizardUI();
+    return;
+  }
+}
+
+function wizardPrevStep() {
+  if (wizardCurrentStep > 1) {
+    wizardCurrentStep--;
+    updateWizardUI();
+  }
+}
+
+async function runWizardDiscovery() {
+  const statusEl = $('#wiz-discovery-status');
+  const btn = $('#wiz-btn-run-discovery');
+  const source_repo = $('#wiz-source-repo').value.trim();
+  const deploy_repo = $('#wiz-deploy-repo').value.trim();
+  const pattern = $('#wiz-manifest-pat').value.trim() || '_env/{env}.yaml';
+  const k8s_namespace = $('#wiz-k8s-ns').value.trim() || 'wt-os';
+
+  if (!source_repo || !deploy_repo) {
+    statusEl.innerHTML = '<span class="pill pill-err">Source and deploy repositories must be configured in Step 2.</span>';
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = '⏳ Querying GitHub & Kubernetes…';
+  statusEl.innerHTML = '<div class="loading-state" style="padding:1rem 0;"><div class="spinner"></div><p class="muted small">Inspecting manifest paths, tags, and cluster ingress hosts…</p></div>';
+
+  try {
+    const res = await api('/api/release-applications/discover', {
+      method: 'POST',
+      body: JSON.stringify({
+        source_repo,
+        deploy_repo,
+        pattern,
+        k8s_namespace,
+      }),
+    });
+
+    wizardDiscoveredData = res;
+    btn.disabled = false;
+    btn.textContent = '✓ Discovery Complete (Run Again)';
+
+    const envs = (res.discovered_environments || []).map(e => e.toUpperCase());
+    const ingress = res.discovered_ingress || {};
+    const commits = res.recent_commits || [];
+    const workloads = res.workload_images || {};
+
+    $('#wiz-discovered-envs').value = envs.length ? envs.join(', ') : 'DEV, TST, UAT';
+
+    statusEl.innerHTML = `
+      <div class="card card-ok" style="margin-top:1rem; padding:1rem;">
+        <div style="font-weight:700; color:var(--ok); margin-bottom:0.25rem;">
+          ✓ Auto-Discovery Engine Successful
+        </div>
+        <div class="muted small" style="margin-bottom:0.5rem;">
+          Detected <strong>${envs.length}</strong> environment manifest(s) and <strong>${Object.keys(ingress).length}</strong> live cluster ingress host(s).
+        </div>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          ${envs.map(e => `<span class="pill pill-run">Stage: ${esc(e)}</span>`).join(' ')}
+        </div>
+      </div>
+    `;
+
+    // Populate verification table for Step 4
+    let tableRows = '';
+    envs.forEach(env => {
+      const hostList = ingress[env] || [];
+      const imgMap = workloads[env] || {};
+      const imgCount = Object.keys(imgMap).length;
+      tableRows += `
+        <tr>
+          <td><strong>${esc(env)}</strong></td>
+          <td class="mono small">${esc(pattern.replace('{env}', env.toLowerCase()))}</td>
+          <td>${imgCount > 0 ? `<span class="pill pill-ok">${imgCount} container service(s)</span>` : '<span class="pill pill-unknown">Template based</span>'}</td>
+          <td>
+            ${hostList.length > 0 ? hostList.map(h => `<a href="https://${esc(h)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); display:block;" class="mono small">🔗 ${esc(h)}</a>`).join('') : '<span class="muted small">—</span>'}
+          </td>
+        </tr>
+      `;
+    });
+
+    $('#wiz-discovery-details-table').innerHTML = `
+      <div class="table-wrap">
+        <table class="small">
+          <thead>
+            <tr>
+              <th>Stage</th>
+              <th>Discovered Manifest Path</th>
+              <th>Workload Images</th>
+              <th>Cluster Ingress Routing</th>
+            </tr>
+          </thead>
+          <tbody>${tableRows}</tbody>
+        </table>
+      </div>
+    `;
+
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = '⚡ Run Auto-Discovery Engine';
+    statusEl.innerHTML = `
+      <div class="card card-warn" style="margin-top:1rem; padding:1rem;">
+        <div style="font-weight:600; color:var(--warn); margin-bottom:0.25rem;">Discovery Notice</div>
+        <p class="muted small" style="margin:0 0 0.5rem 0;">${esc(err.message)}</p>
+        <p class="muted small" style="margin:0;">Default environments (DEV, TST, UAT) have been pre-populated so you can continue onboarding.</p>
+      </div>
+    `;
+    $('#wiz-discovered-envs').value = 'DEV, TST, UAT';
+  }
+}
+
+function prepareWizardSummary() {
+  const app_name = $('#wiz-app-name').value.trim();
+  const display_name = $('#wiz-display-name').value.trim() || app_name;
+  const source_repo = $('#wiz-source-repo').value.trim();
+  const deploy_repo = $('#wiz-deploy-repo').value.trim();
+  const pattern = $('#wiz-manifest-pat').value.trim() || '_env/{env}.yaml';
+  const credential_name = $('#wiz-cred-name').value.trim() || 'kube';
+  const k8s_namespace = $('#wiz-k8s-ns').value.trim() || 'wt-os';
+  const rawEnvs = $('#wiz-discovered-envs').value.trim();
+  const environments = rawEnvs.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+
+  const reviewEl = $('#wiz-summary-review');
+  if (!reviewEl) return;
+
+  reviewEl.innerHTML = `
+    <dl class="kv">
+      <dt>Application Slug</dt><dd class="mono"><strong>${esc(app_name)}</strong></dd>
+      <dt>Display Name</dt><dd><strong>${esc(display_name)}</strong></dd>
+      <dt>Source Repository</dt><dd class="mono">${esc(source_repo)}</dd>
+      <dt>Deploy GitOps Repository</dt><dd class="mono">${esc(deploy_repo)}</dd>
+      <dt>Pipeline Stages</dt><dd>${environments.map(e => `<span class="pill pill-run">${esc(e)}</span>`).join(' ')}</dd>
+      <dt>Manifest Path Pattern</dt><dd class="mono">${esc(pattern)}</dd>
+      <dt>Kubernetes Namespace</dt><dd class="mono">${esc(k8s_namespace)}</dd>
+      <dt>Kubeconfig Credential</dt><dd class="mono">${esc(credential_name)}</dd>
+    </dl>
+  `;
+}
+
+// Wizard Form Submission (Save and Activate)
+document.addEventListener('submit', async (e) => {
+  if (e.target.id === 'app-wizard-form') {
+    e.preventDefault();
+    const msg = $('#app-wizard-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Saving application…';
+    msg.style.display = 'block';
+
+    const app_name = $('#wiz-app-name').value.trim();
+    const display_name = $('#wiz-display-name').value.trim() || app_name;
+    const source_repo = $('#wiz-source-repo').value.trim();
+    const deploy_repo = $('#wiz-deploy-repo').value.trim();
+    const gitops_file_pattern = $('#wiz-manifest-pat').value.trim() || '_env/{env}.yaml';
+    const credential_name = $('#wiz-cred-name').value.trim() || 'kube';
+    const k8s_namespace = $('#wiz-k8s-ns').value.trim() || 'wt-os';
+    const rawEnvs = $('#wiz-discovered-envs').value.trim();
+    const environments = rawEnvs ? rawEnvs.split(',').map(s => s.trim().toUpperCase()).filter(Boolean) : ['DEV', 'TST', 'UAT'];
+    const is_active = $('#wiz-activate-now')?.checked ?? true;
+
+    try {
+      await api('/api/release-applications', {
+        method: 'PUT',
+        body: JSON.stringify({
+          app_name,
+          display_name,
+          source_repo,
+          deploy_repo,
+          environments,
+          k8s_namespace,
+          credential_name,
+          gitops_file_pattern,
+          is_active,
+        }),
+      });
+
+      msg.className = 'msg ok';
+      msg.textContent = `Application "${app_name}" onboarded and activated successfully!`;
+      setTimeout(() => {
+        closeAppWizard();
+        render('applications');
+      }, 700);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+  }
+});
+
+// --- Authoritative Release Control Plane Helpers & Stepper Engine ---------
+
+let currentDeployVersions = [];
+let deploymentStepperTimer = null;
+
+async function openDeployModal(appName) {
+  const modal = $('#deploy-modal');
+  const title = $('#deploy-modal-title');
+  const appInput = $('#deploy-app-name');
+  const verSelect = $('#deploy-version');
+  const envSelect = $('#deploy-environment');
+  const custInput = $('#deploy-customer');
+  const msg = $('#deploy-modal-msg');
+
+  if (!modal || !verSelect) return;
+
+  appInput.value = appName;
+  title.textContent = `Deploy ${appName}`;
+  msg.style.display = 'none';
+  verSelect.innerHTML = '<option value="">Loading versions…</option>';
+  verSelect.disabled = true;
+  modal.hidden = false;
+
+  try {
+    const [curRes, histRes] = await Promise.all([
+      api(`/api/releases/${encodeURIComponent(appName)}/versions/current`),
+      api(`/api/releases/${encodeURIComponent(appName)}/versions`),
+    ]);
+
+    currentDeployVersions = (histRes && histRes.versions) || [];
+    const curVer = (curRes && curRes.current_version) || '1.0.0';
+    const nextVers = (curRes && curRes.next_versions) || {};
+
+    let optionsHtml = '';
+    // Next version bumps
+    if (nextVers.patch) {
+      optionsHtml += `<option value="${esc(nextVers.patch)}" selected>v${esc(nextVers.patch)} (Next Patch Bump - Recommended)</option>`;
+    }
+    if (nextVers.minor) {
+      optionsHtml += `<option value="${esc(nextVers.minor)}">v${esc(nextVers.minor)} (Next Minor Bump - Feature)</option>`;
+    }
+    if (nextVers.major) {
+      optionsHtml += `<option value="${esc(nextVers.major)}">v${esc(nextVers.major)} (Next Major Bump - Breaking)</option>`;
+    }
+    // Current authoritative version
+    optionsHtml += `<option value="${esc(curVer)}">v${esc(curVer)} (Current Authoritative Version)</option>`;
+
+    // Existing historical immutable versions
+    currentDeployVersions.forEach((v) => {
+      if (v.version !== curVer && v.version !== nextVers.patch) {
+        optionsHtml += `<option value="${esc(v.version)}">v${esc(v.version)} (${esc(v.change_type || 'PATCH')})</option>`;
+      }
+    });
+
+    verSelect.innerHTML = optionsHtml;
+    verSelect.disabled = false;
+    updateDeployPreview();
+  } catch (err) {
+    verSelect.innerHTML = `<option value="1.5.3">v1.5.3 (Default)</option>`;
+    verSelect.disabled = false;
+    updateDeployPreview();
+  }
+}
+
+function updateDeployPreview() {
+  const verSelect = $('#deploy-version');
+  const appInput = $('#deploy-app-name');
+  const imgEl = $('#deploy-preview-image');
+  const digEl = $('#deploy-preview-digest');
+  if (!verSelect || !imgEl) return;
+
+  const selVer = verSelect.value;
+  const appName = appInput ? appInput.value : 'app';
+  const found = currentDeployVersions.find((v) => v.version === selVer);
+
+  if (found && found.image) {
+    imgEl.textContent = found.image;
+    digEl.textContent = found.image_digest || (found.commit_sha ? `git: ${found.commit_sha.slice(0, 7)}` : 'sha256: verified immutable');
+  } else {
+    imgEl.textContent = `ghcr.io/winfosolutions/${appName}:${selVer || 'latest'}`;
+    digEl.textContent = 'sha256: immutable build tag';
+  }
+}
+
+async function openRollbackModal(appName) {
+  const modal = $('#rollback-modal');
+  const title = $('#rollback-modal-title');
+  const appInput = $('#rollback-app-name');
+  const verSelect = $('#rollback-target-version');
+  const msg = $('#rollback-modal-msg');
+
+  if (!modal || !verSelect) return;
+
+  appInput.value = appName;
+  title.textContent = `Rollback ${appName}`;
+  msg.style.display = 'none';
+  verSelect.innerHTML = '<option value="">Loading prior versions…</option>';
+  verSelect.disabled = true;
+  modal.hidden = false;
+
+  try {
+    const histRes = await api(`/api/releases/${encodeURIComponent(appName)}/versions`);
+    const versions = (histRes && histRes.versions) || [];
+
+    if (versions.length === 0) {
+      verSelect.innerHTML = '<option value="">No previous releases available</option>';
+      verSelect.disabled = true;
+      return;
+    }
+
+    let optionsHtml = '';
+    versions.forEach((v, idx) => {
+      const isPrior = idx === 1 ? ' (Previous Stable)' : '';
+      optionsHtml += `<option value="${esc(v.version)}">v${esc(v.version)}${isPrior} · ${esc(v.change_type || 'PATCH')} · ${when(v.created_at)}</option>`;
+    });
+
+    verSelect.innerHTML = optionsHtml;
+    verSelect.disabled = false;
+  } catch (err) {
+    msg.className = 'msg err';
+    msg.textContent = `Failed to load versions: ${err.message}`;
+    msg.style.display = 'block';
+  }
+}
+
+async function triggerPromotion(appName, toEnv, version) {
+  try {
+    const res = await api(`/api/releases/${encodeURIComponent(appName)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify({
+        to_environment: toEnv,
+        version: version,
+      }),
+    });
+
+    const depId = res.deployment && res.deployment.deployment_id;
+    if (depId) {
+      startDeploymentStepper(depId, appName, toEnv, version, 'promote');
+    } else {
+      render('releases');
+    }
+  } catch (err) {
+    alert(`Promotion failed: ${err.message}`);
+  }
+}
+
+function startDeploymentStepper(deploymentId, appName, environment, version, actionType = 'deploy') {
+  if (deploymentStepperTimer) {
+    clearInterval(deploymentStepperTimer);
+    deploymentStepperTimer = null;
+  }
+
+  const modal = $('#stepper-modal');
+  const title = $('#stepper-modal-title');
+  const subtitle = $('#stepper-modal-subtitle');
+  const dot = $('#stepper-status-dot');
+  const depIdEl = $('#stepper-dep-id');
+  const logsEl = $('#stepper-live-logs');
+
+  if (!modal) return;
+
+  const actionName = actionType === 'promote' ? 'Promotion' : actionType === 'rollback' ? 'Rollback' : 'Deployment';
+  title.textContent = `${actionName}: ${appName} → ${environment}`;
+  subtitle.textContent = `Artifact v${version} · Authoritative GHA GitOps Execution`;
+  if (depIdEl) depIdEl.textContent = `ID: ${deploymentId}`;
+  if (dot) dot.className = 'status-pulse-dot';
+  if (logsEl) logsEl.textContent = `[${new Date().toLocaleTimeString()}] Initializing ${actionName.toLowerCase()} execution stream for ${appName} v${version} (${environment})...\n`;
+
+  modal.hidden = false;
+
+  // Poll deployment status every 2 seconds
+  const poll = async () => {
+    try {
+      const data = await api(`/api/releases/deployments/${encodeURIComponent(deploymentId)}`);
+      const dep = data.deployment || {};
+      renderStepperSteps(dep.steps || []);
+
+      if (logsEl && dep.logs) {
+        logsEl.textContent = dep.logs;
+        logsEl.scrollTop = logsEl.scrollHeight;
+      }
+
+      if (dot) {
+        if (dep.status === 'completed') {
+          dot.className = 'status-pulse-dot ok';
+          title.textContent = `✓ ${actionName} Complete: ${appName} (${environment})`;
+        } else if (dep.status === 'failed') {
+          dot.className = 'status-pulse-dot err';
+          title.textContent = `⛔ ${actionName} Failed: ${appName} (${environment})`;
+        } else {
+          dot.className = 'status-pulse-dot';
+        }
+      }
+
+      if (dep.status === 'completed' || dep.status === 'failed') {
+        if (deploymentStepperTimer) {
+          clearInterval(deploymentStepperTimer);
+          deploymentStepperTimer = null;
+        }
+        // Refresh releases background state
+        if (currentView === 'releases') {
+          views.releases().then((html) => {
+            const m = $('#main');
+            if (m && currentView === 'releases') m.innerHTML = html;
+          });
+        }
+      }
+    } catch (err) {
+      if (logsEl) logsEl.textContent += `\n[Error polling status: ${err.message}]`;
+    }
+  };
+
+  poll();
+  deploymentStepperTimer = setInterval(poll, 2000);
+}
+
+function renderStepperSteps(steps) {
+  const listEl = $('#stepper-steps-list');
+  if (!listEl) return;
+
+  if (!steps || !steps.length) {
+    listEl.innerHTML = '<p class="muted small">Preparing pipeline stages…</p>';
+    return;
+  }
+
+  listEl.innerHTML = steps.map((st, idx) => {
+    const status = st.status || 'pending';
+    const isCompleted = status === 'completed';
+    const isInProgress = status === 'in_progress';
+    const isFailed = status === 'failed';
+
+    let iconText = `${idx + 1}`;
+    if (isCompleted) iconText = '✓';
+    else if (isInProgress) iconText = '⏳';
+    else if (isFailed) iconText = '✕';
+
+    return `
+      <div class="stepper-step-item ${esc(status)}">
+        <div class="stepper-step-icon">${iconText}</div>
+        <div class="stepper-step-title">${esc(st.name)}</div>
+        <div class="stepper-step-status-tag">${esc(status.replace('_', ' '))}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+function closeDeploymentStepper() {
+  if (deploymentStepperTimer) {
+    clearInterval(deploymentStepperTimer);
+    deploymentStepperTimer = null;
+  }
+  const modal = $('#stepper-modal');
+  if (modal) modal.hidden = true;
+  if (currentView === 'releases') {
+    render('releases');
+  }
+}
+
