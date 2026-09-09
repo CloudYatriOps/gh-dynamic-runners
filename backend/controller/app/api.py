@@ -1620,6 +1620,38 @@ def get_deployment_status(deployment_id):
     return jsonify({"deployment": dep})
 
 
+@bp.post("/api/releases/deployments/<deployment_id>/callback")
+@require_auth
+def post_deployment_callback(deployment_id):
+    """Callback endpoint for external CI/CD workflows or GHA to report deployment progress atomically."""
+    body = request.get_json(silent=True) or {}
+    dep = database.get_deployment(deployment_id)
+    if not dep:
+        return jsonify({"error": "not_found", "detail": f"Deployment '{deployment_id}' not found"}), 404
+
+    current_step = body.get("current_step") or dep.get("current_step") or "Executing release steps"
+    status = body.get("status") or dep.get("status") or "running"
+    step_name = body.get("step_name")
+    step_status = body.get("step_status")
+    log_append = body.get("log_append", "")
+    error_message = body.get("error_message")
+
+    updated = database.update_deployment_step(
+        deployment_id=deployment_id,
+        current_step=current_step,
+        status=status,
+        step_name=step_name,
+        step_status=step_status,
+        log_append=log_append,
+        error_message=error_message,
+    )
+
+    return jsonify({
+        "updated": True,
+        "deployment": updated,
+    }), 200
+
+
 @bp.get("/api/releases/<app_name>/deployments")
 @require_auth
 def get_app_deployments(app_name):

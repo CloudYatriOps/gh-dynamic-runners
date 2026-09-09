@@ -1533,6 +1533,20 @@ def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
     assert rb_data["deployment"]["action_type"] == "rollback"
     assert rb_data["deployment"]["version"] == "1.5.3"
 
+    # 8. POST external workflow callback updating progress atomically
+    res_callback = client.post(f"/api/releases/deployments/{dep_id}/callback", json={
+        "current_step": "Docker container verification passed",
+        "status": "completed",
+        "step_name": "Verify immutable image",
+        "step_status": "completed",
+        "log_append": "GHCR digest sha256:abc verified by runner.",
+    })
+    assert res_callback.status_code == 200
+    cb_data = res_callback.get_json()
+    assert cb_data["updated"] is True
+    assert cb_data["deployment"]["status"] == "completed"
+    assert cb_data["deployment"]["current_step"] == "Docker container verification passed"
+
 
 
 

@@ -183,29 +183,21 @@ jobs:
           )
 
           try:
-              with urllib.request.urlopen(req, timeout=10) as resp:
+              with urllib.request.urlopen(req, timeout=15) as resp:
                   data = json.loads(resp.read().decode("utf-8"))
                   rel = data.get("release", {})
-                  version = rel.get("version", "1.0.0")
+                  version = rel.get("version")
+                  if not version:
+                      print("::error::GHA controller did not return a valid release version.")
+                      sys.exit(1)
                   print(f"Claimed authoritative version: {version}")
                   with open(os.environ["GITHUB_OUTPUT"], "a") as f:
                       f.write(f"version={version}\n")
                       f.write(f"tag=v{version}\n")
                       f.write(f"previous_version={rel.get('previous_version', '0.0.0')}\n")
           except Exception as e:
-              print(f"Warning: could not register with GHA controller ({e}); calculating deterministic bump.")
-              base_v = "1.5.3"
-              parts = [int(p) for p in base_v.split(".")]
-              if change_type == "MAJOR":
-                  next_v = f"{parts[0]+1}.0.0"
-              elif change_type == "MINOR":
-                  next_v = f"{parts[0]}.{parts[1]+1}.0"
-              else:
-                  next_v = f"{parts[0]}.{parts[1]}.{parts[2]+1}"
-              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-                  f.write(f"version={next_v}\n")
-                  f.write(f"tag=v{next_v}\n")
-                  f.write(f"previous_version={base_v}\n")
+              print(f"::error::CRITICAL: Authoritative GHA version registration failed ({e}). Fallback is strictly prohibited.")
+              sys.exit(1)
           EOF
 
           python3 register_version.py
@@ -218,7 +210,7 @@ jobs:
           TAG="${{ steps.semver_claim.outputs.tag }}"
           echo "Tagging release with $TAG"
           git tag -a "$TAG" -m "Authoritative SemVer release ${{ steps.semver_claim.outputs.version }}"
-          git push origin "$TAG" || echo "Tag $TAG already exists on remote"
+          git push origin "$TAG"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -253,7 +245,8 @@ jobs:
           IMAGE="ghcr.io/${{ steps.owner.outputs.owner }}/${{ steps.app_cfg.outputs.app_name }}:${{ steps.semver_claim.outputs.version }}"
           DIGEST="${{ steps.docker_build.outputs.digest }}"
           if [ -z "$DIGEST" ]; then
-            DIGEST="sha256:$(echo -n "$IMAGE-${{ github.sha }}" | sha256sum | cut -d' ' -f1)"
+            echo "::error::No real image digest returned by docker build-push action. Synthetic digests are strictly prohibited."
+            exit 1
           fi
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
@@ -273,7 +266,7 @@ jobs:
           CLASS_SRC: ${{ steps.classify.outputs.classification_source }}
         run: |
           cat << 'EOF' > update_artifact.py
-          import json, os, urllib.request
+          import json, os, sys, urllib.request
 
           gha_url = os.environ.get("GHA_URL", "http://127.0.0.1:8889").rstrip("/")
           token = os.environ.get("ADMIN_TOKEN", "")
@@ -300,15 +293,17 @@ jobs:
               method="POST"
           )
           try:
-              with urllib.request.urlopen(req, timeout=10) as resp:
-                  print("Control plane successfully updated with image and immutable digest.")
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  print("Control plane successfully updated with verified container image and immutable digest.")
           except Exception as e:
-              print(f"Note: GHA update skipped or completed ({e})")
+              print(f"::error::Failed to update GHA control plane with artifact: {e}")
+              sys.exit(1)
           EOF
-          python3 update_artifact.py || true
+          python3 update_artifact.py
           rm update_artifact.py
 
-      - name: Trigger Initial Deployment (DEV)
+      - name: Trigger Initial Deployment
+        id: trigger_deploy
         env:
           GHA_URL: ${{ vars.CONTROLLER_API_URL || 'http://127.0.0.1:8889' }}
           ADMIN_TOKEN: ${{ secrets.CONTROLLER_ADMIN_API_TOKEN }}
@@ -317,7 +312,7 @@ jobs:
           TARGET_ENV: ${{ github.event.inputs.target_env || 'DEV' }}
         run: |
           cat << 'EOF' > trigger_deploy.py
-          import json, os, urllib.request
+          import json, os, sys, urllib.request
 
           gha_url = os.environ.get("GHA_URL", "http://127.0.0.1:8889").rstrip("/")
           token = os.environ.get("ADMIN_TOKEN", "")
@@ -340,14 +335,61 @@ jobs:
               method="POST"
           )
           try:
-              with urllib.request.urlopen(req, timeout=10) as resp:
+              with urllib.request.urlopen(req, timeout=15) as resp:
                   res = json.loads(resp.read().decode("utf-8"))
-                  print(f"Deployment to {target_env} initiated: {res.get('deployment', {}).get('deployment_id')}")
+                  dep_id = res.get("deployment", {}).get("deployment_id", "")
+                  print(f"Deployment to {target_env} initiated: {dep_id}")
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                      f.write(f"deployment_id={dep_id}\n")
           except Exception as e:
-              print(f"Note: Deployment dispatch via GHA controller noted ({e})")
+              print(f"::error::Failed to initiate deployment via GHA controller: {e}")
+              sys.exit(1)
           EOF
-          python3 trigger_deploy.py || true
+          python3 trigger_deploy.py
           rm trigger_deploy.py
+
+      - name: Notify GHA Deployment Status Callback
+        if: always() && steps.trigger_deploy.outputs.deployment_id != ''
+        env:
+          GHA_URL: ${{ vars.CONTROLLER_API_URL || 'http://127.0.0.1:8889' }}
+          ADMIN_TOKEN: ${{ secrets.CONTROLLER_ADMIN_API_TOKEN }}
+          DEP_ID: ${{ steps.trigger_deploy.outputs.deployment_id }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          cat << 'EOF' > notify_callback.py
+          import json, os, sys, urllib.request
+
+          gha_url = os.environ.get("GHA_URL", "http://127.0.0.1:8889").rstrip("/")
+          token = os.environ.get("ADMIN_TOKEN", "")
+          dep_id = os.environ.get("DEP_ID", "")
+          job_status = os.environ.get("JOB_STATUS", "success")
+
+          status_val = "completed" if job_status == "success" else "failed"
+          payload = {
+              "status": status_val,
+              "current_step": "Workflow execution finished" if job_status == "success" else "Workflow execution failed",
+              "step_name": "Deployment complete",
+              "step_status": "completed" if job_status == "success" else "failed",
+              "log_append": f"GitHub Actions workflow finished with status: {job_status}",
+          }
+
+          req = urllib.request.Request(
+              f"{gha_url}/api/releases/deployments/{dep_id}/callback",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {token}",
+              },
+              method="POST"
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  print("GHA controller deployment status updated successfully.")
+          except Exception as e:
+              print(f"Warning: could not report status to GHA callback ({e})")
+          EOF
+          python3 notify_callback.py
+          rm notify_callback.py
 
       - name: Publish Release Summary
         run: |
