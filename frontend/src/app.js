@@ -684,6 +684,7 @@ views.releases = async () => {
         ${intChips}
       </div>
       <div style="display:flex; align-items:center; gap:0.75rem;">
+        <button type="button" class="btn-sm" id="btn-open-trigger-rel" style="background:var(--accent); color:#fff; border:none; font-weight:600; cursor:pointer; padding:0.4rem 0.8rem; border-radius:var(--radius);">🚀 Deploy / Promote</button>
         ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-rel-app">+ Configure Application</button>` : ''}
         <div class="muted small">
           <span class="status-pulse-dot ${configured ? '' : 'warn'}" style="margin-right:4px;"></span>
@@ -1831,6 +1832,9 @@ async function openReleaseDrawer(appName) {
           ${artifacts.image ? `<dt>Container Image</dt><dd class="mono small">${esc(artifacts.image)}</dd>` : ''}
           ${artifacts.chart_name ? `<dt>Helm Chart</dt><dd class="mono small">${esc(artifacts.chart_name)} ${esc(artifacts.chart_version || '')}</dd>` : ''}
         </dl>
+        <div style="margin-top:0.75rem; display:flex; gap:0.5rem;">
+          <button type="button" class="btn-sm primary" id="btn-drawer-trigger-rel" data-app="${esc(data.application)}">🚀 Deploy / Promote / Rollback</button>
+        </div>
       </div>
 
       ${blocker && blocker.reason ? `
@@ -2470,6 +2474,23 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  // Modal open: Trigger Release / Promotion / Rollback
+  if (event.target.id === 'btn-open-trigger-rel' || event.target.id === 'btn-drawer-trigger-rel') {
+    const app = event.target.dataset.app || 'winfotest2.0';
+    $('#trigger-release-modal-form').reset();
+    $('#trig-rel-modal-app').value = app;
+    $('#trigger-release-modal-title').textContent = `Trigger Deployment / Promotion (${app})`;
+    $('#trigger-release-modal-msg').style.display = 'none';
+    $('#trig-rel-modal-target-group').hidden = true;
+    $('#trig-rel-modal-ver-group').hidden = false;
+    $('#trigger-release-modal').hidden = false;
+    return;
+  }
+  if (event.target.id === 'trigger-release-modal-close' || event.target.id === 'trigger-release-modal-cancel') {
+    $('#trigger-release-modal').hidden = true;
+    return;
+  }
+
   // Toggle Provisioning Pause/Resume Button
   if (event.target.id === 'btn-toggle-provisioning') {
     const isPaused = event.target.dataset.paused === 'true';
@@ -2620,6 +2641,14 @@ document.addEventListener('change', (event) => {
   if (event.target.id === 'release-sort-select') {
     releaseSortBy = event.target.value;
     render('releases');
+    return;
+  }
+  if (event.target.id === 'trig-rel-modal-action') {
+    const act = event.target.value;
+    const targetGroup = $('#trig-rel-modal-target-group');
+    const verGroup = $('#trig-rel-modal-ver-group');
+    if (targetGroup) targetGroup.hidden = act !== 'promote';
+    if (verGroup) verGroup.hidden = act === 'promote';
     return;
   }
   if (event.target.name === 'cred-modal-mode-select') {
@@ -2973,6 +3002,51 @@ document.addEventListener('submit', async (event) => {
         $('#release-app-modal').hidden = true;
         render('releases');
       }, 600);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+    return;
+  }
+
+  // 9. Trigger Release / Promote / Rollback Form Submit
+  if (event.target.id === 'trigger-release-modal-form') {
+    const msg = $('#trigger-release-modal-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Dispatching GitHub Actions workflow…';
+    msg.style.display = 'block';
+
+    const app_name = $('#trig-rel-modal-app').value || 'winfotest2.0';
+    const action_type = $('#trig-rel-modal-action').value;
+    const environment = $('#trig-rel-modal-env').value;
+    const service = $('#trig-rel-modal-svc').value;
+    const version = $('#trig-rel-modal-ver').value.trim();
+    const target_environment = $('#trig-rel-modal-target-env').value;
+    const customer = $('#trig-rel-modal-cust').value.trim();
+
+    try {
+      const payload = {
+        action: action_type,
+        environment,
+        service,
+      };
+      if (version) payload.version = version;
+      if (customer) payload.customer = customer;
+      if (action_type === 'promote' && target_environment) {
+        payload.target_environment = target_environment;
+      }
+
+      const res = await api(`/api/releases/${encodeURIComponent(app_name)}/dispatch`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      msg.className = 'msg ok';
+      msg.textContent = res.message || 'Workflow dispatched successfully.';
+      setTimeout(() => {
+        $('#trigger-release-modal').hidden = true;
+        render('releases');
+      }, 1000);
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;

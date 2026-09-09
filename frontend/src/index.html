@@ -369,6 +369,73 @@
   </div>
 </div>
 
+<!-- Trigger Release / Promotion / Rollback Modal -->
+<div id="trigger-release-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3 id="trigger-release-modal-title">Trigger Deployment / Promotion</h3>
+      <button type="button" class="icon-btn-close" id="trigger-release-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+    <p class="muted small">Dispatch release, promotion, or rollback workflows directly from GHA. Version and image artifacts are resolved automatically or can be specified for administrative rollbacks.</p>
+    
+    <form id="trigger-release-modal-form">
+      <input type="hidden" id="trig-rel-modal-app" name="app_name">
+      <div class="field-group">
+        <label for="trig-rel-modal-action">Action Type</label>
+        <select id="trig-rel-modal-action" name="action_type">
+          <option value="release">Release (Auto-classify SemVer, build & deploy)</option>
+          <option value="promote">Promote (Reuse exact immutable image & digest across envs)</option>
+          <option value="rollback">Rollback (Revert to existing immutable release without rebuild)</option>
+        </select>
+      </div>
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="trig-rel-modal-env">Target Environment</label>
+          <select id="trig-rel-modal-env" name="environment">
+            <option value="DEV">DEV</option>
+            <option value="TST">TST</option>
+            <option value="UAT">UAT</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label for="trig-rel-modal-svc">Service</label>
+          <select id="trig-rel-modal-svc" name="service">
+            <option value="all">All Services</option>
+            <option value="frontend">Frontend</option>
+            <option value="admin">Admin</option>
+            <option value="execution-service">Execution Service</option>
+            <option value="orchestrator-service">Orchestrator Service</option>
+            <option value="recording-service">Recording Service</option>
+            <option value="scheduler-service">Scheduler Service</option>
+            <option value="distribution-service">Distribution Service</option>
+          </select>
+        </div>
+      </div>
+      <div class="field-group" id="trig-rel-modal-ver-group">
+        <label for="trig-rel-modal-ver">Specific Version (Optional, e.g. 1.4.8 for rollback/override)</label>
+        <input id="trig-rel-modal-ver" name="version" placeholder="Auto-calculated SemVer (Leave blank for default)">
+      </div>
+      <div class="field-group" id="trig-rel-modal-target-group" hidden>
+        <label for="trig-rel-modal-target-env">Promote To Target Environment</label>
+        <select id="trig-rel-modal-target-env" name="target_environment">
+          <option value="TST">TST</option>
+          <option value="UAT">UAT</option>
+          <option value="DEV">DEV</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label for="trig-rel-modal-cust">Customer / Tenant Override (Optional)</label>
+        <input id="trig-rel-modal-cust" name="customer" placeholder="e.g. sandbox or leave blank for all">
+      </div>
+      <div id="trigger-release-modal-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="trigger-release-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="trigger-release-modal-submit-btn">Dispatch Workflow</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- User Management Modal -->
 <div id="user-modal" class="modal" hidden>
   <div class="modal-card">

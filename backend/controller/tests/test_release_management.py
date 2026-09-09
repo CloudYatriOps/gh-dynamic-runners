@@ -477,4 +477,169 @@ def test_timeline_grouping_clusters_service_updates():
     assert tst_event["environment"] == "TST"
 
 
+# ---------------------------------------------------------------------------
+# Test: Semantic Release Authority APIs (Version Query, Claim, History, Callback)
+# ---------------------------------------------------------------------------
+
+def test_api_release_version_query_default(client):
+    """GET /api/releases/<app>/version returns authoritative baseline version 1.4.7 with SemVer breakdown."""
+    with patch("app.database.get_release_application") as mock_get_app:
+        mock_get_app.return_value = {
+            "app_name": "winfotest2.0",
+            "current_version": "1.4.7",
+            "previous_version": "1.4.6",
+            "last_release_sha": "a1b2c3d4",
+            "last_release_type": "patch",
+            "last_released_at": "2026-09-08T12:00:00Z"
+        }
+        resp = client.get("/api/releases/winfotest2.0/version", headers=admin_auth_header())
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["application"] == "winfotest2.0"
+        assert data["current_version"] == "1.4.7"
+        assert data["major"] == 1
+        assert data["minor"] == 4
+        assert data["patch"] == 7
+        assert data["next_calculated"]["patch"] == "1.4.8"
+        assert data["next_calculated"]["minor"] == "1.5.0"
+        assert data["next_calculated"]["major"] == "2.0.0"
+
+
+def test_api_release_claim_version_success_and_conflict(client):
+    """POST /api/releases/<app>/claim-version handles optimistic locking and atomic CAS."""
+    # 1. Successful claim
+    with patch("app.database.claim_next_version") as mock_claim:
+        mock_claim.return_value = (
+            True,
+            "1.4.8",
+            {
+                "status": "claimed",
+                "application": "winfotest2.0",
+                "version": "1.4.8",
+                "previous_version": "1.4.7",
+                "source_sha": "abc1234",
+                "pr_number": 42,
+                "release_type": "patch",
+            },
+        )
+        payload = {
+            "expected_previous_version": "1.4.7",
+            "next_version": "1.4.8",
+            "source_sha": "abc1234",
+            "pr_number": 42,
+            "release_type": "patch",
+            "source_branch": "master",
+            "release_actor": "github-actions[bot]",
+        }
+        resp = client.post("/api/releases/winfotest2.0/claim-version", json=payload, headers=admin_auth_header())
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["status"] == "claimed"
+        assert data["version"] == "1.4.8"
+
+    # 2. Concurrency Conflict (409)
+    with patch("app.database.claim_next_version") as mock_claim:
+        mock_claim.return_value = (
+            False,
+            "1.4.8",
+            {
+                "error": "version_conflict",
+                "message": "Version conflict: expected 1.4.7 but current version is 1.4.8",
+                "authoritative_current_version": "1.4.8",
+            },
+        )
+        resp = client.post("/api/releases/winfotest2.0/claim-version", json=payload, headers=admin_auth_header())
+        assert resp.status_code == 409
+        err_data = resp.get_json()
+        assert err_data["error"] == "version_conflict"
+        assert err_data["authoritative_current_version"] == "1.4.8"
+
+
+def test_api_release_callback_success(client):
+    """POST /api/releases/<app>/callback records deployment completion and triggers timeline update."""
+    with patch("app.database.record_release_deployment") as mock_rec, \
+         patch("app.database.get_release_application") as mock_get_app:
+        mock_rec.return_value = {
+            "id": 1,
+            "app_name": "winfotest2.0",
+            "version": "1.4.8",
+            "environment": "DEV",
+            "status": "success",
+            "deployed_at": "2026-09-09T12:00:00Z"
+        }
+        mock_get_app.return_value = {"app_name": "winfotest2.0", "is_active": True}
+
+        payload = {
+            "version": "1.4.8",
+            "environment": "DEV",
+            "deployment_status": "success",
+            "commit_sha": "abcdef123456",
+            "image": "ghcr.io/winfosolutions/winfotest-backend:1.4.8",
+            "image_digest": "sha256:4f53cda18c2b...mock",
+            "workflow_run_id": "12345678",
+            "action": "release",
+            "actor": "github-actions[bot]",
+        }
+        resp = client.post("/api/releases/winfotest2.0/callback", json=payload, headers=admin_auth_header())
+        assert resp.status_code == 201
+        data = resp.get_json()
+        assert data["status"] == "recorded"
+        assert data["release"]["version"] == "1.4.8"
+
+
+def test_api_release_history(client):
+    """GET /api/releases/<app>/history returns past release events."""
+    with patch("app.database.list_release_history") as mock_list:
+        mock_list.return_value = [
+            {
+                "id": 1,
+                "app_name": "winfotest2.0",
+                "version": "1.4.8",
+                "environment": "DEV",
+                "status": "success",
+                "image": "ghcr.io/winfosolutions/winfotest-backend:1.4.8",
+                "image_digest": "sha256:abcdef",
+                "deployed_at": "2026-09-09T10:00:00Z",
+            }
+        ]
+        resp = client.get("/api/releases/winfotest2.0/history", headers=admin_auth_header())
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert len(data["history"]) == 1
+        assert data["history"][0]["version"] == "1.4.8"
+
+
+def test_api_release_dispatch_workflow(client):
+    """POST /api/releases/<app>/dispatch triggers GitHub workflow_dispatch."""
+    with patch("app.database.get_release_application") as mock_get_app, \
+         patch("app.database.audit") as mock_audit, \
+         patch("requests.post") as mock_post:
+        
+        mock_get_app.return_value = {
+            "app_name": "winfotest2.0",
+            "source_repo": "winfosolutions/winfotest2.0",
+            "deploy_repo": "winfosolutions/winfotest-deploy",
+            "is_active": True,
+        }
+
+        mock_resp = mock_post.return_value
+        mock_resp.status_code = 204
+        mock_resp.text = ""
+
+        payload = {
+            "action_type": "promote",
+            "environment": "DEV",
+            "target_environment": "TST",
+            "service": "all",
+            "version": "1.4.8",
+        }
+        resp = client.post("/api/releases/winfotest2.0/dispatch", json=payload, headers=admin_auth_header())
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["status"] == "dispatched"
+        assert data["inputs"]["action_type"] == "promote"
+        assert data["inputs"]["target_environment"] == "TST"
+
+
+
 

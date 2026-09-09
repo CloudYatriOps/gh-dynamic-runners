@@ -17,6 +17,7 @@ import base64
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from enum import Enum
@@ -597,11 +598,16 @@ class KubernetesReleaseProvider:
                     pass
 
             # Extract service and image tag if mentioned in commit message
-            # e.g. "gitops(dev): update execution image tag to <commit-sha>"
+            # e.g. "gitops(dev): update execution image tag to 1.5.3" or "<commit-sha>"
             import re
-            m = re.search(r"update\s+([a-zA-Z0-9_-]+)\s+image\s+tag\s+to\s+([a-zA-Z0-9_-]+)", msg, re.IGNORECASE)
+            m = re.search(r"update\s+([a-zA-Z0-9_-]+)\s+image\s+tag\s+to\s+([a-zA-Z0-9_.-]+)", msg, re.IGNORECASE)
             service_name = m.group(1) if m else ""
-            tag_ref = m.group(2)[:7] if m else c_sha
+            raw_tag = m.group(2) if m else ""
+            if raw_tag:
+                # If SemVer format (e.g. 1.5.3 or v1.5.3), preserve full tag; else short sha
+                tag_ref = raw_tag if re.match(r"^v?\d+\.\d+\.\d+", raw_tag) else raw_tag[:7]
+            else:
+                tag_ref = c_sha
 
             # Check if this commit can be grouped into an existing event for the same env within 15 minutes
             grouped = False
@@ -697,6 +703,7 @@ class KubernetesReleaseProvider:
                     "k8s_namespace": da.get("k8s_namespace") or "wt-os",
                     "credential_name": da.get("credential_name") or "kube",
                     "gitops_file_pattern": da.get("gitops_file_pattern") or "_env/{env}.yaml",
+                    "current_version": da.get("current_version") or "",
                 })
         else:
             apps_to_process.append({
@@ -708,6 +715,7 @@ class KubernetesReleaseProvider:
                 "k8s_namespace": self._config.k8s_namespace or "wt-os",
                 "credential_name": "kube",
                 "gitops_file_pattern": "_env/{env}.yaml",
+                "current_version": "1.4.7",
             })
 
         all_apps_data: List[ApplicationRelease] = []
@@ -875,14 +883,24 @@ class KubernetesReleaseProvider:
                 needs_attention_list.append({"application": app_name, "reasons": app_attention_reasons})
                 all_attention_reasons.extend(app_attention_reasons)
 
+            # Determine human release version (Authoritative SemVer takes precedence over Git SHA)
+            auth_ver = app_info.get("current_version", "")
+            if auth_ver and re.match(r"^\d+\.\d+\.\d+$", auth_ver):
+                final_latest_version = auth_ver
+            elif lead_sha and lead_sha != "unavailable":
+                final_latest_version = lead_sha[:7]
+            else:
+                final_latest_version = "latest"
+
             app = ApplicationRelease(
                 application=app_name,
-                latest_version=lead_sha[:7] if (lead_sha and lead_sha != "unavailable") else "latest",
+                latest_version=final_latest_version,
                 latest_revision=lead_sha,
                 latest_artifacts={
                     "git_repo": app_info["source_repo"],
                     "git_revision": lead_sha,
                     "image": env_images.get(lead_stage, ""),
+                    "version": final_latest_version,
                 },
                 stages=stages_data,
                 needs_attention=len(app_attention_reasons) > 0,

@@ -16,7 +16,7 @@ import secrets
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
@@ -299,6 +299,38 @@ MIGRATIONS: List[tuple] = [
     INSERT INTO release_applications (app_name, display_name, source_repo, deploy_repo, environments, k8s_namespace, credential_name, gitops_file_pattern, is_active, updated_at)
     VALUES ('winfotest2.0', 'WinfoTest Platform 2.0', 'WinfoSolutions/winfotest2.0', 'WinfoSolutions/winfotest-deploy', '["DEV", "TST", "UAT"]'::jsonb, 'wt-os', 'kube', '_env/{env}.yaml', TRUE, now())
     ON CONFLICT (app_name) DO NOTHING;
+    """),
+    (14, "authoritative semantic releases, optimistic lock version state, and deployment history", """
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS current_version TEXT NOT NULL DEFAULT '1.4.7';
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS current_version_int BIGINT NOT NULL DEFAULT 1004007;
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS previous_version TEXT;
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS last_release_sha TEXT;
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS last_release_pr INTEGER;
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS last_release_type TEXT;
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS last_release_source TEXT;
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS last_released_at TIMESTAMPTZ;
+
+    CREATE TABLE IF NOT EXISTS release_history (
+        id                  BIGSERIAL PRIMARY KEY,
+        app_name            TEXT NOT NULL,
+        version             TEXT NOT NULL,
+        previous_version    TEXT,
+        change_type         TEXT NOT NULL,
+        change_source       TEXT,
+        git_sha             TEXT NOT NULL,
+        pr_number           INTEGER,
+        image               TEXT,
+        image_digest        TEXT,
+        environment         TEXT NOT NULL DEFAULT 'DEV',
+        deployment_status   TEXT NOT NULL DEFAULT 'DEPLOYED',
+        workflow_run        TEXT,
+        actor               TEXT,
+        released_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+        CONSTRAINT fk_release_history_app FOREIGN KEY (app_name) REFERENCES release_applications(app_name) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS release_history_app_ver_idx ON release_history (app_name, version);
+    CREATE INDEX IF NOT EXISTS release_history_released_at_idx ON release_history (released_at DESC);
+    CREATE INDEX IF NOT EXISTS release_history_app_env_idx ON release_history (app_name, environment);
     """),
 ]
 
@@ -1242,18 +1274,23 @@ def delete_runner_profile(name: str) -> bool:
 # --------------------------------------------------------------------------
 
 
-def list_release_applications() -> List[Dict]:
+def list_release_applications(active_only: bool = False) -> List[Dict]:
     if not available():
         return []
     try:
         with cursor() as cur:
-            cur.execute("""
+            query = """
                 SELECT id, app_name, display_name, source_repo, deploy_repo,
                        environments, k8s_namespace, credential_name, gitops_file_pattern,
-                       is_active, created_at, updated_at
+                       is_active, current_version, previous_version, last_release_sha,
+                       last_release_pr, last_release_type, last_release_source,
+                       last_released_at, created_at, updated_at
                 FROM release_applications
-                ORDER BY id ASC
-            """)
+            """
+            if active_only:
+                query += " WHERE is_active = TRUE"
+            query += " ORDER BY id ASC"
+            cur.execute(query)
             rows = []
             for r in cur.fetchall():
                 row = dict(r)
@@ -1263,6 +1300,8 @@ def list_release_applications() -> List[Dict]:
                     except Exception:
                         row["environments"] = ["DEV", "TST", "UAT"]
                 row["is_active"] = bool(row.get("is_active", True))
+                if not row.get("current_version"):
+                    row["current_version"] = "1.4.7"
                 rows.append(row)
             return rows
     except Exception:
@@ -1278,7 +1317,9 @@ def get_release_application(app_name: str) -> Optional[Dict]:
             cur.execute("""
                 SELECT id, app_name, display_name, source_repo, deploy_repo,
                        environments, k8s_namespace, credential_name, gitops_file_pattern,
-                       is_active, created_at, updated_at
+                       is_active, current_version, previous_version, last_release_sha,
+                       last_release_pr, last_release_type, last_release_source,
+                       last_released_at, created_at, updated_at
                 FROM release_applications
                 WHERE app_name = %s
             """, (app_name,))
@@ -1292,6 +1333,8 @@ def get_release_application(app_name: str) -> Optional[Dict]:
                 except Exception:
                     row["environments"] = ["DEV", "TST", "UAT"]
             row["is_active"] = bool(row.get("is_active", True))
+            if not row.get("current_version"):
+                row["current_version"] = "1.4.7"
             return row
     except Exception:
         logger.exception("get_release_application_failed", extra={"component": "database"})
@@ -1308,36 +1351,69 @@ def upsert_release_application(
     credential_name: str = "kube",
     gitops_file_pattern: str = "_env/{env}.yaml",
     is_active: bool = True,
+    current_version: Optional[str] = None,
 ) -> None:
     if not available() or not app_name:
         return
     envs = environments or ["DEV", "TST", "UAT"]
     with cursor(commit=True) as cur:
-        cur.execute(
-            """
-            INSERT INTO release_applications (
-                app_name, display_name, source_repo, deploy_repo,
-                environments, k8s_namespace, credential_name, gitops_file_pattern,
-                is_active, updated_at
+        if current_version:
+            import re
+            m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", current_version.strip())
+            c_int = (int(m.group(1)) * 1000000 + int(m.group(2)) * 1000 + int(m.group(3))) if m else 0
+            cur.execute(
+                """
+                INSERT INTO release_applications (
+                    app_name, display_name, source_repo, deploy_repo,
+                    environments, k8s_namespace, credential_name, gitops_file_pattern,
+                    is_active, current_version, current_version_int, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, now())
+                ON CONFLICT (app_name) DO UPDATE SET
+                    display_name = EXCLUDED.display_name,
+                    source_repo = EXCLUDED.source_repo,
+                    deploy_repo = EXCLUDED.deploy_repo,
+                    environments = EXCLUDED.environments,
+                    k8s_namespace = EXCLUDED.k8s_namespace,
+                    credential_name = EXCLUDED.credential_name,
+                    gitops_file_pattern = EXCLUDED.gitops_file_pattern,
+                    is_active = EXCLUDED.is_active,
+                    current_version = EXCLUDED.current_version,
+                    current_version_int = EXCLUDED.current_version_int,
+                    updated_at = now()
+                """,
+                (
+                    app_name, display_name or app_name, source_repo, deploy_repo,
+                    json.dumps(envs), k8s_namespace, credential_name,
+                    gitops_file_pattern, is_active, current_version.strip(), c_int,
+                ),
             )
-            VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, now())
-            ON CONFLICT (app_name) DO UPDATE SET
-                display_name = EXCLUDED.display_name,
-                source_repo = EXCLUDED.source_repo,
-                deploy_repo = EXCLUDED.deploy_repo,
-                environments = EXCLUDED.environments,
-                k8s_namespace = EXCLUDED.k8s_namespace,
-                credential_name = EXCLUDED.credential_name,
-                gitops_file_pattern = EXCLUDED.gitops_file_pattern,
-                is_active = EXCLUDED.is_active,
-                updated_at = now()
-            """,
-            (
-                app_name, display_name or app_name, source_repo, deploy_repo,
-                json.dumps(envs), k8s_namespace, credential_name,
-                gitops_file_pattern, is_active,
-            ),
-        )
+        else:
+            cur.execute(
+                """
+                INSERT INTO release_applications (
+                    app_name, display_name, source_repo, deploy_repo,
+                    environments, k8s_namespace, credential_name, gitops_file_pattern,
+                    is_active, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, now())
+                ON CONFLICT (app_name) DO UPDATE SET
+                    display_name = EXCLUDED.display_name,
+                    source_repo = EXCLUDED.source_repo,
+                    deploy_repo = EXCLUDED.deploy_repo,
+                    environments = EXCLUDED.environments,
+                    k8s_namespace = EXCLUDED.k8s_namespace,
+                    credential_name = EXCLUDED.credential_name,
+                    gitops_file_pattern = EXCLUDED.gitops_file_pattern,
+                    is_active = EXCLUDED.is_active,
+                    updated_at = now()
+                """,
+                (
+                    app_name, display_name or app_name, source_repo, deploy_repo,
+                    json.dumps(envs), k8s_namespace, credential_name,
+                    gitops_file_pattern, is_active,
+                ),
+            )
 
 
 def delete_release_application(app_name: str) -> bool:
@@ -1346,5 +1422,171 @@ def delete_release_application(app_name: str) -> bool:
     with cursor(commit=True) as cur:
         cur.execute("DELETE FROM release_applications WHERE app_name = %s", (app_name,))
         return (cur.rowcount or 0) > 0
+
+
+def claim_next_version(
+    app_name: str,
+    expected_previous_version: str,
+    next_version: str,
+    change_type: str = "PATCH",
+    change_source: str = "conventional_commit",
+    git_sha: str = "",
+    pr_number: Optional[int] = None,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Atomic compare-and-swap (optimistic locking) to claim next semantic version.
+    
+    Prevents race conditions when concurrent PR workflows execute at the same time.
+    Returns:
+        (success: bool, current_authoritative_version: str, details: dict)
+    """
+    if not available():
+        return False, "", {"error": "database_not_available"}
+
+    import re
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", next_version.strip())
+    if not m:
+        return False, "", {"error": "invalid_semver_format", "version": next_version}
+    next_int = int(m.group(1)) * 1000000 + int(m.group(2)) * 1000 + int(m.group(3))
+
+    with cursor(commit=True) as cur:
+        # Check current record with FOR UPDATE
+        cur.execute("""
+            SELECT current_version, current_version_int
+            FROM release_applications
+            WHERE app_name = %s
+            FOR UPDATE
+        """, (app_name,))
+        row = cur.fetchone()
+        if not row:
+            return False, "", {"error": "application_not_found", "app_name": app_name}
+
+        current_ver = row["current_version"]
+        if expected_previous_version and current_ver != expected_previous_version:
+            # Optimistic lock conflict: another workflow claimed a version in between
+            return False, current_ver, {
+                "error": "version_conflict",
+                "message": f"Expected version {expected_previous_version} but current authoritative version is {current_ver}",
+                "authoritative_current_version": current_ver,
+            }
+
+        # Perform atomic update
+        cur.execute("""
+            UPDATE release_applications
+            SET previous_version = current_version,
+                current_version = %s,
+                current_version_int = %s,
+                last_release_sha = %s,
+                last_release_pr = %s,
+                last_release_type = %s,
+                last_release_source = %s,
+                last_released_at = now(),
+                updated_at = now()
+            WHERE app_name = %s
+        """, (
+            next_version.strip(),
+            next_int,
+            git_sha,
+            pr_number,
+            change_type,
+            change_source,
+            app_name,
+        ))
+
+        return True, next_version.strip(), {
+            "status": "claimed",
+            "previous_version": current_ver,
+            "current_version": next_version.strip(),
+            "change_type": change_type,
+            "change_source": change_source,
+        }
+
+
+def record_release_deployment(
+    app_name: str,
+    version: str,
+    previous_version: str = "",
+    change_type: str = "PATCH",
+    change_source: str = "",
+    git_sha: str = "",
+    pr_number: Optional[int] = None,
+    image: str = "",
+    image_digest: str = "",
+    environment: str = "DEV",
+    deployment_status: str = "DEPLOYED",
+    workflow_run: str = "",
+    actor: str = "",
+) -> Dict[str, Any]:
+    """Records a release deployment event in release_history and updates audit log."""
+    if not available():
+        return {"status": "skipped", "reason": "database_not_available"}
+
+    with cursor(commit=True) as cur:
+        cur.execute("""
+            INSERT INTO release_history (
+                app_name, version, previous_version, change_type, change_source,
+                git_sha, pr_number, image, image_digest, environment,
+                deployment_status, workflow_run, actor, released_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+            RETURNING id, released_at
+        """, (
+            app_name, version, previous_version, change_type, change_source,
+            git_sha, pr_number, image, image_digest, environment.upper(),
+            deployment_status.upper(), workflow_run, actor,
+        ))
+        row = cur.fetchone()
+        record_id = row["id"] if row else None
+        released_at = row["released_at"].isoformat() if row and row.get("released_at") else ""
+
+    audit(
+        actor=actor or "github-actions",
+        action="release_deployed",
+        target=f"{app_name}:{version}@{environment.upper()}",
+        detail={
+            "app_name": app_name,
+            "version": version,
+            "environment": environment.upper(),
+            "image": image,
+            "digest": image_digest,
+            "status": deployment_status.upper(),
+            "workflow_run": workflow_run,
+        },
+    )
+
+    return {
+        "id": record_id,
+        "app_name": app_name,
+        "version": version,
+        "environment": environment.upper(),
+        "status": deployment_status.upper(),
+        "released_at": released_at,
+    }
+
+
+def list_release_history(app_name: str, limit: int = 50) -> List[Dict[str, Any]]:
+    """Retrieve historical deployment records for an application."""
+    if not available() or not app_name:
+        return []
+    try:
+        with cursor() as cur:
+            cur.execute("""
+                SELECT id, app_name, version, previous_version, change_type, change_source,
+                       git_sha, pr_number, image, image_digest, environment,
+                       deployment_status, workflow_run, actor, released_at
+                FROM release_history
+                WHERE app_name = %s
+                ORDER BY released_at DESC
+                LIMIT %s
+            """, (app_name, limit))
+            rows = []
+            for r in cur.fetchall():
+                d = dict(r)
+                if d.get("released_at"):
+                    d["released_at"] = d["released_at"].isoformat()
+                rows.append(d)
+            return rows
+    except Exception:
+        logger.exception("list_release_history_failed", extra={"component": "database"})
+        return []
 
 

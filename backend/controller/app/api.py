@@ -13,6 +13,7 @@ import secrets
 from pathlib import Path
 from typing import Callable, Optional, Dict, List, Tuple
 
+import requests
 import yaml
 from docker.errors import DockerException
 from flask import Blueprint, jsonify, request
@@ -1392,17 +1393,23 @@ def put_release_application():
     if not deploy_repo:
         return jsonify({"error": "deploy_repo_required"}), 400
 
-    database.upsert_release_application(
-        app_name=app_name,
-        source_repo=source_repo,
-        deploy_repo=deploy_repo,
-        environments=environments,
-        display_name=display_name,
-        k8s_namespace=k8s_namespace,
-        credential_name=credential_name,
-        gitops_file_pattern=gitops_file_pattern,
-        is_active=is_active,
-    )
+    current_version = str(body.get("current_version", "")).strip() or None
+
+    kwargs = {
+        "app_name": app_name,
+        "source_repo": source_repo,
+        "deploy_repo": deploy_repo,
+        "environments": environments,
+        "display_name": display_name,
+        "k8s_namespace": k8s_namespace,
+        "credential_name": credential_name,
+        "gitops_file_pattern": gitops_file_pattern,
+        "is_active": is_active,
+    }
+    if current_version:
+        kwargs["current_version"] = current_version
+
+    database.upsert_release_application(**kwargs)
     database.audit("admin_api", "release_application_upserted", target=app_name)
     return jsonify({"saved": app_name})
 
@@ -1418,3 +1425,222 @@ def delete_release_application(app_name):
     return jsonify({"deleted": app_name})
 
 
+# --------------------------------------------------------------------------
+# Authoritative SemVer, Release Claiming & Callback Endpoints
+# --------------------------------------------------------------------------
+
+
+@bp.get("/api/releases/<app_name>/version")
+@require_auth
+def get_release_version(app_name):
+    """Authoritative current SemVer owned by GHA backend.
+    
+    Workflows MUST query this endpoint. Fails safely if app is not registered.
+    """
+    app = database.get_release_application(app_name)
+    if not app:
+        return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not configured in GHA authority."}), 404
+
+    current_ver = app.get("current_version") or "1.4.7"
+    import re
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", current_ver)
+    if not m:
+        return jsonify({"error": "invalid_semver", "detail": f"Authoritative version '{current_ver}' is not valid SemVer."}), 500
+
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+    return jsonify({
+        "application": app_name,
+        "current_version": current_ver,
+        "major": major,
+        "minor": minor,
+        "patch": patch,
+        "components": {
+            "major": major,
+            "minor": minor,
+            "patch": patch,
+        },
+        "next_calculated": {
+            "patch": f"{major}.{minor}.{patch + 1}",
+            "minor": f"{major}.{minor + 1}.0",
+            "major": f"{major + 1}.0.0",
+        },
+        "next_previews": {
+            "patch": f"{major}.{minor}.{patch + 1}",
+            "minor": f"{major}.{minor + 1}.0",
+            "major": f"{major + 1}.0.0",
+        },
+        "previous_version": app.get("previous_version"),
+        "last_release_sha": app.get("last_release_sha"),
+        "last_release_pr": app.get("last_release_pr"),
+        "last_release_type": app.get("last_release_type"),
+        "last_released_at": (
+            app.get("last_released_at").isoformat()
+            if hasattr(app.get("last_released_at"), "isoformat")
+            else app.get("last_released_at")
+        ),
+        "environments": app.get("environments", ["DEV", "TST", "UAT"]),
+        "deploy_repo": app.get("deploy_repo"),
+        "source_repo": app.get("source_repo"),
+    })
+
+
+@bp.post("/api/releases/<app_name>/claim-version")
+@require_auth
+def post_claim_version(app_name):
+    """Atomic compare-and-swap claiming of next semantic version.
+    
+    Guarantees concurrency protection against race conditions between multiple PR merges.
+    """
+    body = request.get_json(silent=True) or {}
+    expected_previous_version = str(body.get("expected_previous_version", "")).strip()
+    next_version = str(body.get("next_version", "")).strip()
+    change_type = str(body.get("change_type", "PATCH")).strip().upper()
+    change_source = str(body.get("change_source", "")).strip()
+    git_sha = str(body.get("git_sha", "")).strip()
+    pr_number = body.get("pr_number")
+
+    if not next_version:
+        return jsonify({"error": "next_version_required"}), 400
+
+    import re
+    if not re.match(r"^(\d+)\.(\d+)\.(\d+)$", next_version):
+        return jsonify({"error": "invalid_semver", "detail": f"Version '{next_version}' is not valid SemVer (MAJOR.MINOR.PATCH)."}), 400
+
+    if expected_previous_version:
+        if not re.match(r"^(\d+)\.(\d+)\.(\d+)$", expected_previous_version):
+            return jsonify({"error": "invalid_semver", "detail": f"Expected previous version '{expected_previous_version}' is not valid SemVer."}), 400
+
+    success, current_ver, details = database.claim_next_version(
+        app_name=app_name,
+        expected_previous_version=expected_previous_version,
+        next_version=next_version,
+        change_type=change_type,
+        change_source=change_source,
+        git_sha=git_sha,
+        pr_number=pr_number,
+    )
+
+    if not success:
+        status_code = 409 if details.get("error") == "version_conflict" else 400
+        return jsonify(details), status_code
+
+    actor = getattr(request, "user", {}).get("username", "github-actions")
+    database.audit(actor=actor, action="release_version_claimed", target=f"{app_name}:{next_version}", detail=details)
+    return jsonify(details), 200
+
+
+@bp.post("/api/releases/<app_name>/callback")
+@require_auth
+def post_release_callback(app_name):
+    """GHA release reporting callback after release or deployment step.
+    
+    Updates Release Matrix, Timeline, Version History, and Deployment History.
+    """
+    body = request.get_json(silent=True) or {}
+    version = str(body.get("version", "")).strip()
+    previous_version = str(body.get("previous_version", "")).strip()
+    change_type = str(body.get("change_type", "PATCH")).strip().upper()
+    change_source = str(body.get("change_source", "")).strip()
+    git_sha = str(body.get("git_sha", "")).strip()
+    pr_number = body.get("pr_number")
+    image = str(body.get("image", "")).strip()
+    image_digest = str(body.get("image_digest", "")).strip()
+    environment = str(body.get("environment", "DEV")).strip().upper()
+    deployment_status = str(body.get("deployment_status", "DEPLOYED")).strip().upper()
+    workflow_run = str(body.get("workflow_run", "")).strip()
+    actor = getattr(request, "user", {}).get("username", "github-actions")
+
+    if not version:
+        return jsonify({"error": "version_required"}), 400
+
+    record = database.record_release_deployment(
+        app_name=app_name,
+        version=version,
+        previous_version=previous_version,
+        change_type=change_type,
+        change_source=change_source,
+        git_sha=git_sha,
+        pr_number=pr_number,
+        image=image,
+        image_digest=image_digest,
+        environment=environment,
+        deployment_status=deployment_status,
+        workflow_run=workflow_run,
+        actor=actor,
+    )
+
+    return jsonify({"status": "recorded", "release": record}), 201
+
+
+@bp.get("/api/releases/<app_name>/history")
+@require_auth
+def get_release_history(app_name):
+    """Retrieve full audit and deployment history for an application."""
+    limit = request.args.get("limit", default=50, type=int)
+    history = database.list_release_history(app_name, limit=limit)
+    return jsonify({"application": app_name, "history": history})
+
+
+@bp.post("/api/releases/<app_name>/dispatch")
+@require_auth
+def post_release_dispatch(app_name):
+    """Trigger release or deployment workflow from GHA UI/Backend via GitHub Actions workflow_dispatch."""
+    app = database.get_release_application(app_name)
+    if not app:
+        return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not configured."}), 404
+
+    body = request.get_json(silent=True) or {}
+    environment = str(body.get("environment", "DEV")).strip().upper()
+    action_type = str(body.get("action_type", "release")).strip().lower()  # release, promote, rollback
+    version = str(body.get("version", "")).strip()
+    target_environment = str(body.get("target_environment", "")).strip().upper()
+    service = str(body.get("service", "all")).strip()
+    customer = str(body.get("customer", "")).strip()
+
+    source_repo = app.get("source_repo")
+    headers = release_management.get_provider()._k8s._github_headers()
+
+    dispatch_inputs = {
+        "action_type": action_type,
+        "environment": environment,
+        "service": service,
+    }
+    if version:
+        dispatch_inputs["version"] = version
+    if target_environment:
+        dispatch_inputs["target_environment"] = target_environment
+    if customer:
+        dispatch_inputs["customer"] = customer
+
+    # Dispatch to semantic-release.yaml workflow
+    url = f"https://api.github.com/repos/{source_repo}/actions/workflows/semantic-release.yaml/dispatches"
+    payload = {
+        "ref": "master",
+        "inputs": dispatch_inputs,
+    }
+
+    try:
+        resp = requests.post(url, headers=headers, json=payload, timeout=15)
+        if resp.status_code in (200, 204):
+            actor = getattr(request, "user", {}).get("username", "admin")
+            database.audit(
+                actor=actor,
+                action="workflow_dispatched",
+                target=f"{app_name}@{environment}",
+                detail=dispatch_inputs,
+            )
+            return jsonify({
+                "status": "dispatched",
+                "application": app_name,
+                "repository": source_repo,
+                "inputs": dispatch_inputs,
+            }), 200
+        else:
+            return jsonify({
+                "error": "dispatch_failed",
+                "status_code": resp.status_code,
+                "response": resp.text,
+            }), resp.status_code
+    except Exception as exc:
+        return jsonify({"error": "dispatch_exception", "detail": str(exc)}), 500
