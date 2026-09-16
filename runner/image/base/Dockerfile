@@ -63,7 +63,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 RUN groupadd -f docker \
- && useradd --uid 10001 --gid $(getent group docker | cut -d: -f3 || echo 10001) --groups docker --create-home --shell /bin/bash runner \
+ && groupadd -g 10001 runner \
+ && useradd --uid 10001 --gid 10001 --groups docker --create-home --shell /bin/bash runner \
  && echo "runner ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers.d/runner \
  && chmod 0440 /etc/sudoers.d/runner
 WORKDIR /home/runner/actions-runner
