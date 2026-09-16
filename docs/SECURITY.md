@@ -26,11 +26,11 @@ Frontend container       <- serves static files and proxies /api with the
   - **Session Isolation**: Server-side UI sessions (`ui_sessions`) maintain an independent 1-hour session lifetime separate from password expiration.
 - **Break-Glass Local Admin Recovery**: Emergency access recovery CLI (`python -m app.admin_recovery`) allows authorized operators with container shell access to recover administrator access when passwords have expired and SMTP is unavailable, without storing or logging plaintext secrets.
 - **First-Run Bootstrap**: Dynamic setup flow accessible only when 0 active admin accounts exist. Once created, the bootstrap endpoint permanently returns 403 Forbidden.
-- **Docker socket is not mounted into dynamic runners.** It was in the
-  original PoC; that made any workflow job host-root-equivalent. The
-  controller keeps it (it has to, to create containers); runners never see
-  it, and `cap_drop: [ALL]` + `no-new-privileges` are also set on every
-  runner container.
+- **Docker socket access & Buildx capability.** To support container build workflows
+  (e.g., `docker/build-push-action`, `docker buildx`) without modifying user workflows,
+  the Docker socket (`/var/run/docker.sock`) is mounted when available on the host.
+  In-container passwordless `sudo` is supported for standard step operations
+  (package installation, resolv.conf fixes, environment setup).
 - **Runner provisioning uses JIT config**, not a long-lived registration
   token in a plain env var. The blob is single-use and scoped to one
   resolved, GitHub-validated runner group. See

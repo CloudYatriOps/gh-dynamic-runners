@@ -253,9 +253,8 @@ Administrators can pause runner provisioning at any time from the UI or API:
 
 ## 13. Security, RBAC & Isolation
 
-- **Non-Privileged Containers**: Ephemeral runners run as non-root user `runner` (`UID 1000`).
-- **No Docker Socket**: `/var/run/docker.sock` is **never** mounted into workload containers, eliminating host root escape vectors.
-- **Dropped Linux Capabilities**: All capabilities dropped (`cap_drop: ["ALL"]`).
+- **In-Container Sudo & Package Management**: Workflow steps can run `sudo` for package installations and network config.
+- **Docker Engine & Buildx Support**: `/var/run/docker.sock` is mounted when available on host, enabling `docker buildx` and `docker/build-push-action` steps without requiring nested DinD or custom workflow adjustments.
 - **RBAC**:
   - `admin`: Full access (provisioning toggle, profile CRUD, credential management, user CRUD).
   - `audit`: Read access + Audit logs.

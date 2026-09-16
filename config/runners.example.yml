@@ -148,7 +148,7 @@ credentials:
   docker:
     source: ${HOST_HOME}/.docker
     target: /home/runner/.docker
-    mode: ro
+    mode: rw
   argocd:
     source: ${HOST_HOME}/.config/argocd
     target: /home/runner/.config/argocd

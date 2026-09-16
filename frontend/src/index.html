@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2.2.0">
 </head>
 <body>
 
@@ -360,6 +360,11 @@
           <input id="rel-app-modal-pat" name="gitops_file_pattern" value="_env/{env}.yaml">
         </div>
       </div>
+      <div class="field-group">
+        <label for="rel-app-modal-custs">Customer Overlays / Tenants per Environment (JSON)</label>
+        <textarea id="rel-app-modal-custs" name="environment_customers" rows="2" style="font-family:var(--mono); font-size:0.75rem;" placeholder='{"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}'></textarea>
+        <p class="muted small">Define customer tenant overlays for each environment (e.g. DEV has dev2, dev3; UAT has qa, demo).</p>
+      </div>
       <div id="release-app-modal-msg" class="msg"></div>
       <div class="modal-actions">
         <button type="button" id="release-app-modal-cancel" class="ghost">Cancel</button>
@@ -544,7 +549,11 @@
       </button>
       <button role="tab" data-view="releases">
         <span class="nav-icon">🚀</span>
-        <span>Release Management</span>
+        <span>Releases</span>
+      </button>
+      <button role="tab" data-view="applications">
+        <span class="nav-icon">📦</span>
+        <span>Applications</span>
       </button>
       <button role="tab" data-view="config">
         <span class="nav-icon">⚙️</span>
@@ -591,8 +600,17 @@
 
   <div class="main-col">
     <header class="topbar">
-      <div class="topbar-title">
-        <h1 id="page-title">Dashboard</h1>
+      <div class="topbar-left">
+        <div class="topbar-breadcrumbs" id="topbar-breadcrumbs">
+          <span class="crumb-root">Platform</span>
+          <span class="crumb-separator">/</span>
+          <span class="crumb-current" id="crumb-current">Dashboard</span>
+        </div>
+        <button type="button" class="topbar-search-trigger" id="global-search-btn" title="Global search & commands (Ctrl+K)">
+          <span class="search-trigger-icon">🔍</span>
+          <span class="search-trigger-placeholder">Search apps, releases, runners, docs…</span>
+          <kbd class="shortcut-kbd">⌘K</kbd>
+        </button>
       </div>
       
       <div class="topbar-actions">
@@ -637,6 +655,378 @@
   <div id="drawer-body"></div>
 </div>
 
-<script src="app.js"></script>
+<!-- Global Command Palette Modal (Ctrl/Cmd + K) -->
+<div id="command-palette-modal" class="modal command-palette-modal" hidden>
+  <div class="modal-card command-palette-card">
+    <div class="command-palette-header">
+      <span class="command-palette-search-icon">🔍</span>
+      <input id="command-palette-input" class="command-palette-input" type="search" placeholder="Type a command, application, runner, or view… (Esc to close)" autocomplete="off" spellcheck="false">
+      <kbd class="shortcut-kbd">ESC</kbd>
+    </div>
+    <div id="command-palette-results" class="command-palette-results" role="listbox">
+      <!-- Populated dynamically -->
+    </div>
+    <div class="command-palette-footer">
+      <div class="palette-tips">
+        <span><kbd>↑</kbd><kbd>↓</kbd> to navigate</span>
+        <span><kbd>↵</kbd> to select</span>
+        <span><kbd>ESC</kbd> to close</span>
+      </div>
+      <div class="palette-stats">
+        <span id="palette-item-count">Platform Command Engine</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Application Onboarding & Auto-Discovery Wizard Modal -->
+<div id="app-wizard-modal" class="modal app-wizard-modal" hidden>
+  <div class="modal-card modal-lg wizard-card">
+    <div class="modal-head">
+      <div>
+        <h3 id="app-wizard-title">Deploy New Application · GitOps Onboarding Wizard</h3>
+        <p class="muted small" style="margin:0.25rem 0 0;">Zero-hardcode continuous delivery setup with GitHub &amp; Kubernetes auto-discovery.</p>
+      </div>
+      <button type="button" class="icon-btn-close" id="app-wizard-close" aria-label="Close modal">&times;</button>
+    </div>
+
+    <!-- Wizard Stepper Indicator -->
+    <div class="wizard-stepper">
+      <div class="wizard-step-indicator active" data-step="1">
+        <span class="step-num">1</span>
+        <span class="step-label">Identity</span>
+      </div>
+      <div class="wizard-step-line"></div>
+      <div class="wizard-step-indicator" data-step="2">
+        <span class="step-num">2</span>
+        <span class="step-label">Repositories</span>
+      </div>
+      <div class="wizard-step-line"></div>
+      <div class="wizard-step-indicator" data-step="3">
+        <span class="step-num">3</span>
+        <span class="step-label">Discovery</span>
+      </div>
+      <div class="wizard-step-line"></div>
+      <div class="wizard-step-indicator" data-step="4">
+        <span class="step-num">4</span>
+        <span class="step-label">Verification &amp; Ingress</span>
+      </div>
+      <div class="wizard-step-line"></div>
+      <div class="wizard-step-indicator" data-step="5">
+        <span class="step-num">5</span>
+        <span class="step-label">Activate</span>
+      </div>
+    </div>
+
+    <!-- Wizard Body -->
+    <form id="app-wizard-form">
+      <!-- Step 1: Application Identity -->
+      <div class="wizard-step-pane" id="wizard-pane-1">
+        <div class="wizard-pane-desc">
+          <h4>Application Identity &amp; Classification</h4>
+          <p class="muted small">Define canonical identifiers for your service. This establishes the scope in the Dynamic Runner and Release Management dashboard.</p>
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="wiz-app-name">Application Identifier (slug)</label>
+            <input id="wiz-app-name" name="app_name" placeholder="payment-service or winfotest2.0" required pattern="^[a-zA-Z0-9_.-]+$" autofocus>
+            <p class="muted small">URL-safe unique identifier used across API queries and runner telemetry.</p>
+          </div>
+          <div class="field-group">
+            <label for="wiz-display-name">Display Name (Human Friendly)</label>
+            <input id="wiz-display-name" name="display_name" placeholder="Payment Gateway &amp; Billing API">
+            <p class="muted small">Displayed on executive release matrix and audit reports.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 2: Repositories -->
+      <div class="wizard-step-pane" id="wizard-pane-2" hidden>
+        <div class="wizard-pane-desc">
+          <h4>Source Code &amp; GitOps Repositories</h4>
+          <p class="muted small">Provide the GitHub repositories containing the application code and deployment manifests.</p>
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="wiz-source-repo">Source Repository (org/repo)</label>
+            <input id="wiz-source-repo" name="source_repo" placeholder="WinfoSolutions/payment-service" required>
+            <p class="muted small">Where application code, PRs, and image build tags originate.</p>
+          </div>
+          <div class="field-group">
+            <label for="wiz-deploy-repo">GitOps Deploy Repository (org/repo)</label>
+            <input id="wiz-deploy-repo" name="deploy_repo" placeholder="WinfoSolutions/payment-deploy" required>
+            <p class="muted small">Where Kubernetes / Kustomize / Helm environment values reside.</p>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="wiz-manifest-pat">Manifest File Pattern</label>
+            <input id="wiz-manifest-pat" name="gitops_file_pattern" value="_env/{env}.yaml" required>
+            <p class="muted small">e.g. <code>_env/{env}.yaml</code>, <code>envs/{env}/values.yaml</code>, or <code>deploy/{env}.yaml</code></p>
+          </div>
+          <div class="field-group">
+            <label for="wiz-cred-name">Cluster Kubeconfig Credential Name</label>
+            <input id="wiz-cred-name" name="credential_name" value="kube" required>
+            <p class="muted small">Configured credential mount for live cluster ingress querying.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 3: Run Auto-Discovery -->
+      <div class="wizard-step-pane" id="wizard-pane-3" hidden>
+        <div class="wizard-pane-desc">
+          <h4>Live GitHub &amp; Kubernetes Auto-Discovery</h4>
+          <p class="muted small">Click below to query repositories via GitHub App API and scan your cluster namespace for live routing.</p>
+        </div>
+        <div style="text-align:center; padding:1.5rem 0;">
+          <button type="button" class="btn btn-primary" id="wiz-btn-run-discovery" style="padding:0.75rem 1.75rem; font-size:0.95rem;">
+            ⚡ Run Auto-Discovery Engine
+          </button>
+        </div>
+        <div id="wiz-discovery-status" style="margin-top:0.5rem;"></div>
+      </div>
+
+      <!-- Step 4: Verification & Ingress Confirmation -->
+      <div class="wizard-step-pane" id="wizard-pane-4" hidden>
+        <div class="wizard-pane-desc">
+          <h4>Discovered Pipeline, Environments &amp; Ingress Hosts</h4>
+          <p class="muted small">Verify the environments and ingress hostnames detected automatically from your GitOps manifests and cluster.</p>
+        </div>
+        <div class="form-grid-2">
+          <div class="field-group">
+            <label for="wiz-discovered-envs">Promotion Environments (Stages in Order)</label>
+            <input id="wiz-discovered-envs" name="environments" placeholder="DEV, TST, UAT, PRD" required>
+            <p class="muted small">Promotion progression pipeline stages.</p>
+          </div>
+          <div class="field-group">
+            <label for="wiz-k8s-ns">Target Kubernetes Namespace</label>
+            <input id="wiz-k8s-ns" name="k8s_namespace" value="wt-os" required>
+            <p class="muted small">Namespace inspected for live ingress &amp; service workloads.</p>
+          </div>
+        </div>
+        <div id="wiz-discovery-details-table" style="margin-top:1rem;"></div>
+      </div>
+
+      <!-- Step 5: Activation Summary -->
+      <div class="wizard-step-pane" id="wizard-pane-5" hidden>
+        <div class="wizard-pane-desc">
+          <h4>Review &amp; Activate Continuous Delivery</h4>
+          <p class="muted small">Confirm configuration before enabling this application in the release control plane.</p>
+        </div>
+        <div id="wiz-summary-review" class="card" style="padding:1rem; background:rgba(255,255,255,0.03); margin-bottom:1rem;"></div>
+        <div class="field-group">
+          <label class="radio-label">
+            <input type="checkbox" id="wiz-activate-now" checked>
+            Activate application immediately in release matrix and dynamic runners
+          </label>
+        </div>
+      </div>
+
+      <div id="app-wizard-msg" class="msg"></div>
+
+      <div class="modal-actions wizard-actions">
+        <button type="button" id="wiz-btn-cancel" class="ghost">Cancel</button>
+        <div style="display:flex; gap:0.5rem;">
+          <button type="button" id="wiz-btn-prev" class="ghost" hidden>← Previous</button>
+          <button type="button" id="wiz-btn-next" class="primary">Next Step →</button>
+          <button type="submit" id="wiz-btn-submit" class="primary" hidden>🚀 Save &amp; Activate Application</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Deploy / Promote Release Modal -->
+<div id="deploy-modal" class="modal" hidden>
+  <div class="modal-card modal-lg">
+    <div class="modal-head">
+      <div style="display:flex; align-items:center; gap:0.6rem;">
+        <span style="font-size:1.4rem;">🚀</span>
+        <div>
+          <h3 id="deploy-modal-title" style="margin:0;">Trigger Deployment</h3>
+          <p class="muted small" id="deploy-modal-subtitle" style="margin:0;">Authoritative GitHub Actions &amp; GitOps Deployment</p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn-close" id="deploy-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+
+    <form id="deploy-form">
+      <input type="hidden" id="deploy-app-name" name="app_name">
+      <input type="hidden" id="deploy-action-type" name="action_type" value="deploy">
+
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="deploy-version">Release Version (SemVer)</label>
+          <select id="deploy-version" name="version" required>
+            <!-- Populated dynamically -->
+          </select>
+          <p class="muted small">Authoritative immutable release artifact.</p>
+        </div>
+        <div class="field-group">
+          <label for="deploy-environment">Target Environment</label>
+          <select id="deploy-environment" name="environment" required>
+            <option value="DEV">DEV (Leading / Development)</option>
+            <option value="TST">TST (Integration / Testing)</option>
+            <option value="UAT">UAT (Staging / User Acceptance)</option>
+            <option value="PRD">PRD (Production)</option>
+          </select>
+          <p class="muted small">Progression environment target.</p>
+        </div>
+      </div>
+
+      <div class="field-group" id="deploy-customer-group">
+        <label for="deploy-customer">Target Customer / Tenant Overlay</label>
+        <div style="display:flex; gap:0.5rem;">
+          <select id="deploy-customer-select" style="flex:1;">
+            <option value="">Default Environment Application</option>
+          </select>
+          <input id="deploy-customer" name="customer" placeholder="or custom overlay (e.g. dev2, dev3, qa)" style="flex:1;">
+        </div>
+        <p class="muted small">Select an existing customer tenant within the target environment or type a custom tenant overlay.</p>
+      </div>
+
+      <!-- Immutable Artifact Review Box -->
+      <div id="deploy-artifact-preview" class="card" style="padding:1rem; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); margin-bottom:1rem; border-radius:var(--radius-md);">
+        <div style="font-size:0.75rem; text-transform:uppercase; font-weight:700; color:var(--text-muted); margin-bottom:0.5rem;">Immutable Container Artifact</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+          <div>
+            <div class="mono font-bold" id="deploy-preview-image" style="color:var(--accent);">ghcr.io/winfosolutions/winfotest:1.5.3</div>
+            <div class="mono small muted" id="deploy-preview-digest">sha256:0d54a2e8bc1a...</div>
+          </div>
+          <span class="pill pill-ok">Verified Immutable</span>
+        </div>
+      </div>
+
+      <div id="deploy-modal-msg" class="msg"></div>
+
+      <div class="modal-actions">
+        <button type="button" id="deploy-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary" id="deploy-modal-submit-btn">🚀 Dispatch Deployment</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Add Customer Tenant Modal -->
+<div id="add-customer-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <div style="display:flex; align-items:center; gap:0.6rem;">
+        <span style="font-size:1.3rem;">🏢</span>
+        <div>
+          <h3 id="add-customer-modal-title" style="margin:0;">Add Customer Tenant</h3>
+          <p class="muted small" style="margin:0;">Register customer application overlay within an environment</p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn-close" id="add-customer-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+
+    <form id="add-customer-form">
+      <input type="hidden" id="add-cust-app-name" name="app_name">
+      <div class="field-group">
+        <label for="add-cust-env">Target Environment</label>
+        <select id="add-cust-env" name="environment" required>
+          <option value="DEV">DEV (e.g. dev2, dev3)</option>
+          <option value="UAT">UAT (e.g. qa, demo)</option>
+          <option value="TST">TST</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label for="add-cust-name">Customer Tenant Identifier</label>
+        <input id="add-cust-name" name="customer" placeholder="e.g. dev3, qa, demo, tenant1" required pattern="^[a-zA-Z0-9_-]+$" autofocus>
+        <p class="muted small">URL-safe customer or overlay identifier within this environment.</p>
+      </div>
+      <div id="add-customer-modal-msg" class="msg"></div>
+      <div class="modal-actions">
+        <button type="button" id="add-customer-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="primary">Add Customer</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Rollback Release Modal -->
+<div id="rollback-modal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <div style="display:flex; align-items:center; gap:0.6rem;">
+        <span style="font-size:1.4rem;">↺</span>
+        <div>
+          <h3 id="rollback-modal-title" style="margin:0;">Rollback Environment</h3>
+          <p class="muted small" id="rollback-modal-subtitle" style="margin:0;">Revert to a previously validated immutable release artifact</p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn-close" id="rollback-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+
+    <form id="rollback-form">
+      <input type="hidden" id="rollback-app-name" name="app_name">
+
+      <div class="field-group">
+        <label for="rollback-environment">Target Environment to Roll Back</label>
+        <select id="rollback-environment" name="environment" required>
+          <option value="DEV">DEV</option>
+          <option value="TST">TST</option>
+          <option value="UAT">UAT</option>
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label for="rollback-target-version">Rollback Target Version (Immutable)</label>
+        <select id="rollback-target-version" name="target_version" required>
+          <!-- Populated dynamically -->
+        </select>
+        <p class="muted small">Select the prior stable version. Will not rebuild container images.</p>
+      </div>
+
+      <div class="alert-box alert-warn" style="margin-bottom:1rem; font-size:0.8rem; padding:0.75rem; border-radius:var(--radius-sm); background:rgba(234, 179, 8, 0.1); border:1px solid rgba(234, 179, 8, 0.3);">
+        ⚠️ <strong>Rollback Safety Notice:</strong> The environment will be immediately pointed back to this historical immutable image digest.
+      </div>
+
+      <div id="rollback-modal-msg" class="msg"></div>
+
+      <div class="modal-actions">
+        <button type="button" id="rollback-modal-cancel" class="ghost">Cancel</button>
+        <button type="submit" class="danger" id="rollback-modal-submit-btn">↺ Execute Rollback</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Live Deployment Stepper Modal -->
+<div id="stepper-modal" class="modal" hidden>
+  <div class="modal-card modal-lg">
+    <div class="modal-head">
+      <div style="display:flex; align-items:center; gap:0.6rem;">
+        <span class="status-pulse-dot" id="stepper-status-dot"></span>
+        <div>
+          <h3 id="stepper-modal-title" style="margin:0;">Deployment In Progress</h3>
+          <p class="muted small" id="stepper-modal-subtitle" style="margin:0;">Live GHA &amp; GitOps Progress Stepper</p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn-close" id="stepper-modal-close" aria-label="Close modal">&times;</button>
+    </div>
+
+    <!-- Stepper Visual Progress -->
+    <div class="live-stepper-wrap" id="stepper-steps-list">
+      <!-- Populated dynamically -->
+    </div>
+
+    <!-- Live Execution Logs Drawer -->
+    <div style="margin-top:1.25rem;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem;">
+        <span style="font-size:0.75rem; font-weight:700; text-transform:uppercase; color:var(--text-muted);">Deployment Output Stream</span>
+        <span class="mono small muted" id="stepper-dep-id">ID: —</span>
+      </div>
+      <pre id="stepper-live-logs" class="logs-console" style="max-height:180px; overflow-y:auto; font-size:0.75rem; padding:0.85rem; border-radius:var(--radius-sm); background:rgba(0,0,0,0.45); border:1px solid rgba(255,255,255,0.06);">Connecting to deployment stream...</pre>
+    </div>
+
+    <div class="modal-actions" style="margin-top:1.25rem;">
+      <button type="button" id="stepper-modal-done-btn" class="primary" style="margin-left:auto;">Close</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js?v=2.2.0"></script>
 </body>
 </html>
