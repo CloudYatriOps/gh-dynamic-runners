@@ -85,3 +85,14 @@ def start_background() -> None:
 
 if env_bool("CONTROLLER_START_BACKGROUND", True):
     start_background()
+
+
+if __name__ == "__main__":
+    try:
+        from gunicorn.app.wsgiapp import run
+        import sys
+        sys.argv = ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "8", "--timeout", "30", "--access-logfile", "-", "--error-logfile", "-", "app.main:app"]
+        run()
+    except ImportError:
+        logger.warning("gunicorn_not_available_using_builtin_server", extra={"component": "controller"})
+        app.run(host="0.0.0.0", port=8080, threaded=True)

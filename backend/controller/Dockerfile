@@ -13,4 +13,4 @@ EXPOSE 8080 9090
 # and Docker API), so threads are the right lever. If webhook throughput ever
 # outgrows one worker, move the reaper to its own process and switch
 # prometheus_client to multiprocess mode before raising --workers.
-CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "8", "--timeout", "30", "--access-logfile", "-", "--error-logfile", "-", "app.main:app"]
+CMD ["python", "-m", "app.main"]
