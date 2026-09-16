@@ -1286,7 +1286,7 @@ def test_release_applications_crud(monkeypatch):
     monkeypatch.setattr("app.database.available", lambda: True)
     monkeypatch.setattr("app.database.list_release_applications", lambda: list(fake_db.values()))
     monkeypatch.setattr("app.database.get_release_application", lambda name: fake_db.get(name))
-    def mock_upsert(app_name, source_repo, deploy_repo, environments=None, display_name="", k8s_namespace="wt-os", credential_name="kube", gitops_file_pattern="_env/{env}.yaml", is_active=True):
+    def mock_upsert(app_name, source_repo, deploy_repo, environments=None, display_name="", k8s_namespace="wt-os", credential_name="kube", gitops_file_pattern="_env/{env}.yaml", is_active=True, environment_customers=None):
         fake_db[app_name] = {
             "app_name": app_name,
             "source_repo": source_repo,
@@ -1297,6 +1297,7 @@ def test_release_applications_crud(monkeypatch):
             "credential_name": credential_name,
             "gitops_file_pattern": gitops_file_pattern,
             "is_active": is_active,
+            "environment_customers": environment_customers or {},
         }
     monkeypatch.setattr("app.database.upsert_release_application", mock_upsert)
     def mock_delete(name):

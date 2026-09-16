@@ -273,7 +273,7 @@ MIGRATIONS: List[tuple] = [
         ('aws', '${HOST_HOME}/.aws', '/home/runner/.aws', 'ro', '{"AWS_SHARED_CREDENTIALS_FILE": "/home/runner/.aws/credentials", "AWS_CONFIG_FILE": "/home/runner/.aws/config"}'::jsonb, TRUE, now()),
         ('azure', '${HOST_HOME}/.azure', '/home/runner/.azure', 'rw', '{"AZURE_CONFIG_DIR": "/home/runner/.azure"}'::jsonb, TRUE, now()),
         ('kube', '${HOST_HOME}/.kube', '/home/runner/.kube', 'ro', '{"KUBECONFIG": "/home/runner/.kube/config"}'::jsonb, TRUE, now()),
-        ('docker', '${HOST_HOME}/.docker', '/home/runner/.docker', 'ro', '{}'::jsonb, TRUE, now()),
+        ('docker', '${HOST_HOME}/.docker', '/home/runner/.docker', 'rw', '{}'::jsonb, TRUE, now()),
         ('argocd', '${HOST_HOME}/.config/argocd', '/home/runner/.config/argocd', 'ro', '{}'::jsonb, TRUE, now()),
         ('git', '${HOST_HOME}/.gitconfig', '/home/runner/.gitconfig', 'ro', '{}'::jsonb, TRUE, now())
     ON CONFLICT (name) DO UPDATE SET
@@ -391,6 +391,17 @@ MIGRATIONS: List[tuple] = [
         now() - INTERVAL '3 days', now() - INTERVAL '2 days 23 hours 55 minutes'
     )
     ON CONFLICT (deployment_id) DO NOTHING;
+    """),
+    (15, "set docker credential mount mode to rw to allow docker login and credential saving", """
+    UPDATE credential_configs
+    SET mode = 'rw', updated_at = now()
+    WHERE name = 'docker';
+    """),
+    (16, "multi-tenant customer overlays per environment in release applications", """
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS environment_customers JSONB NOT NULL DEFAULT '{"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}'::jsonb;
+    UPDATE release_applications
+    SET environment_customers = '{"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}'::jsonb
+    WHERE app_name = 'winfotest2.0' AND (environment_customers IS NULL OR environment_customers = '{}'::jsonb);
     """),
 ]
 
@@ -1341,7 +1352,7 @@ def list_release_applications() -> List[Dict]:
         with cursor() as cur:
             cur.execute("""
                 SELECT id, app_name, display_name, source_repo, deploy_repo,
-                       environments, k8s_namespace, credential_name, gitops_file_pattern,
+                       environments, environment_customers, k8s_namespace, credential_name, gitops_file_pattern,
                        is_active, created_at, updated_at
                 FROM release_applications
                 ORDER BY id ASC
@@ -1354,6 +1365,13 @@ def list_release_applications() -> List[Dict]:
                         row["environments"] = json.loads(row["environments"])
                     except Exception:
                         row["environments"] = ["DEV", "TST", "UAT"]
+                if isinstance(row.get("environment_customers"), str):
+                    try:
+                        row["environment_customers"] = json.loads(row["environment_customers"])
+                    except Exception:
+                        row["environment_customers"] = {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
+                elif not row.get("environment_customers"):
+                    row["environment_customers"] = {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
                 row["is_active"] = bool(row.get("is_active", True))
                 rows.append(row)
             return rows
@@ -1369,7 +1387,7 @@ def get_release_application(app_name: str) -> Optional[Dict]:
         with cursor() as cur:
             cur.execute("""
                 SELECT id, app_name, display_name, source_repo, deploy_repo,
-                       environments, k8s_namespace, credential_name, gitops_file_pattern,
+                       environments, environment_customers, k8s_namespace, credential_name, gitops_file_pattern,
                        is_active, created_at, updated_at
                 FROM release_applications
                 WHERE app_name = %s
@@ -1383,6 +1401,13 @@ def get_release_application(app_name: str) -> Optional[Dict]:
                     row["environments"] = json.loads(row["environments"])
                 except Exception:
                     row["environments"] = ["DEV", "TST", "UAT"]
+            if isinstance(row.get("environment_customers"), str):
+                try:
+                    row["environment_customers"] = json.loads(row["environment_customers"])
+                except Exception:
+                    row["environment_customers"] = {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
+            elif not row.get("environment_customers"):
+                row["environment_customers"] = {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
             row["is_active"] = bool(row.get("is_active", True))
             return row
     except Exception:
@@ -1400,24 +1425,27 @@ def upsert_release_application(
     credential_name: str = "kube",
     gitops_file_pattern: str = "_env/{env}.yaml",
     is_active: bool = True,
+    environment_customers: Optional[Dict[str, List[str]]] = None,
 ) -> None:
     if not available() or not app_name:
         return
     envs = environments or ["DEV", "TST", "UAT"]
+    env_custs = environment_customers if environment_customers is not None else {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
     with cursor(commit=True) as cur:
         cur.execute(
             """
             INSERT INTO release_applications (
                 app_name, display_name, source_repo, deploy_repo,
-                environments, k8s_namespace, credential_name, gitops_file_pattern,
+                environments, environment_customers, k8s_namespace, credential_name, gitops_file_pattern,
                 is_active, updated_at
             )
-            VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, now())
+            VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, now())
             ON CONFLICT (app_name) DO UPDATE SET
                 display_name = EXCLUDED.display_name,
                 source_repo = EXCLUDED.source_repo,
                 deploy_repo = EXCLUDED.deploy_repo,
                 environments = EXCLUDED.environments,
+                environment_customers = EXCLUDED.environment_customers,
                 k8s_namespace = EXCLUDED.k8s_namespace,
                 credential_name = EXCLUDED.credential_name,
                 gitops_file_pattern = EXCLUDED.gitops_file_pattern,
@@ -1426,7 +1454,7 @@ def upsert_release_application(
             """,
             (
                 app_name, display_name or app_name, source_repo, deploy_repo,
-                json.dumps(envs), k8s_namespace, credential_name,
+                json.dumps(envs), json.dumps(env_custs), k8s_namespace, credential_name,
                 gitops_file_pattern, is_active,
             ),
         )

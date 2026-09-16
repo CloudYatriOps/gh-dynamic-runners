@@ -380,6 +380,12 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
         if cred.available() and safe_exists(cred.source)
     }
 
+    # Mount host Docker socket if available to enable container builds (docker buildx, docker/build-push-action)
+    for docker_sock in ("/var/run/docker.sock", "/run/docker.sock"):
+        if safe_exists(docker_sock):
+            volumes[docker_sock] = {"bind": "/var/run/docker.sock", "mode": "rw"}
+            break
+
     # JIT config, not a registration token + config.sh handshake: the blob
     # already carries name/group/labels/credentials, is single-use, and the
     # runner it configures is ephemeral by construction - GitHub enforces
@@ -450,11 +456,11 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
                 nano_cpus=int(profile.cpu_limit * 1_000_000_000),
                 pids_limit=profile.pids_limit,
                 auto_remove=False,
-                # The Docker socket is deliberately NOT mounted. Handing it to a
-                # workload container is root-equivalent on the host. Jobs needing
-                # container builds should use a rootless in-container builder.
-                security_opt=["no-new-privileges:true"],
-                cap_drop=["ALL"],
+                # Host Docker socket is mounted when available to support container workflows (buildx, build-push-action).
+                # In-container sudo is permitted for workflow steps (e.g. apt-get install, resolv.conf fixes).
+                # To enable sudo inside the container, no-new-privileges must be disabled (or omitted)
+                # and SETUID/SETGID capabilities must be retained.
+                security_opt=["no-new-privileges:false"],
                 read_only=False,
             )
     except Exception as exc:
@@ -673,6 +679,8 @@ def active_summary() -> Dict:
         exec_id = c.labels.get(LABEL_EXECUTION)
         exec_record = database.get_execution(exec_id) if exec_id else None
         runners.append({
+            "container_id": c.id,
+            "short_id": c.short_id if hasattr(c, "short_id") else c.id[:12],
             "name": c.name,
             "status": c.status,
             "group": c.labels.get(LABEL_GROUP),
@@ -686,6 +694,20 @@ def active_summary() -> Dict:
             "labels": (exec_record or {}).get("labels") or [],
         })
     return {"available": True, "runners": runners}
+
+
+def terminate_runner(identifier: str, reason: str = "manual_termination") -> bool:
+    """Explicitly stop and remove a runner container by name or container ID."""
+    cli = client_()
+    try:
+        container = cli.containers.get(identifier)
+        archive_and_remove(container, reason)
+        reconcile_offline_runners()
+        refresh_metrics()
+        return True
+    except DockerException:
+        logger.warning("runner_termination_failed", extra={"component": "runners", "identifier": identifier})
+        return False
 
 
 def get_storage_health(path: str = "/") -> Dict:

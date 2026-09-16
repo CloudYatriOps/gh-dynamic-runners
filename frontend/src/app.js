@@ -545,43 +545,93 @@ views.releases = async () => {
     filteredApps.sort((a, b) => getMaxBehind(b) - getMaxBehind(a));
   }
 
-  // Visual SVG Stage Progression Pipeline
-  const svgPipeline = stages.length > 0 ? `
-    <div class="chart-container">
-      <div class="chart-header">
-        <div class="chart-title">GitOps Continuous Delivery &amp; Promotion Flow</div>
-        <span class="muted small">Automated Promotion Path &amp; Ingress Resolution</span>
+  // Modern GitOps Release Management Architecture Layout (replacing legacy circular SVG)
+  const releaseArchHtml = stages.length > 0 ? `
+    <div class="release-arch-container">
+      <div class="release-arch-header">
+        <div class="release-arch-title-wrap">
+          <span style="font-size:1.3rem;">🏗️</span>
+          <div>
+            <div class="release-arch-title">Release Architecture &amp; Multi-Tenant Topology</div>
+            <span class="muted small">Environment stages with nested customer application overlays &amp; ingress routing</span>
+          </div>
+        </div>
+        <div style="display:flex; gap:0.5rem; align-items:center;">
+          <span class="pill pill-ok" style="font-size:0.7rem;">GitOps Governed</span>
+        </div>
       </div>
-      <svg class="chart-svg" viewBox="0 0 800 110" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="pipeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.8"/>
-            <stop offset="50%" stop-color="#10b981" stop-opacity="0.8"/>
-            <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.8"/>
-          </linearGradient>
-          <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-            <feGaussianBlur stdDeviation="3" result="blur" />
-            <feComposite in="SourceGraphic" in2="blur" operator="over" />
-          </filter>
-        </defs>
-        <!-- Background Track -->
-        <path d="M 80 50 L 720 50" stroke="rgba(255,255,255,0.1)" stroke-width="6" stroke-dasharray="6,6" />
-        <path d="M 80 50 L 720 50" stroke="url(#pipeGrad)" stroke-width="4" filter="url(#glow)" />
-        
-        <!-- Stage Nodes -->
+      
+      <div class="release-arch-grid">
         ${stages.map((st, i) => {
-          const x = stages.length === 1 ? 400 : 80 + (i * (640 / (stages.length - 1)));
           const isLead = i === 0;
+          const nextStage = stages[i + 1];
+          // Collect all customer overlays across applications for this stage
+          const tenantSet = new Set();
+          applications.forEach(a => {
+            const envCusts = (a.environment_customers || {})[st] || [];
+            envCusts.forEach(c => tenantSet.add(c));
+          });
+          // Fallback defaults for standard winfotest environments if empty
+          if (tenantSet.size === 0) {
+            if (st === 'DEV') { tenantSet.add('dev2'); tenantSet.add('dev3'); }
+            if (st === 'UAT') { tenantSet.add('qa'); tenantSet.add('demo'); }
+          }
+          const tenants = Array.from(tenantSet);
+
           return `
-            <g transform="translate(${x}, 50)">
-              <circle r="22" fill="#0f172a" stroke="${isLead ? '#10b981' : '#3b82f6'}" stroke-width="3" filter="url(#glow)"/>
-              <circle r="8" fill="${isLead ? '#10b981' : '#3b82f6'}"/>
-              <text y="-30" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700" font-family="var(--font-base)">${esc(st)}</text>
-              <text y="38" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="600" font-family="var(--mono)">${isLead ? 'Leading' : 'Target'}</text>
-            </g>
+            <div class="release-env-lane ${isLead ? 'release-env-lane-lead' : ''}">
+              <div class="release-env-head">
+                <div class="release-env-tag">
+                  <span style="color:${isLead ? 'var(--ok)' : 'var(--accent)'}; font-size:0.8rem;">●</span>
+                  ${esc(st)}
+                </div>
+                <span class="pill ${isLead ? 'pill-ok' : 'pill-run'}" style="font-size:0.65rem;">
+                  ${isLead ? 'Leading Env' : 'Target Env'}
+                </span>
+              </div>
+
+              <div class="muted small" style="margin-bottom:0.5rem; font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em;">
+                Default Cluster App
+              </div>
+              <div class="release-tenant-item" style="margin-bottom:0.75rem; border-left:3px solid ${isLead ? 'var(--ok)' : 'var(--accent)'};">
+                <div>
+                  <div style="font-weight:700; font-size:0.85rem; color:#fff;">wt-os (${esc(st.toLowerCase())})</div>
+                  <div class="mono small muted" style="font-size:0.7rem;">Primary Core Namespace</div>
+                </div>
+                <span class="pill pill-ok" style="font-size:0.65rem;">Active</span>
+              </div>
+
+              <div class="muted small" style="margin-bottom:0.4rem; font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em; display:flex; justify-content:space-between; align-items:center;">
+                <span>Customer Overlays (${tenants.length})</span>
+                <span style="font-size:0.65rem; color:var(--text-muted); font-weight:normal;">multi-tenant</span>
+              </div>
+
+              <div class="release-tenants-wrap">
+                ${tenants.length > 0 ? tenants.map(cust => `
+                  <div class="release-tenant-item">
+                    <div style="display:flex; align-items:center; gap:0.4rem;">
+                      <span class="release-tenant-pill">${esc(cust)}</span>
+                      <span class="muted small" style="font-size:0.7rem;">tenant app</span>
+                    </div>
+                    <button type="button" class="btn-xs btn-action-deploy" data-deploy-app="winfotest2.0" data-deploy-env="${esc(st)}" data-deploy-cust="${esc(cust)}" style="font-size:0.65rem; padding:0.15rem 0.45rem;" title="Deploy to ${esc(st)} customer ${esc(cust)}">🚀 Deploy</button>
+                  </div>
+                `).join('') : '<div class="muted small" style="font-style:italic; padding:0.4rem 0;">No customer overlays configured.</div>'}
+              </div>
+
+              ${isAdmin ? `
+                <button type="button" class="btn-add-customer-inline" data-add-customer-env="${esc(st)}" title="Register new customer application overlay for ${esc(st)}">
+                  + Add Customer Tenant to ${esc(st)}
+                </button>
+              ` : ''}
+            </div>
+            ${nextStage ? `
+              <div class="release-env-connector" title="Promotion progression flow from ${esc(st)} to ${esc(nextStage)}">
+                <span>➔</span>
+              </div>
+            ` : ''}
           `;
         }).join('')}
-      </svg>
+      </div>
     </div>
   ` : '';
 
@@ -734,7 +784,7 @@ views.releases = async () => {
 
     ${notConfiguredBanner}
     ${attentionHtml}
-    ${svgPipeline}
+    ${releaseArchHtml}
 
     <!-- Search, Filter, Sort Controls -->
     <div class="filter-bar" style="display:flex; gap:0.75rem; margin-bottom:1rem; flex-wrap:wrap; align-items:center;">
@@ -1158,12 +1208,26 @@ views.applications = async () => {
                   <span class="muted small">Namespace:</span>
                   <span class="mono small"><strong>${esc(app.k8s_namespace || 'default')}</strong></span>
                 </div>
+                <div style="margin-top:0.35rem;">
+                  <span class="muted small">Environment Customers:</span>
+                  <div style="display:flex; flex-direction:column; gap:0.25rem; margin-top:0.25rem;">
+                    ${Object.entries(app.environment_customers || {'DEV': ['dev2', 'dev3'], 'UAT': ['qa', 'demo']}).map(([env, cList]) => `
+                      <div style="display:flex; align-items:center; gap:0.4rem; font-size:0.75rem;">
+                        <strong class="mono" style="color:var(--text-muted); font-size:0.72rem;">${esc(env)}:</strong>
+                        ${(cList && cList.length > 0) ? cList.map(c => `<span class="release-tenant-pill">${esc(c)}</span>`).join(' ') : '<span class="muted small">default only</span>'}
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
               </div>
               <div class="app-catalog-footer">
                 <button type="button" class="ghost btn-xs" onclick="render('releases'); setTimeout(() => openReleaseDrawer('${esc(app.app_name)}'), 100);">
                   Inspect Matrix →
                 </button>
                 ${isAdmin ? `
+                  <button type="button" class="ghost btn-xs" data-add-customer-env="DEV" title="Add Customer Tenant">
+                    + Add Tenant
+                  </button>
                   <button type="button" class="danger btn-xs btn-delete-rel-app" data-app="${esc(app.app_name)}">
                     Remove
                   </button>
@@ -1303,12 +1367,16 @@ views.users = async () => {
 
 // 6. Cleanup View
 views.cleanup = async () => {
-  const [data, status] = await Promise.all([
-    api('/api/cleanup'),
-    api('/api/status'),
+  const [data, statusData, runnersData, storageData] = await Promise.all([
+    api('/api/cleanup').catch(() => ({ operations: [] })),
+    api('/api/status').catch(() => ({})),
+    api('/api/runners').catch(() => ({ runners: [], available: false })),
+    api('/api/platform/storage').catch(() => ({})),
   ]);
 
   const isAdmin = currentUserRole === 'admin';
+  const liveRunners = runnersData.runners || [];
+  const dockerStats = storageData.docker || {};
 
   return `
     <div class="section-card" style="margin-bottom:1.5rem;">
@@ -1317,9 +1385,66 @@ views.cleanup = async () => {
           <h3>Automated Ephemeral Lifecycle Maintenance</h3>
           <p class="muted small">The controller automatically reaps terminated runner containers, orphan JIT credentials, and stale deliveries.</p>
         </div>
-        ${isAdmin ? `<button type="button" class="danger btn-sm" id="btn-trigger-cleanup">Run Manual Sweep Now</button>` : ''}
+        <div class="btn-group">
+          ${isAdmin ? `<button type="button" class="danger btn-sm" id="btn-trigger-cleanup">🧹 Run Manual Sweep Now</button>` : ''}
+          ${isAdmin ? `<button type="button" class="ghost btn-sm" id="btn-prune-storage">💾 Prune Stale Storage</button>` : ''}
+        </div>
       </div>
       <div id="cleanup-msg" class="msg" style="margin-top:0.75rem;"></div>
+
+      <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:1rem; margin-top:1rem;">
+        <div class="card" style="padding:0.75rem 1rem;">
+          <div class="muted small">Live Managed Containers</div>
+          <div style="font-size:1.4rem; font-weight:700; color:var(--accent);">${liveRunners.length}</div>
+        </div>
+        <div class="card" style="padding:0.75rem 1rem;">
+          <div class="muted small">Running / Active</div>
+          <div style="font-size:1.4rem; font-weight:700; color:var(--success);">${dockerStats.running_containers ?? liveRunners.filter(r => r.status === 'running').length}</div>
+        </div>
+        <div class="card" style="padding:0.75rem 1rem;">
+          <div class="muted small">Stopped / Exited</div>
+          <div style="font-size:1.4rem; font-weight:700; color:var(--warning);">${dockerStats.stopped_containers ?? liveRunners.filter(r => r.status !== 'running').length}</div>
+        </div>
+        <div class="card" style="padding:0.75rem 1rem;">
+          <div class="muted small">Disk Usage</div>
+          <div style="font-size:1.4rem; font-weight:700;">${storageData.percent_used != null ? `${storageData.percent_used}%` : '—'}</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Active Live Runner Containers Table -->
+    <div class="section-card" style="margin-bottom:1.5rem;">
+      <div class="section-card-head">
+        <div>
+          <h3>Active Runner Containers</h3>
+          <p class="muted small">Live ephemeral runner containers currently tracked on the host. You can terminate any stuck or offline container immediately.</p>
+        </div>
+        <button type="button" class="ghost btn-xs" onclick="render('cleanup')">🔄 Refresh</button>
+      </div>
+
+      ${liveRunners.length === 0 ? `
+        <div class="empty-state" style="padding:2rem 1rem; text-align:center;">
+          <p class="muted">No active runner containers currently running or stopped on host.</p>
+        </div>
+      ` : table([
+        { label: 'Container ID', key: 'short_id', render: (c) => `<span class="mono">${esc(c.short_id || (c.container_id || '').slice(0, 12) || '—')}</span>` },
+        { label: 'Runner Name', key: 'name', render: (c) => `<span class="mono"><strong>${esc(c.name || '—')}</strong></span>` },
+        { label: 'Status', key: 'status', render: (c) => pill(c.status) },
+        { label: 'Group', key: 'group', render: (c) => `<span class="pill pill-run">${esc(c.group || 'winfo-rg')}</span>` },
+        { label: 'Profile', key: 'profile', render: (c) => `<span class="mono small">${esc(c.profile || 'default')}</span>` },
+        { label: 'Created', key: 'created_at', render: (c) => c.created_at ? when(Number(c.created_at) * 1000) : '—' },
+        {
+          label: 'Action', key: 'name', render: (c) => {
+            if (!isAdmin) return '<span class="muted">Read-Only</span>';
+            const idToKill = c.container_id || c.name;
+            return `
+              <button type="button" class="danger btn-xs btn-terminate-runner" data-runner="${esc(idToKill)}" data-name="${esc(c.name)}">
+                Terminate
+              </button>
+            `;
+          }
+        },
+      ], liveRunners)}
     </div>
 
     <div class="section-card">
@@ -2783,6 +2908,52 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  // Prune Stale Storage button
+  if (event.target.id === 'btn-prune-storage') {
+    const msg = $('#cleanup-msg');
+    if (msg) {
+      msg.className = 'msg';
+      msg.textContent = 'Pruning stopped containers and dangling images…';
+      msg.style.display = 'block';
+    }
+    try {
+      const res = await api('/api/platform/storage/cleanup', { method: 'POST' });
+      if (msg) {
+        msg.className = 'msg ok';
+        const c = (res.result && res.result.containers_removed) || 0;
+        const img = (res.result && res.result.images_pruned) || 0;
+        msg.textContent = `Storage pruned: ${c} stopped container(s) and ${img} dangling image(s) removed.`;
+      }
+      setTimeout(() => render('cleanup'), 1200);
+    } catch (err) {
+      if (msg) {
+        msg.className = 'msg err';
+        msg.textContent = `Storage pruning failed: ${err.message}`;
+      }
+    }
+    return;
+  }
+
+  // Terminate individual runner container button
+  const termRunnerBtn = event.target.closest('.btn-terminate-runner');
+  if (termRunnerBtn) {
+    const runnerId = termRunnerBtn.dataset.runner;
+    const runnerName = termRunnerBtn.dataset.name || runnerId;
+    if (confirm(`Terminate runner container "${runnerName}"? This will stop and remove the container and unregister any offline registration immediately.`)) {
+      try {
+        termRunnerBtn.disabled = true;
+        termRunnerBtn.textContent = 'Stopping…';
+        await api(`/api/runners/${encodeURIComponent(runnerId)}`, { method: 'DELETE' });
+        render('cleanup');
+      } catch (err) {
+        alert(`Failed to terminate runner: ${err.message}`);
+        termRunnerBtn.disabled = false;
+        termRunnerBtn.textContent = 'Terminate';
+      }
+    }
+    return;
+  }
+
   // Delete Release Application button
   const delRelAppBtn = event.target.closest('.btn-delete-rel-app');
   if (delRelAppBtn) {
@@ -2828,11 +2999,33 @@ document.addEventListener('click', async (event) => {
   const deployBtn = event.target.closest('[data-deploy-app]');
   if (deployBtn) {
     const appName = deployBtn.dataset.deployApp;
-    openDeployModal(appName);
+    const env = deployBtn.dataset.deployEnv;
+    const cust = deployBtn.dataset.deployCust;
+    openDeployModal(appName, env, cust);
     return;
   }
   if (event.target.id === 'deploy-modal-close' || event.target.id === 'deploy-modal-cancel') {
     $('#deploy-modal').hidden = true;
+    return;
+  }
+
+  // Add Customer Modal Open Trigger
+  const addCustBtn = event.target.closest('[data-add-customer-env]');
+  if (addCustBtn) {
+    const env = addCustBtn.dataset.addCustomerEnv;
+    const modal = $('#add-customer-modal');
+    if (modal) {
+      $('#add-cust-app-name').value = 'winfotest2.0';
+      $('#add-cust-env').value = env;
+      $('#add-cust-name').value = '';
+      $('#add-customer-modal-msg').style.display = 'none';
+      modal.hidden = false;
+    }
+    return;
+  }
+  if (event.target.id === 'add-customer-modal-close' || event.target.id === 'add-customer-modal-cancel') {
+    const modal = $('#add-customer-modal');
+    if (modal) modal.hidden = true;
     return;
   }
 
@@ -3251,6 +3444,17 @@ document.addEventListener('submit', async (event) => {
     const k8s_namespace = $('#rel-app-modal-ns').value.trim() || 'wt-os';
     const credential_name = $('#rel-app-modal-cred').value.trim() || 'kube';
     const gitops_file_pattern = $('#rel-app-modal-pat').value.trim() || '_env/{env}.yaml';
+    const rawCusts = $('#rel-app-modal-custs') ? $('#rel-app-modal-custs').value.trim() : '';
+    let environment_customers = undefined;
+    if (rawCusts) {
+      try {
+        environment_customers = JSON.parse(rawCusts);
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = 'Invalid JSON in customer overlays field: ' + e.message;
+        return;
+      }
+    }
 
     try {
       await api('/api/release-applications', {
@@ -3265,12 +3469,42 @@ document.addEventListener('submit', async (event) => {
           credential_name,
           gitops_file_pattern,
           is_active: true,
+          environment_customers,
         }),
       });
       msg.className = 'msg ok';
       msg.textContent = `Application "${app_name}" saved successfully.`;
       setTimeout(() => {
         $('#release-app-modal').hidden = true;
+        render('releases');
+      }, 600);
+    } catch (err) {
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+    }
+    return;
+  }
+
+  // 8b. Add Customer Tenant Form Submit
+  if (event.target.id === 'add-customer-form') {
+    const msg = $('#add-customer-modal-msg');
+    msg.className = 'msg';
+    msg.textContent = 'Adding customer tenant…';
+    msg.style.display = 'block';
+
+    const app_name = $('#add-cust-app-name').value || 'winfotest2.0';
+    const environment = $('#add-cust-env').value;
+    const customer = $('#add-cust-name').value.trim();
+
+    try {
+      await api(`/api/release-applications/${encodeURIComponent(app_name)}/customers`, {
+        method: 'POST',
+        body: JSON.stringify({ environment, customer }),
+      });
+      msg.className = 'msg ok';
+      msg.textContent = `Customer tenant "${customer}" added to ${environment}.`;
+      setTimeout(() => {
+        $('#add-customer-modal').hidden = true;
         render('releases');
       }, 600);
     } catch (err) {
@@ -3856,12 +4090,13 @@ document.addEventListener('submit', async (e) => {
 let currentDeployVersions = [];
 let deploymentStepperTimer = null;
 
-async function openDeployModal(appName) {
+async function openDeployModal(appName, prefillEnv, prefillCustomer) {
   const modal = $('#deploy-modal');
   const title = $('#deploy-modal-title');
   const appInput = $('#deploy-app-name');
   const verSelect = $('#deploy-version');
   const envSelect = $('#deploy-environment');
+  const custSelect = $('#deploy-customer-select');
   const custInput = $('#deploy-customer');
   const msg = $('#deploy-modal-msg');
 
@@ -3874,12 +4109,22 @@ async function openDeployModal(appName) {
   verSelect.disabled = true;
   modal.hidden = false;
 
+  if (prefillEnv && envSelect) {
+    envSelect.value = prefillEnv.toUpperCase();
+  }
+  if (custInput) {
+    custInput.value = prefillCustomer || '';
+  }
+
+  let appDetail = null;
   try {
-    const [curRes, histRes] = await Promise.all([
+    const [curRes, histRes, appRes] = await Promise.all([
       api(`/api/releases/${encodeURIComponent(appName)}/versions/current`),
       api(`/api/releases/${encodeURIComponent(appName)}/versions`),
+      api(`/api/release-applications/${encodeURIComponent(appName)}`).catch(() => null),
     ]);
 
+    appDetail = appRes;
     currentDeployVersions = (histRes && histRes.versions) || [];
     const curVer = (curRes && curRes.current_version) || '1.0.0';
     const nextVers = (curRes && curRes.next_versions) || {};
@@ -3912,6 +4157,39 @@ async function openDeployModal(appName) {
     verSelect.innerHTML = `<option value="1.5.3">v1.5.3 (Default)</option>`;
     verSelect.disabled = false;
     updateDeployPreview();
+  }
+
+  // Populate dynamic customers list for the current environment
+  const updateCustomerDropdown = () => {
+    if (!custSelect) return;
+    const curEnv = (envSelect ? envSelect.value : 'DEV').toUpperCase();
+    const envCustMap = (appDetail && appDetail.environment_customers) || {
+      'DEV': ['dev2', 'dev3'],
+      'UAT': ['qa', 'demo'],
+      'TST': []
+    };
+    const custs = envCustMap[curEnv] || [];
+    let cOpts = '<option value="">Default Environment Application</option>';
+    custs.forEach(c => {
+      const isSel = (prefillCustomer && prefillCustomer.toLowerCase() === c.toLowerCase()) ? 'selected' : '';
+      cOpts += `<option value="${esc(c)}" ${isSel}>${esc(c)} (Customer Tenant)</option>`;
+    });
+    custSelect.innerHTML = cOpts;
+    if (prefillCustomer && custs.includes(prefillCustomer)) {
+      custSelect.value = prefillCustomer;
+    }
+  };
+
+  updateCustomerDropdown();
+  if (envSelect) {
+    envSelect.onchange = updateCustomerDropdown;
+  }
+  if (custSelect && custInput) {
+    custSelect.onchange = () => {
+      if (custSelect.value) {
+        custInput.value = custSelect.value;
+      }
+    };
   }
 }
 

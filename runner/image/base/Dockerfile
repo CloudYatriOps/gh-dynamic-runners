@@ -30,7 +30,7 @@ RUN apt-get update \
  && chmod go+r /etc/apt/keyrings/docker.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null \
  && apt-get update \
- && apt-get install -y --no-install-recommends gh docker-ce-cli \
+ && apt-get install -y --no-install-recommends gh docker-ce-cli docker-buildx-plugin docker-compose-plugin \
  && curl -fsSL -o /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
  && unzip -q /tmp/terraform.zip -d /usr/local/bin/ \
  && chmod +x /usr/local/bin/terraform \
@@ -62,7 +62,8 @@ RUN apt-get update \
  && chmod +x /usr/local/bin/argocd \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
-RUN useradd --uid 10001 --create-home --shell /bin/bash runner \
+RUN groupadd -f docker \
+ && useradd --uid 10001 --gid $(getent group docker | cut -d: -f3 || echo 10001) --groups docker --create-home --shell /bin/bash runner \
  && echo "runner ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers.d/runner \
  && chmod 0440 /etc/sudoers.d/runner
 WORKDIR /home/runner/actions-runner

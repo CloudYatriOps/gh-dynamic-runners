@@ -97,6 +97,7 @@ class StageStatus:
     blocker: Optional[Dict[str, str]] = None
     artifacts: Optional[Dict[str, str]] = None
     ingress_hosts: List[str] = field(default_factory=list)
+    customers: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -110,6 +111,7 @@ class ApplicationRelease:
     stages: List[StageStatus] = field(default_factory=list)
     needs_attention: bool = False
     attention_reasons: List[str] = field(default_factory=list)
+    environment_customers: Dict[str, List[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -702,6 +704,7 @@ class KubernetesReleaseProvider:
                     "source_repo": da.get("source_repo") or self._config.source_repo,
                     "deploy_repo": da.get("deploy_repo") or self._config.deploy_repo,
                     "environments": da.get("environments") or self._config.configured_environments or ["DEV", "TST", "UAT"],
+                    "environment_customers": da.get("environment_customers") or {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []},
                     "k8s_namespace": da.get("k8s_namespace") or "wt-os",
                     "credential_name": da.get("credential_name") or "kube",
                     "gitops_file_pattern": da.get("gitops_file_pattern") or "_env/{env}.yaml",
@@ -713,6 +716,7 @@ class KubernetesReleaseProvider:
                 "source_repo": self._config.source_repo,
                 "deploy_repo": self._config.deploy_repo,
                 "environments": self._config.configured_environments or ["DEV", "TST", "UAT"],
+                "environment_customers": {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []},
                 "k8s_namespace": self._config.k8s_namespace or "wt-os",
                 "credential_name": "kube",
                 "gitops_file_pattern": "_env/{env}.yaml",
@@ -895,6 +899,7 @@ class KubernetesReleaseProvider:
                         "services": json.dumps(env_skew.get(stage_upper, {})),
                     },
                     ingress_hosts=stage_hosts,
+                    customers=(app_info.get("environment_customers") or {}).get(stage_upper, []),
                 ))
 
             # Fetch recent commits for this app
@@ -930,6 +935,7 @@ class KubernetesReleaseProvider:
                 stages=stages_data,
                 needs_attention=len(app_attention_reasons) > 0,
                 attention_reasons=app_attention_reasons,
+                environment_customers=app_info.get("environment_customers") or {},
             )
             all_apps_data.append(app)
 
@@ -1064,6 +1070,9 @@ class CompositeReleaseProvider:
         self._kargo = KargoProvider(self._config)
         self._argocd = ArgoCDProvider(self._config)
         self._k8s = KubernetesReleaseProvider(self._config)
+        self._overview_cache: Optional[Dict[str, Any]] = None
+        self._overview_cache_time: float = 0.0
+        self._cache_ttl: float = 20.0  # seconds
 
     @property
     def any_configured(self) -> bool:
@@ -1081,15 +1090,20 @@ class CompositeReleaseProvider:
             }
         return result
 
-    def get_overview(self) -> Dict[str, Any]:
-        """Build the full release overview payload."""
+    def get_overview(self, force_refresh: bool = False) -> Dict[str, Any]:
+        """Build the full release overview payload with in-memory caching."""
+        import time
+        now_ts = time.time()
+        if not force_refresh and self._overview_cache and (now_ts - self._overview_cache_time < self._cache_ttl):
+            return self._overview_cache
+
         now = datetime.now(timezone.utc).isoformat()
         integrations = self.get_integrations()
 
         if not self.any_configured:
             # If explicit environments were configured via RELEASE_ENVIRONMENTS, expose them even in standby
             env_stages = self._config.configured_environments if self._config.configured_environments else []
-            return {
+            res = {
                 "summary": asdict(ReleaseSummary()),
                 "stages": env_stages,
                 "applications": [],
@@ -1104,6 +1118,9 @@ class CompositeReleaseProvider:
                            "Kubernetes (K8S_ENABLED) to see live release data.",
                 "last_updated": now,
             }
+            self._overview_cache = res
+            self._overview_cache_time = now_ts
+            return res
 
         # Merge data from all enabled providers
         all_apps: List[ApplicationRelease] = []
@@ -1159,7 +1176,7 @@ class CompositeReleaseProvider:
         if max_behind_overall > 0 and leading_stage and trailing_stage:
             leading_summary = f"{leading_stage} is leading {trailing_stage} by {max_behind_overall} release(s)"
 
-        return {
+        res = {
             "summary": asdict(summary),
             "stages": all_stages,
             "applications": [asdict(a) for a in all_apps],
@@ -1170,6 +1187,9 @@ class CompositeReleaseProvider:
             "configured": True,
             "last_updated": now,
         }
+        self._overview_cache = res
+        self._overview_cache_time = now_ts
+        return res
 
     def get_application_detail(self, app_name: str) -> Optional[Dict[str, Any]]:
         """Get detailed view for a single application."""

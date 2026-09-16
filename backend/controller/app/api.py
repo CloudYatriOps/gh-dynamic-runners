@@ -694,6 +694,18 @@ def list_runners():
     return jsonify(runners.active_summary())
 
 
+@bp.delete("/api/runners/<identifier>")
+@require_admin
+def delete_runner_container(identifier: str):
+    caller = request.user.get("username", "admin")
+    ok = runners.terminate_runner(identifier, reason="admin_manual_terminate")
+    if not ok:
+        return jsonify({"error": "container_not_found_or_cannot_terminate", "identifier": identifier}), 404
+    database.audit(caller, "runner_container_terminated", target=identifier)
+    return jsonify({"status": "ok", "terminated": identifier})
+
+
+
 # --------------------------------------------------------------------------
 # Configuration: groups, profiles, capacity, credentials
 # --------------------------------------------------------------------------
@@ -1775,6 +1787,13 @@ def put_release_application():
     if isinstance(environments, str):
         environments = [e.strip().upper() for e in environments.split(",") if e.strip()]
 
+    environment_customers = body.get("environment_customers")
+    if environment_customers and isinstance(environment_customers, str):
+        try:
+            environment_customers = json.loads(environment_customers)
+        except Exception:
+            environment_customers = None
+
     if not app_name:
         return jsonify({"error": "app_name_required"}), 400
     if not source_repo:
@@ -1792,9 +1811,55 @@ def put_release_application():
         credential_name=credential_name,
         gitops_file_pattern=gitops_file_pattern,
         is_active=is_active,
+        environment_customers=environment_customers,
     )
     database.audit("admin_api", "release_application_upserted", target=app_name)
     return jsonify({"saved": app_name})
+
+
+@bp.post("/api/release-applications/<app_name>/customers")
+@require_admin
+def post_add_application_customer(app_name):
+    """Add or register a new customer tenant within an existing environment."""
+    body = request.get_json(silent=True) or {}
+    environment = str(body.get("environment", "")).upper().strip()
+    customer = str(body.get("customer", "")).lower().strip()
+
+    if not environment:
+        return jsonify({"error": "environment_required"}), 400
+    if not customer:
+        return jsonify({"error": "customer_required"}), 400
+
+    app = database.get_release_application(app_name)
+    if not app:
+        return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found"}), 404
+
+    env_custs = app.get("environment_customers") or {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
+    if environment not in env_custs:
+        env_custs[environment] = []
+    if customer not in env_custs[environment]:
+        env_custs[environment].append(customer)
+
+    database.upsert_release_application(
+        app_name=app["app_name"],
+        source_repo=app["source_repo"],
+        deploy_repo=app["deploy_repo"],
+        environments=app.get("environments", ["DEV", "TST", "UAT"]),
+        display_name=app.get("display_name", app["app_name"]),
+        k8s_namespace=app.get("k8s_namespace", "wt-os"),
+        credential_name=app.get("credential_name", "kube"),
+        gitops_file_pattern=app.get("gitops_file_pattern", "_env/{env}.yaml"),
+        is_active=app.get("is_active", True),
+        environment_customers=env_custs,
+    )
+    database.audit("admin_api", "release_customer_added", target=f"{app_name}:{environment}:{customer}")
+    return jsonify({
+        "saved": True,
+        "app_name": app_name,
+        "environment": environment,
+        "customer": customer,
+        "environment_customers": env_custs,
+    })
 
 
 @bp.delete("/api/release-applications/<app_name>")
