@@ -180,7 +180,18 @@ jobs:
           docker container prune -f --filter "label=gh-dynamic-runner.managed=true" || true
           docker container prune -f --filter "label=com.winfosolutions.runner.managed=true" || true
           export DOCKER_SOCK_GID="$(stat -c '%g' /var/run/docker.sock)"
-          docker compose -f infra/docker/docker-compose.yml up -d --build controller frontend
+          for attempt in 1 2 3 4 5; do
+            if docker compose -f infra/docker/docker-compose.yml up -d --build controller frontend; then
+              echo "docker compose up succeeded on attempt ${attempt}"
+              break
+            fi
+            echo "docker compose build attempt ${attempt} failed (likely Docker Hub rate limit), sleeping 15s..."
+            sleep 15
+            if [ "$attempt" -eq 5 ]; then
+              echo "::error::docker compose up failed after 5 attempts"
+              exit 1
+            fi
+          done
           docker build -t ghcr.io/winfosolutions/gh-runner-base:latest runner/image/base/
 
       - name: Verify health and report deployment
