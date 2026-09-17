@@ -462,6 +462,7 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
                 # and SETUID/SETGID capabilities must be retained.
                 security_opt=["no-new-privileges:false"],
                 read_only=False,
+                group_add=[str(os.stat("/var/run/docker.sock").st_gid)] if safe_exists("/var/run/docker.sock") else None,
             )
     except Exception as exc:
         database.update_execution(

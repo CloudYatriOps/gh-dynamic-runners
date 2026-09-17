@@ -1588,7 +1588,6 @@ def test_post_validate_customer(monkeypatch):
     assert r3.get_json()["valid"] is False
 
     # 4. Simulate kubectl available with matching ingress host
-    import subprocess
     mock_ingress_json = json.dumps({
         "items": [
             {
