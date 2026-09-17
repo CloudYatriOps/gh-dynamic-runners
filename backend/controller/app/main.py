@@ -73,7 +73,10 @@ def start_background() -> None:
     if _background_started:
         return
     _background_started = True
-    start_http_server(int(os.getenv("PROMETHEUS_PORT", "9090")))
+    try:
+        start_http_server(int(os.getenv("PROMETHEUS_PORT", "9090")))
+    except OSError as e:
+        logger.warning("prometheus_metrics_port_already_bound", extra={"component": "controller", "error": str(e)})
     threading.Thread(target=reaper, name="runner-reaper", daemon=True).start()
     threading.Thread(target=poller, name="github-poller", daemon=True).start()
     for sig in (signal.SIGTERM, signal.SIGINT):
