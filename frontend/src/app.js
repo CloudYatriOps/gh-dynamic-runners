@@ -458,6 +458,7 @@ views.releases = async () => {
   const needsAttention = data.needs_attention || [];
   const configured = Boolean(data.configured);
   const lastUpdated = data.last_updated ? new Date(data.last_updated).toLocaleTimeString() : '—';
+  const isAdmin = currentUserRole === 'admin';
 
   // Integration health chips (Kargo filtered out per user request)
   const intChips = Object.entries(integrations)
@@ -737,8 +738,6 @@ views.releases = async () => {
       </div>
     `;
   }
-
-  const isAdmin = currentUserRole === 'admin';
 
   return `
     <div class="view-header-row" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem; flex-wrap:wrap; gap:0.5rem;">
