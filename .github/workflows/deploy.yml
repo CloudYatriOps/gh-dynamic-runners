@@ -189,13 +189,19 @@ jobs:
           port=$(grep -E '^CONTROLLER_PORT=' infra/docker/.env | cut -d= -f2)
           port=${port:-8889}
           ok=0
-          for i in $(seq 1 20); do
-            if curl -fsS "http://127.0.0.1:${port}/healthz" >/tmp/health.json 2>/dev/null; then ok=1; break; fi
+          echo "Waiting for controller to become healthy on port ${port}..."
+          for i in $(seq 1 45); do
+            if curl -fsS "http://127.0.0.1:${port}/healthz" >/tmp/health.json 2>/dev/null; then
+              echo "Controller became healthy on attempt ${i}!"
+              ok=1
+              break
+            fi
+            echo "Attempt ${i}/45: controller not ready yet, retrying in 3s..."
             sleep 3
           done
           if [ "$ok" -ne 1 ]; then
-            echo "::error::controller did not become healthy"
-            docker compose -f infra/docker/docker-compose.yml logs --tail 80 controller || true
+            echo "::error::controller did not become healthy within 135 seconds"
+            docker compose -f infra/docker/docker-compose.yml logs --tail 100 controller || true
             exit 1
           fi
           jq . /tmp/health.json
