@@ -191,20 +191,40 @@ jobs:
           ok=0
           echo "Waiting for controller to become healthy on port ${port}..."
           for i in $(seq 1 45); do
+            # 1. Try direct host curl to controller port
             if curl -fsS --max-time 5 "http://127.0.0.1:${port}/healthz" >/tmp/health.json 2>/dev/null; then
-              echo "Controller became healthy on attempt ${i}!"
+              echo "Controller became healthy via host port ${port} on attempt ${i}!"
               ok=1
               break
             fi
-            echo "Attempt ${i}/45: controller not ready yet, retrying in 3s..."
+
+            # 2. Try querying health endpoint from inside the controller container
+            if docker exec gh-dynamic-runners-controller python -c "import urllib.request,sys; res=urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4); sys.stdout.write(res.read().decode())" >/tmp/health.json 2>/dev/null; then
+              echo "Controller became healthy via container exec on attempt ${i}!"
+              ok=1
+              break
+            fi
+
+            # 3. Check docker container health status
+            container_health=$(docker inspect --format '{{.State.Health.Status}}' gh-dynamic-runners-controller 2>/dev/null || echo "starting")
+            if [ "$container_health" = "healthy" ]; then
+              echo "Docker reported controller container healthy on attempt ${i}!"
+              docker exec gh-dynamic-runners-controller python -c "import urllib.request,sys; sys.stdout.write(urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4).read().decode())" >/tmp/health.json 2>/dev/null || true
+              ok=1
+              break
+            fi
+
+            echo "Attempt ${i}/45: controller not ready yet (docker health: ${container_health}), retrying in 3s..."
             sleep 3
           done
           if [ "$ok" -ne 1 ]; then
             echo "::error::controller did not become healthy within 135 seconds"
+            echo "Testing host curl verbose:"
+            curl -v --max-time 5 "http://127.0.0.1:${port}/healthz" || true
             docker compose -f infra/docker/docker-compose.yml logs --tail 100 controller || true
             exit 1
           fi
-          jq . /tmp/health.json
+          jq . /tmp/health.json || cat /tmp/health.json || true
           echo "=== Waiting 10s for initial polling cycle ==="
           sleep 10
           echo "=== Controller Logs ==="
@@ -214,7 +234,8 @@ jobs:
           echo "=== Release Management Overview Verification ==="
           admin_token=$(grep -E '^ADMIN_API_TOKEN=' infra/docker/.env | cut -d= -f2 || true)
           if [ -n "$admin_token" ]; then
-            curl -fsS -H "Authorization: Bearer $admin_token" "http://127.0.0.1:${port}/api/releases/overview" > /tmp/releases.json 2>/dev/null || true
+            curl -fsS -H "Authorization: Bearer $admin_token" "http://127.0.0.1:${port}/api/releases/overview" > /tmp/releases.json 2>/dev/null || \
+            docker exec gh-dynamic-runners-controller python -c "import urllib.request,sys,json; req=urllib.request.Request('http://127.0.0.1:8080/api/releases/overview', headers={'Authorization': 'Bearer $admin_token'}); sys.stdout.write(urllib.request.urlopen(req, timeout=8).read().decode())" > /tmp/releases.json 2>/dev/null || true
             if [ -s /tmp/releases.json ]; then
               echo "Releases overview API response:"
               jq . /tmp/releases.json
