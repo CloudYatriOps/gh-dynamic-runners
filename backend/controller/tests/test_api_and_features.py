@@ -1022,7 +1022,7 @@ def test_storage_health_reporting_and_thresholds(monkeypatch):
         images = type("I", (), {"list": lambda self, **kwargs: []})()
     monkeypatch.setattr(rn, "client_", lambda: FakeDocker())
 
-    h1 = rn.get_storage_health()
+    h1 = rn.get_storage_health(force=True)
     assert h1["status"] == "healthy"
     assert h1["total_gb"] == 100.0
     assert h1["used_gb"] == 30.0
@@ -1031,13 +1031,13 @@ def test_storage_health_reporting_and_thresholds(monkeypatch):
 
     # 2. Warning state (80-90%)
     monkeypatch.setattr(shutil, "disk_usage", lambda path: (100 * (1024**3), 85 * (1024**3), 15 * (1024**3)))
-    h2 = rn.get_storage_health()
+    h2 = rn.get_storage_health(force=True)
     assert h2["status"] == "warning"
     assert h2["percent_used"] == 85.0
 
     # 3. Critical state (>=90%)
     monkeypatch.setattr(shutil, "disk_usage", lambda path: (100 * (1024**3), 95 * (1024**3), 5 * (1024**3)))
-    h3 = rn.get_storage_health()
+    h3 = rn.get_storage_health(force=True)
     assert h3["status"] == "critical"
     assert h3["percent_used"] == 95.0
 

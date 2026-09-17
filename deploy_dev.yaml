@@ -1,0 +1,341 @@
+name: WinfoTest Deploy Dev
+
+# Manual-only deploy for backfill/redeploy — dev env ONLY.
+# Duplicated from winfotest-deploy.yaml, which handles the automatic
+# dev+tst+uat deploy on merged PR to master.
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_env:
+        description: Target environment values file in winfotest-deploy (dev, dev2, tst, or uat)
+        required: true
+        type: choice
+        default: dev
+        options:
+          - dev
+          - dev2
+          - tst
+          - uat
+      source_ref:
+        description: Source branch or commit SHA to build and deploy
+        required: false
+        type: string
+        default: ""
+      service:
+        description: Optional single service to deploy (all = every service)
+        required: false
+        type: choice
+        default: all
+        options:
+          - all
+          - frontend
+          - admin
+          - distribution-service
+          - execution-service
+          - orchestrator-service
+          - recording-service
+          - scheduler-service
+      image_tag:
+        description: Optional explicit image tag (blank = current SHA)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: read
+
+env:
+  REGISTRY: lhr.ocir.io
+  NAMESPACE: nrch2emfoqis
+  OCIR_REPO_BASE: wt-np-lhr-ocir
+  DEPLOY_REPO: WinfoSolutions/winfotest-deploy
+  DEPLOY_ENV: ${{ github.event.inputs.deploy_env || 'dev' }}
+
+jobs:
+  detect-changes:
+    name: Detect services to deploy
+    runs-on: winfotest
+    outputs:
+      services: ${{ steps.detect.outputs.services }}
+      has_changes: ${{ steps.detect.outputs.has_changes }}
+      skipped: ${{ steps.detect.outputs.skipped }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_ref || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Resolve service list
+        id: detect
+        env:
+          INPUT_SERVICE: ${{ github.event.inputs.service }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          declare -a ALL_SERVICES=(admin distribution-service execution-service orchestrator-service recording-service scheduler-service frontend)
+
+          if [[ -n "${INPUT_SERVICE:-}" && "${INPUT_SERVICE}" != "all" ]]; then
+            SERVICES=("$INPUT_SERVICE")
+          else
+            SERVICES=("${ALL_SERVICES[@]}")
+          fi
+
+          SKIPPED=()
+          for svc in "${ALL_SERVICES[@]}"; do
+            found=false
+            for s in "${SERVICES[@]:-}"; do [[ "$s" == "$svc" ]] && found=true; done
+            [[ "$found" == false ]] && SKIPPED+=("$svc")
+          done
+
+          JSON="["
+          for svc in "${SERVICES[@]}"; do JSON+="\"$svc\","; done
+          JSON="${JSON%,}]"
+
+          echo "services=$JSON" >> "$GITHUB_OUTPUT"
+          echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          echo "skipped=${SKIPPED[*]}" >> "$GITHUB_OUTPUT"
+          echo "Services selected: $JSON"
+          echo "Skipped services: ${SKIPPED[*]}"
+
+  deploy-dev:
+    name: ${{ matrix.service }}
+    needs: detect-changes
+    if: needs.detect-changes.outputs.has_changes == 'true'
+    runs-on: winfotest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        service: ${{ fromJson(needs.detect-changes.outputs.services) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.source_ref || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Capture source revision
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "branch=${{ github.event.inputs.source_ref || github.ref_name }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set isolated Docker config path
+        shell: bash
+        run: |
+          set -euo pipefail
+          DOCKER_CONFIG="${{ runner.temp }}/docker-config-${{ matrix.service }}"
+          mkdir -p "$DOCKER_CONFIG"
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+
+      - name: Resolve service build configuration
+        id: cfg
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.service }}" in
+            frontend)
+              echo "dockerfile=frontend/Dockerfile" >> "$GITHUB_OUTPUT"
+              echo "context=frontend" >> "$GITHUB_OUTPUT"
+              echo "deploy_key=frontend" >> "$GITHUB_OUTPUT"
+              ;;
+            admin)
+              echo "dockerfile=backend/admin/Dockerfile" >> "$GITHUB_OUTPUT"
+              echo "context=." >> "$GITHUB_OUTPUT"
+              echo "deploy_key=admin" >> "$GITHUB_OUTPUT"
+              ;;
+            distribution-service)
+              echo "dockerfile=backend/distribution-service/Dockerfile" >> "$GITHUB_OUTPUT"
+              echo "context=." >> "$GITHUB_OUTPUT"
+              echo "deploy_key=distribution-service" >> "$GITHUB_OUTPUT"
+              ;;
+            execution-service)
+              echo "dockerfile=backend/execution-service/Dockerfile" >> "$GITHUB_OUTPUT"
+              echo "context=." >> "$GITHUB_OUTPUT"
+              echo "deploy_key=execution" >> "$GITHUB_OUTPUT"
+              ;;
+            orchestrator-service)
+              echo "dockerfile=backend/orchestrator-service/Dockerfile" >> "$GITHUB_OUTPUT"
+              echo "context=." >> "$GITHUB_OUTPUT"
+              echo "deploy_key=orchestrator" >> "$GITHUB_OUTPUT"
+              ;;
+            recording-service)
+              echo "dockerfile=backend/recording-service/Dockerfile" >> "$GITHUB_OUTPUT"
+              echo "context=." >> "$GITHUB_OUTPUT"
+              echo "deploy_key=recording" >> "$GITHUB_OUTPUT"
+              ;;
+            scheduler-service)
+              echo "dockerfile=backend/scheduler-service/Dockerfile" >> "$GITHUB_OUTPUT"
+              echo "context=." >> "$GITHUB_OUTPUT"
+              echo "deploy_key=scheduler" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unsupported service: ${{ matrix.service }}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Validate Dockerfile exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f "${{ steps.cfg.outputs.dockerfile }}" || {
+            echo "::error::Missing Dockerfile: ${{ steps.cfg.outputs.dockerfile }}"
+            exit 1
+          }
+
+      - name: Compute image tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.image_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          [[ -z "$TAG" ]] && TAG="${{ steps.source.outputs.sha }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Login to OCIR (with retry)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            echo "${{ secrets.OCI_AUTH_TOKEN }}" | docker login "$REGISTRY" -u "${{ vars.OCIR_USERNAME }}" --password-stdin && break
+            echo "OCIR login attempt $i failed, retrying in 5s..." >&2
+            sleep 5
+            [[ $i -eq 3 ]] && { echo "::error::OCIR login failed after 3 attempts"; exit 1; }
+          done
+
+      - name: Resolve frontend build args
+        id: buildargs
+        if: matrix.service == 'frontend'
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_arg() { printf ' --build-arg %s=%q' "$1" "$2"; }
+          FLAGS=""
+          FLAGS+="$(build_arg VITE_RECORDING_API_URL '/recording/api/v1')"
+          FLAGS+="$(build_arg VITE_RECORDING_API_NEW_URL '')"
+          FLAGS+="$(build_arg VITE_ADMIN_API_URL '/admin/api/v1')"
+          FLAGS+="$(build_arg VITE_SCHEDULER_API_URL '/scheduler')"
+          FLAGS+="$(build_arg VITE_RECORDING_WS_URL '/recording/api/v1/ws')"
+          FLAGS+="$(build_arg VITE_APP_TITLE 'WinfoTest 2.0')"
+          FLAGS+="$(build_arg VITE_APP_ENV 'multi')"
+          FLAGS+="$(build_arg VITE_ENCRYPTION_KEY '${{ secrets.TST_VITE_ENCRYPTION_KEY }}')"
+          FLAGS+="$(build_arg VITE_SSO_CLIENT_ID '${{ secrets.TST_SSO_CLIENT_ID }}')"
+          FLAGS+="$(build_arg VITE_SSO_PROVIDER 'azuread')"
+          echo "flags=$FLAGS" >> "$GITHUB_OUTPUT"
+
+      - name: Build Docker image
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="winfotest2.0/${{ matrix.service }}:${{ steps.tag.outputs.tag }}"
+          docker build \
+            ${{ steps.buildargs.outputs.flags }} \
+            -f "${{ steps.cfg.outputs.dockerfile }}" \
+            -t "$IMAGE" \
+            "${{ steps.cfg.outputs.context }}"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Push image for dev
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET_IMAGE="$REGISTRY/$NAMESPACE/$OCIR_REPO_BASE/$DEPLOY_ENV/${{ matrix.service }}:${{ steps.tag.outputs.tag }}"
+          docker tag "$IMAGE" "$TARGET_IMAGE"
+          for i in 1 2 3; do
+            docker push "$TARGET_IMAGE" && break
+            echo "Push attempt $i failed for $TARGET_IMAGE, retrying in 5s..." >&2
+            sleep 5
+            [[ $i -eq 3 ]] && { echo "::error::Image push failed after 3 attempts for $TARGET_IMAGE"; exit 1; }
+          done
+
+      - name: Checkout winfotest-deploy
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DEPLOY_REPO }}
+          ref: main
+          token: ${{ secrets.HELM_VALUES_REPO_PAT }}
+          path: winfotest-deploy
+
+      - name: Install yq
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v yq &> /dev/null; then
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+            sudo chmod +x /usr/local/bin/yq
+          fi
+
+      - name: Update dev image tag in deploy repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          KEY="${{ steps.cfg.outputs.deploy_key }}"
+          FILE="winfotest-deploy/_env/${DEPLOY_ENV}.yaml"
+          test -f "$FILE" || { echo "::error::Missing values file: $FILE"; exit 1; }
+
+          EXISTING="$(yq -r ".services.\"${KEY}\".image.tag" "$FILE")"
+          if [[ "$EXISTING" == "null" ]]; then
+            echo "::error::services.${KEY}.image.tag does not exist in $FILE; refusing to create a new key."
+            exit 1
+          fi
+
+          yq -i ".services.\"${KEY}\".image.tag = \"${{ steps.tag.outputs.tag }}\"" "$FILE"
+          NEW="$(yq -r ".services.\"${KEY}\".image.tag" "$FILE")"
+          [[ "$NEW" == "${{ steps.tag.outputs.tag }}" ]] || { echo "::error::Tag update verification failed for $KEY in ${DEPLOY_ENV}"; exit 1; }
+
+      - name: Commit and push winfotest-deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd winfotest-deploy
+          git config user.email "ci-bot@winfosolutions.com"
+          git config user.name "CI Bot (Deploy)"
+          git add "_env/${DEPLOY_ENV}.yaml"
+
+          if git diff --cached --quiet; then
+            echo "No tag change required for ${{ matrix.service }}"
+            exit 0
+          fi
+
+          git commit -m "gitops(${DEPLOY_ENV}): update ${{ steps.cfg.outputs.deploy_key }} image tag to ${{ steps.tag.outputs.tag }}"
+          git pull --rebase origin main
+          git push origin main
+
+  deployment-summary:
+    name: Deploy Summary
+    needs: [detect-changes, deploy-dev]
+    if: always()
+    runs-on: winfotest
+    steps:
+      - name: Generate summary
+        shell: bash
+        run: |
+          STATUS="${{ needs.deploy-dev.result }}"
+          {
+            echo "## WinfoTest Deploy Dev Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Source branch | \`${{ github.event.inputs.source_ref || github.ref_name }}\` |"
+            echo "| Workflow ref SHA | \`${{ github.sha }}\` |"
+            echo "| Services selected | \`${{ needs.detect-changes.outputs.services }}\` |"
+            echo "| Skipped services | \`${{ needs.detect-changes.outputs.skipped }}\` |"
+            echo "| Target env | \`${DEPLOY_ENV}\` |"
+            echo "| OCIR repos updated | \`$REGISTRY/$NAMESPACE/$OCIR_REPO_BASE/${DEPLOY_ENV}/<service>\` |"
+            echo "| Values file updated | \`winfotest-deploy/_env/${DEPLOY_ENV}.yaml\` |"
+            echo "| Overall deploy result | \`${STATUS}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ "$STATUS" != "success" ]]; then
+            echo "::error::Deploy workflow failed; see failing service job(s) above."
+            exit 1
+          fi
