@@ -1864,6 +1864,148 @@ def post_add_application_customer(app_name):
     })
 
 
+@bp.post("/api/release-applications/<app_name>/customers/validate")
+@require_admin
+def post_validate_customer(app_name):
+    """Validate a customer name exists in the live Kubernetes cluster by checking ingress hosts.
+    
+    Searches for an ingress host matching the customer name pattern across all namespaces
+    using the configured kubeconfig credential and optional OCI CLI profile.
+    """
+    body = request.get_json(silent=True) or {}
+    customer_name = str(body.get("customer_name", "")).strip().lower()
+    environment = str(body.get("environment", "")).strip().upper()
+    oci_profile = str(body.get("oci_profile", "")).strip()
+    kubeconfig_cred = str(body.get("kubeconfig", "")).strip()
+
+    if not customer_name:
+        return jsonify({"error": "customer_name_required", "valid": False, "message": "Customer name is required"}), 400
+
+    app = database.get_release_application(app_name)
+    if not app:
+        return jsonify({"error": "app_not_found", "valid": False, "message": f"Application '{app_name}' not found"}), 404
+
+    cred_name = kubeconfig_cred or app.get("credential_name", "kube")
+
+    # Resolve provider and kubeconfig
+    import shutil
+    import subprocess
+
+    provider = release_management.get_provider()
+    k8s = getattr(provider, "_k8s", None)
+    kc = k8s._resolve_kubeconfig() if k8s else None
+    if not kc:
+        for cand in [
+            Path(f"/run/secrets/{cred_name}"),
+            Path(f"/run/secrets/{cred_name}/config"),
+            Path.home() / ".kube" / "config",
+            Path("/home/oci/.kube/config"),
+            Path("/home/runner/.kube/config"),
+        ]:
+            if cand.is_file() and cand.stat().st_size > 0:
+                kc = cand
+                break
+
+    kubectl_path = shutil.which("kubectl") or "/usr/local/bin/kubectl"
+    if not kubectl_path or not (Path(kubectl_path).is_file() or shutil.which("kubectl")):
+        return jsonify({
+            "valid": False,
+            "error": "kubectl_not_found",
+            "message": "kubectl is not available on the controller host. Live ingress validation requires kubectl.",
+        }), 503
+
+    # Optional OCI CLI profile verification if specified
+    oci_status = None
+    if oci_profile:
+        oci_path = shutil.which("oci") or "/usr/local/bin/oci"
+        if oci_path and (Path(oci_path).is_file() or shutil.which("oci")):
+            try:
+                oci_cmd = [oci_path, "os", "ns", "get", "--profile", oci_profile]
+                oci_res = subprocess.run(oci_cmd, capture_output=True, text=True, timeout=8)
+                if oci_res.returncode == 0:
+                    oci_status = {"profile": oci_profile, "valid": True}
+                else:
+                    oci_status = {"profile": oci_profile, "valid": False, "error": oci_res.stderr.strip()[:150]}
+            except Exception as e:
+                oci_status = {"profile": oci_profile, "valid": False, "error": str(e)}
+
+    # Query all ingress hosts across all namespaces: kubectl get ingress -A -o json
+    cmd = [kubectl_path]
+    if kc and Path(kc).is_file():
+        cmd.extend(["--kubeconfig", str(kc)])
+    cmd.extend(["get", "ingress", "-A", "-o", "json"])
+
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip() or "Failed to query ingress resources via kubectl"
+            return jsonify({
+                "valid": False,
+                "error": "kubectl_query_failed",
+                "message": f"Cluster query failed: {err_msg[:200]}",
+                "oci_status": oci_status,
+            }), 502
+
+        data = json.loads(res.stdout) if res.stdout.strip() else {}
+        items = data.get("items", [])
+
+        found_hosts = []
+        all_hosts = []
+        for item in items:
+            ns = item.get("metadata", {}).get("namespace", "")
+            for rule in item.get("spec", {}).get("rules", []):
+                host = rule.get("host", "")
+                if host:
+                    all_hosts.append({"namespace": ns, "host": host})
+                    # Match customer name in host (e.g. dev3 in dev3.dev.winfotest.com or host containing customer name)
+                    host_lower = host.lower()
+                    host_parts = host_lower.split(".")
+                    if customer_name in host_parts or customer_name in host_lower:
+                        found_hosts.append({
+                            "namespace": ns,
+                            "host": host,
+                            "ingress_name": item.get("metadata", {}).get("name", ""),
+                        })
+
+        if found_hosts:
+            return jsonify({
+                "valid": True,
+                "customer_name": customer_name,
+                "environment": environment,
+                "message": f"Verified: Customer '{customer_name}' exists in live cluster ingress rules ({len(found_hosts)} match(es)).",
+                "found_hosts": found_hosts,
+                "total_ingress_scanned": len(all_hosts),
+                "oci_status": oci_status,
+            }), 200
+        else:
+            return jsonify({
+                "valid": False,
+                "customer_name": customer_name,
+                "environment": environment,
+                "message": f"Customer '{customer_name}' does not exist: no matching ingress host found across all namespaces ({len(all_hosts)} host(s) scanned).",
+                "total_ingress_scanned": len(all_hosts),
+                "oci_status": oci_status,
+                "suggestion": f"Verify the ingress hostname in your cluster matches '{customer_name}.<env>.*' or provision the customer namespace first.",
+            }), 200
+
+    except subprocess.TimeoutExpired:
+        return jsonify({
+            "valid": False,
+            "error": "cluster_timeout",
+            "message": "Kubernetes cluster query timed out after 15 seconds.",
+            "oci_status": oci_status,
+        }), 504
+    except Exception as exc:
+        logger.exception("Error validating customer against cluster")
+        return jsonify({
+            "valid": False,
+            "error": "validation_error",
+            "message": f"Validation failed: {str(exc)}",
+            "oci_status": oci_status,
+        }), 500
+
+
+
 @bp.delete("/api/release-applications/<app_name>")
 @require_admin
 def delete_release_application(app_name):

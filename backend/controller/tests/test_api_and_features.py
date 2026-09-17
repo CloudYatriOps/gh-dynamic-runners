@@ -1549,6 +1549,84 @@ def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
     assert cb_data["deployment"]["current_step"] == "Docker container verification passed"
 
 
+def test_post_validate_customer(monkeypatch):
+    import json
+    from flask import Flask
+    from app.api import bp
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    test_app = {
+        "app_name": "winfotest2.0",
+        "source_repo": "WinfoSolutions/winfotest2.0",
+        "deploy_repo": "WinfoSolutions/winfotest-deploy",
+        "environments": ["DEV", "TST", "UAT"],
+        "credential_name": "kube",
+        "k8s_namespace": "wt-os",
+    }
+    monkeypatch.setattr("app.database.get_release_application", lambda name: test_app if name == "winfotest2.0" else None)
+
+    # 1. Reject missing customer_name
+    r1 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={})
+    assert r1.status_code == 400
+    assert r1.get_json()["error"] == "customer_name_required"
+
+    # 2. Reject non-existent app
+    r2 = client.post("/api/release-applications/nonexistent/customers/validate", json={"customer_name": "dev2"})
+    assert r2.status_code == 404
+    assert r2.get_json()["error"] == "app_not_found"
+
+    # 3. Simulate kubectl unavailable (503)
+    monkeypatch.setattr("shutil.which", lambda cmd: None)
+    r3 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={"customer_name": "dev2"})
+    assert r3.status_code == 503
+    assert r3.get_json()["valid"] is False
+
+    # 4. Simulate kubectl available with matching ingress host
+    import subprocess
+    mock_ingress_json = json.dumps({
+        "items": [
+            {
+                "metadata": {"namespace": "wt-os", "name": "wt-os-ingress"},
+                "spec": {
+                    "rules": [
+                        {"host": "dev2.dev.winfotest.com"},
+                        {"host": "dev3.dev.winfotest.com"}
+                    ]
+                }
+            }
+        ]
+    })
+
+    class MockProcess:
+        returncode = 0
+        stdout = mock_ingress_json
+        stderr = ""
+
+    monkeypatch.setattr("shutil.which", lambda cmd: "/usr/bin/" + cmd)
+    monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: MockProcess())
+
+    r4 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={"customer_name": "dev2"})
+    assert r4.status_code == 200
+    data4 = r4.get_json()
+    assert data4["valid"] is True
+    assert len(data4["found_hosts"]) == 1
+    assert data4["found_hosts"][0]["host"] == "dev2.dev.winfotest.com"
+
+    # 5. Simulate customer does NOT exist in ingress rules
+    r5 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={"customer_name": "dummycustomer"})
+    assert r5.status_code == 200
+    data5 = r5.get_json()
+    assert data5["valid"] is False
+    assert "dummycustomer" in data5["message"]
+    assert "no matching ingress host found" in data5["message"]
+
+
 
 
 

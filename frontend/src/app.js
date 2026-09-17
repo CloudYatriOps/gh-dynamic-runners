@@ -3015,6 +3015,8 @@ document.addEventListener('click', async (event) => {
       $('#add-cust-env').value = env;
       $('#add-cust-name').value = '';
       $('#add-customer-modal-msg').style.display = 'none';
+      const valStatus = $('#add-cust-validation-status');
+      if (valStatus) valStatus.innerHTML = '';
       modal.hidden = false;
     }
     return;
@@ -3022,6 +3024,46 @@ document.addEventListener('click', async (event) => {
   if (event.target.id === 'add-customer-modal-close' || event.target.id === 'add-customer-modal-cancel') {
     const modal = $('#add-customer-modal');
     if (modal) modal.hidden = true;
+    return;
+  }
+
+  // Validate Customer in Live Cluster
+  if (event.target.id === 'btn-validate-customer') {
+    const custName = $('#add-cust-name') ? $('#add-cust-name').value.trim() : '';
+    const env = $('#add-cust-env') ? $('#add-cust-env').value : '';
+    const appName = $('#add-cust-app-name') ? $('#add-cust-app-name').value : 'winfotest2.0';
+    const kubeconfig = $('#add-cust-kubeconfig') ? $('#add-cust-kubeconfig').value.trim() : 'kube';
+    const namespace = $('#add-cust-ns') ? $('#add-cust-ns').value.trim() : '';
+    const oci_profile = $('#add-cust-oci-profile') ? $('#add-cust-oci-profile').value.trim() : '';
+    const statusEl = $('#add-cust-validation-status');
+
+    if (!custName) {
+      if (statusEl) statusEl.innerHTML = '<span class="pill pill-warn">Enter a customer name first.</span>';
+      return;
+    }
+    if (statusEl) statusEl.innerHTML = '<span class="muted small">Validating customer in live cluster (checking ingress rules &amp; OCI profile)…</span>';
+    try {
+      const res = await api(`/api/release-applications/${encodeURIComponent(appName)}/customers/validate`, {
+        method: 'POST',
+        body: JSON.stringify({
+          customer_name: custName,
+          environment: env,
+          kubeconfig: kubeconfig,
+          namespace: namespace,
+          oci_profile: oci_profile,
+        }),
+      });
+      if (res.valid) {
+        const hosts = (res.found_hosts || []).map(h => `<div class="mono small" style="color:var(--ok);">✓ ${esc(h.host)} <span class="muted">(ns: ${esc(h.namespace)})</span></div>`).join('');
+        const ociBadge = res.oci_status ? `<span class="pill ${res.oci_status.valid ? 'pill-ok' : 'pill-warn'}" style="margin-left:0.4rem;">OCI: ${esc(res.oci_status.profile)} (${res.oci_status.valid ? 'OK' : 'Error'})</span>` : '';
+        statusEl.innerHTML = `<span class="pill pill-ok">${esc(res.message)}</span>${ociBadge}${hosts ? '<div style="margin-top:0.4rem;">' + hosts + '</div>' : ''}`;
+      } else {
+        const ociBadge = res.oci_status ? `<div class="muted small" style="margin-top:0.25rem;">OCI profile '${esc(res.oci_status.profile)}': ${esc(res.oci_status.valid ? 'Reachable' : (res.oci_status.error || 'Failed'))}</div>` : '';
+        statusEl.innerHTML = `<span class="pill pill-err">${esc(res.message || 'Customer does not exist in cluster')}</span>${ociBadge}${res.suggestion ? '<div class="muted small" style="margin-top:0.3rem;">' + esc(res.suggestion) + '</div>' : ''}`;
+      }
+    } catch (err) {
+      if (statusEl) statusEl.innerHTML = `<span class="pill pill-warn">${esc(err.message || 'Validation unavailable')}</span><div class="muted small" style="margin-top:0.3rem;">Customer validation is optional if cluster is offline. You can proceed with registration.</div>`;
+    }
     return;
   }
 
@@ -4292,6 +4334,8 @@ function startDeploymentStepper(deploymentId, appName, environment, version, act
   if (depIdEl) depIdEl.textContent = `ID: ${deploymentId}`;
   if (dot) dot.className = 'status-pulse-dot';
   if (logsEl) logsEl.textContent = `[${new Date().toLocaleTimeString()}] Initializing ${actionName.toLowerCase()} execution stream for ${appName} v${version} (${environment})...\n`;
+  const propCard = $('#stepper-propagate-card');
+  if (propCard) propCard.hidden = true;
 
   modal.hidden = false;
 
@@ -4311,6 +4355,28 @@ function startDeploymentStepper(deploymentId, appName, environment, version, act
         if (dep.status === 'completed') {
           dot.className = 'status-pulse-dot ok';
           title.textContent = `✓ ${actionName} Complete: ${appName} (${environment})`;
+          // Show propagation prompt if completed successfully
+          if (propCard) {
+            const cust = dep.customer || '';
+            const descEl = $('#stepper-propagate-desc');
+            const propBtn = $('#btn-propagate-next-cust');
+            if (descEl) {
+              descEl.textContent = cust
+                ? `Version v${version} was deployed for customer '${cust}'. Would you like to deploy v${version} to other ${environment} customers?`
+                : `Version v${version} was deployed to ${environment}. Would you like to deploy to specific customer overlays?`;
+            }
+            if (propBtn) {
+              propBtn.onclick = () => {
+                closeDeploymentStepper();
+                openDeployModal(appName, environment);
+                setTimeout(() => {
+                  const vSel = $('#deploy-version');
+                  if (vSel) vSel.value = version;
+                }, 200);
+              };
+            }
+            propCard.hidden = false;
+          }
         } else if (dep.status === 'failed') {
           dot.className = 'status-pulse-dot err';
           title.textContent = `⛔ ${actionName} Failed: ${appName} (${environment})`;

@@ -92,3 +92,84 @@ When Kargo is deployed in the environment, connect it seamlessly:
 1. Set `KARGO_ENABLED=true` and provide `KARGO_API_URL` and `KARGO_TOKEN`.
 2. `KargoProvider` will discover Warehouses, Freight artifacts, Stages, and Promotion CRDs, normalizing them into the Release Management Matrix.
 3. If Argo CD is also present, set `ARGOCD_ENABLED=true` to augment stages with live GitOps reconciliation sync and Kubernetes runtime health.
+
+---
+
+## 7. GitHub Workflows Architecture & Automation
+
+The release management lifecycle connects GitHub Actions with the GHA Dynamic Runner control plane:
+
+### 7.1. Workflow Summary
+
+| Workflow File | Trigger | Purpose |
+|---|---|---|
+| `.github/workflows/winfotest-version-management.yml` | `pull_request` [closed & merged] on `Dev3_Master` or `workflow_dispatch` | Classifies SemVer bump from PR labels/title, registers authoritative version in control plane (`POST /api/releases/winfotest2.0/versions/register`), creates immutable Git tag, and notifies `winfotest-deploy`. |
+| `.github/workflows/release.yml` | `pull_request` [closed & merged] on `main` | Releases the GHA dynamic runners controller image and pushes immutable tags with SHA digests. |
+| `.github/workflows/deploy.yml` | `push` on `main` | Deploys controller container and frontend to `winfodevops01`. |
+
+### 7.2. PR Merge to `Dev3_Master` Flow (Requirement 3)
+
+```text
+Feature Branch PR ──► Merge into Dev3_Master
+                              │
+                              ▼
+           winfotest-version-management.yml triggers
+                              │
+               ┌──────────────┴──────────────┐
+               ▼                             ▼
+       Classify SemVer             Register in Controller API
+  (Labels: major/minor/patch,   (POST /api/releases/<app>/versions/register)
+   Conventional Commits)                     │
+               │                             ▼
+               └──────────────┬──────────────┘
+                              ▼
+                    Create Git Tag (vX.Y.Z)
+                              │
+                              ▼
+           Propagate to winfotest-deploy repository
+          (Dispatches deployment event for target customer)
+```
+
+### 7.3. Required Repository Secrets & Variables
+
+| Secret / Variable | Type | Purpose |
+|---|---|---|
+| `CONTROLLER_ADMIN_API_TOKEN` | Secret | Bearer token to authorize version registration and deployment API calls. |
+| `WINFO_GH_PAT` | Secret | GitHub PAT with repo scope to dispatch events to `winfotest-deploy`. |
+| `CONTROLLER_API_URL` | Variable | Controller base URL (e.g. `http://winfodevops01:8889` or reverse proxy URL). |
+
+---
+
+## 8. Application & Customer Tenant Configuration (Requirement 1 & 2)
+
+Applications and customer overlays are linked across infrastructure components:
+
+### 8.1. Data Relationship Model
+- **Application**: Represents the software service (e.g. `winfotest2.0`). Contains source repo, deploy repo, namespace (`wt-os`), and default cluster credential.
+- **Environment**: Progression stages (e.g. `DEV`, `TST`, `UAT`).
+- **Customer Tenant Overlay**: Specific customer deployments running in the environment (e.g. `DEV` has `dev2`, `dev3`; `UAT` has `qa`, `demo`).
+- **Kubeconfig & OCI CLI Profile**: Bound to cluster credentials to verify actual cluster ingress routes.
+
+### 8.2. Live Infrastructure Validation (Requirement 2)
+When adding or validating a customer tenant:
+1. The operator enters:
+   - **Target Environment** (`DEV`, `TST`, `UAT`)
+   - **Customer Tenant Identifier** (e.g. `dev3`, `qa`, `demo`)
+   - **Cluster Kubeconfig Credential** (e.g. `kube`)
+   - **Customer Namespace** (optional, defaults to searching all namespaces)
+   - **OCI CLI Profile** (optional, e.g. `DEFAULT`)
+2. Clicking **"Validate in Cluster"** calls `POST /api/release-applications/<app>/customers/validate`:
+   - Executes `kubectl get ingress -A -o json` via the configured kubeconfig.
+   - Searches all namespaces for an ingress host matching the customer name (e.g. `dev3.dev.winfotest.com` or `dev3.*`).
+   - If an OCI profile is provided, verifies `oci os ns get --profile <profile>`.
+   - **Rejection**: If the customer name does not exist in any cluster ingress rule, validation returns a clear error: `"Customer '<name>' does not exist: no matching ingress host found across all namespaces"`, preventing dummy customer entries.
+
+---
+
+## 9. Version Tagging & Customer Propagation (Requirement 4)
+
+Once an authoritative version is tagged and deployed for a specific customer tenant:
+1. The live deployment stepper tracks progress in real time (`POST /api/releases/<app>/deploy`).
+2. Upon successful rollout, the UI displays a **"Deploy to Other Customers"** propagation card:
+   > *"Version v1.5.4 was deployed for customer 'dev2'. Would you like to deploy v1.5.4 to other DEV customers?"*
+3. Clicking **"Deploy to Other Customers"** opens the deployment modal pre-filled with the same immutable version (`v1.5.4`), allowing the operator to select subsequent customers (`dev3`, `qa`, `demo`) with one click.

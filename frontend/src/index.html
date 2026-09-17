@@ -909,13 +909,13 @@
 
 <!-- Add Customer Tenant Modal -->
 <div id="add-customer-modal" class="modal" hidden>
-  <div class="modal-card">
+  <div class="modal-card modal-lg">
     <div class="modal-head">
       <div style="display:flex; align-items:center; gap:0.6rem;">
         <span style="font-size:1.3rem;">🏢</span>
         <div>
           <h3 id="add-customer-modal-title" style="margin:0;">Add Customer Tenant</h3>
-          <p class="muted small" style="margin:0;">Register customer application overlay within an environment</p>
+          <p class="muted small" style="margin:0;">Register &amp; validate customer application overlay within an environment</p>
         </div>
       </div>
       <button type="button" class="icon-btn-close" id="add-customer-modal-close" aria-label="Close modal">&times;</button>
@@ -923,23 +923,58 @@
 
     <form id="add-customer-form">
       <input type="hidden" id="add-cust-app-name" name="app_name">
-      <div class="field-group">
-        <label for="add-cust-env">Target Environment</label>
-        <select id="add-cust-env" name="environment" required>
-          <option value="DEV">DEV (e.g. dev2, dev3)</option>
-          <option value="UAT">UAT (e.g. qa, demo)</option>
-          <option value="TST">TST</option>
-        </select>
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="add-cust-env">Target Environment</label>
+          <select id="add-cust-env" name="environment" required>
+            <option value="DEV">DEV (e.g. dev2, dev3)</option>
+            <option value="UAT">UAT (e.g. qa, demo)</option>
+            <option value="TST">TST</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label for="add-cust-name">Customer Tenant Identifier</label>
+          <input id="add-cust-name" name="customer" placeholder="e.g. dev3, qa, demo, tenant1" required pattern="^[a-zA-Z0-9_-]+$" autofocus>
+          <p class="muted small">URL-safe customer or overlay identifier.</p>
+        </div>
       </div>
-      <div class="field-group">
-        <label for="add-cust-name">Customer Tenant Identifier</label>
-        <input id="add-cust-name" name="customer" placeholder="e.g. dev3, qa, demo, tenant1" required pattern="^[a-zA-Z0-9_-]+$" autofocus>
-        <p class="muted small">URL-safe customer or overlay identifier within this environment.</p>
+
+      <div class="form-grid-2">
+        <div class="field-group">
+          <label for="add-cust-kubeconfig">Cluster Kubeconfig Credential</label>
+          <input id="add-cust-kubeconfig" name="kubeconfig" placeholder="kube" value="kube">
+          <p class="muted small">Configured credential for cluster ingress queries.</p>
+        </div>
+        <div class="field-group">
+          <label for="add-cust-ns">Customer Namespace (optional)</label>
+          <input id="add-cust-ns" name="namespace" placeholder="e.g. dev3, wt-os">
+          <p class="muted small">Target namespace or leave blank to search all namespaces.</p>
+        </div>
       </div>
-      <div id="add-customer-modal-msg" class="msg"></div>
+
+      <div class="field-group">
+        <label for="add-cust-oci-profile">OCI CLI Profile (optional)</label>
+        <input id="add-cust-oci-profile" name="oci_profile" placeholder="DEFAULT or custom profile">
+        <p class="muted small">Configured OCI profile linked to this tenant infrastructure.</p>
+      </div>
+
+      <!-- Live Infrastructure Validation -->
+      <div style="margin-top:0.75rem; padding:1rem; background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:var(--radius);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+          <div style="display:flex; align-items:center; gap:0.4rem;">
+            <span style="font-size:0.9rem;">🔍</span>
+            <strong style="font-size:0.85rem;">Live Cluster Validation</strong>
+          </div>
+          <button type="button" class="ghost btn-sm" id="btn-validate-customer" style="white-space:nowrap;">Validate in Cluster</button>
+        </div>
+        <p class="muted small" style="margin:0 0 0.5rem;">Checks if the customer name exists as an ingress host in any Kubernetes namespace. Requires kubectl access from the controller.</p>
+        <div id="add-cust-validation-status"></div>
+      </div>
+
+      <div id="add-customer-modal-msg" class="msg" style="margin-top:0.75rem;"></div>
       <div class="modal-actions">
         <button type="button" id="add-customer-modal-cancel" class="ghost">Cancel</button>
-        <button type="submit" class="primary">Add Customer</button>
+        <button type="submit" class="primary" id="add-cust-submit-btn">Add Customer</button>
       </div>
     </form>
   </div>
@@ -1019,6 +1054,23 @@
         <span class="mono small muted" id="stepper-dep-id">ID: —</span>
       </div>
       <pre id="stepper-live-logs" class="logs-console" style="max-height:180px; overflow-y:auto; font-size:0.75rem; padding:0.85rem; border-radius:var(--radius-sm); background:rgba(0,0,0,0.45); border:1px solid rgba(255,255,255,0.06);">Connecting to deployment stream...</pre>
+    </div>
+
+    <!-- Post-Deployment Version Propagation Prompt -->
+    <div id="stepper-propagate-card" class="card card-ok" style="margin-top:1.25rem; padding:1rem;" hidden>
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+        <div>
+          <div style="font-weight:700; font-size:0.9rem; color:var(--ok);" id="stepper-propagate-title">
+            ✓ Release Deployed Successfully
+          </div>
+          <div class="muted small" id="stepper-propagate-desc">
+            Would you like to deploy this same release version to other customers in this environment?
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-propagate-next-cust">
+          🚀 Deploy to Other Customers
+        </button>
+      </div>
     </div>
 
     <div class="modal-actions" style="margin-top:1.25rem;">
