@@ -1207,7 +1207,7 @@ class CompositeReleaseProvider:
                 "leading_summary": "All environments aligned" if env_stages else "No environments configured",
                 "integrations": integrations,
                 "configured": len(standby_apps) > 0,
-                "message": "No live release provider (Kubernetes GitOps or Argo CD) is currently connected." if not standby_apps else "",
+                "message": "No release management integrations are configured. Enable Kubernetes (K8S_ENABLED) or Argo CD (ARGOCD_ENABLED) to see live release data." if not standby_apps else "",
                 "last_updated": now,
             }
             self._overview_cache = res
