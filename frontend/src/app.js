@@ -2291,18 +2291,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   initStoredSession();
   initTheme();
 
-  // Navigation tab clicks: runner toy jumps to the tab before redirecting user
+  // Navigation tab clicks: runner toy updates position and view renders immediately
   $('#tabs').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-view]');
     if (btn) {
       const targetView = btn.dataset.view;
       if (targetView === currentView) return;
 
-      // Animate mascot jump to clicked button first, then render view
       updateMascotPosition(btn);
-      setTimeout(() => {
-        render(targetView);
-      }, 220);
+      render(targetView);
     }
   });
 
@@ -2328,8 +2325,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Global user activity tracking to keep mascot in idle mode
-  ['mousemove', 'keydown', 'click', 'scroll'].forEach(evt => {
+  // Global user activity tracking to keep mascot in idle mode (debounced/discrete events only)
+  ['keydown', 'click'].forEach(evt => {
     window.addEventListener(evt, () => {
       resetMascotIdleTimer();
     }, { passive: true });

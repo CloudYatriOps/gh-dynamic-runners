@@ -500,11 +500,22 @@ class KubernetesReleaseProvider:
             headers["Authorization"] = f"Bearer {token}"
         return headers
 
+    _gitops_tags_cache: Dict[str, Tuple[float, Any]] = {}
+    _commit_info_cache: Dict[str, Tuple[float, Any]] = {}
+    _compare_cache: Dict[str, Tuple[float, Any]] = {}
+    _deploy_commits_cache: Dict[str, Tuple[float, Any]] = {}
+
     def _fetch_gitops_env_tags(self, env_name: str, deploy_repo: str = "", pattern: str = "_env/{env}.yaml") -> Dict[str, Any]:
         """Fetch GitOps service configuration for a given environment and repository."""
         target_repo = deploy_repo or self._config.deploy_repo
         env_lower = env_name.lower()
         file_subpath = pattern.replace("{env}", env_lower).replace("{ENV}", env_name.upper())
+
+        cache_key = f"{target_repo}:{file_subpath}"
+        now_ts = time.time()
+        cached = self._gitops_tags_cache.get(cache_key)
+        if cached and (now_ts - cached[0] < 120.0):
+            return cached[1]
 
         # 1. First check local filesystem if deployed manifests exist locally
         for candidate_dir in [Path("./winfotest-deploy"), Path("../winfotest-deploy"), Path("/opt/winfotest-deploy")]:
@@ -513,21 +524,25 @@ class KubernetesReleaseProvider:
                 try:
                     import yaml
                     with open(env_file, "r", encoding="utf-8") as f:
-                        return yaml.safe_load(f) or {}
+                        data = yaml.safe_load(f) or {}
+                        self._gitops_tags_cache[cache_key] = (now_ts, data)
+                        return data
                 except Exception as exc:
                     logger.debug("Failed reading local %s: %s", env_file, exc)
 
         # 2. Query GitHub App API for contents
         try:
             url = f"https://api.github.com/repos/{target_repo}/contents/{file_subpath}"
-            resp = requests.get(url, headers=self._github_headers(), timeout=10)
+            resp = requests.get(url, headers=self._github_headers(), timeout=4)
             if resp.status_code == 200:
                 import yaml
                 data = resp.json()
                 content_b64 = data.get("content", "")
                 if content_b64:
                     raw = base64.b64decode(content_b64).decode("utf-8")
-                    return yaml.safe_load(raw) or {}
+                    parsed = yaml.safe_load(raw) or {}
+                    self._gitops_tags_cache[cache_key] = (now_ts, parsed)
+                    return parsed
         except Exception as exc:
             logger.warning("Failed fetching gitops file for %s in %s: %s", env_name, target_repo, exc)
         return {}
@@ -537,11 +552,20 @@ class KubernetesReleaseProvider:
         if not sha or sha in ("pending", "latest", "unknown"):
             return None
         target_repo = source_repo or self._config.source_repo
+
+        cache_key = f"{target_repo}:{sha}"
+        now_ts = time.time()
+        cached = self._commit_info_cache.get(cache_key)
+        if cached and (now_ts - cached[0] < 300.0):
+            return cached[1]
+
         try:
             url = f"https://api.github.com/repos/{target_repo}/commits/{sha}"
-            resp = requests.get(url, headers=self._github_headers(), timeout=10)
+            resp = requests.get(url, headers=self._github_headers(), timeout=4)
             if resp.status_code == 200:
-                return resp.json()
+                data = resp.json()
+                self._commit_info_cache[cache_key] = (now_ts, data)
+                return data
         except Exception as exc:
             logger.debug("Failed fetching commit info for %s in %s: %s", sha, target_repo, exc)
         return None
@@ -551,11 +575,20 @@ class KubernetesReleaseProvider:
         if not base_sha or not head_sha or base_sha == head_sha:
             return {"status": "identical", "ahead_by": 0, "behind_by": 0}
         target_repo = source_repo or self._config.source_repo
+
+        cache_key = f"{target_repo}:{base_sha}...{head_sha}"
+        now_ts = time.time()
+        cached = self._compare_cache.get(cache_key)
+        if cached and (now_ts - cached[0] < 300.0):
+            return cached[1]
+
         try:
             url = f"https://api.github.com/repos/{target_repo}/compare/{base_sha}...{head_sha}"
-            resp = requests.get(url, headers=self._github_headers(), timeout=10)
+            resp = requests.get(url, headers=self._github_headers(), timeout=4)
             if resp.status_code == 200:
-                return resp.json()
+                data = resp.json()
+                self._compare_cache[cache_key] = (now_ts, data)
+                return data
         except Exception as exc:
             logger.debug("Commit comparison error (%s...%s in %s): %s", base_sha, head_sha, target_repo, exc)
         return {"status": "unavailable", "ahead_by": None, "behind_by": None}
@@ -563,11 +596,20 @@ class KubernetesReleaseProvider:
     def _fetch_recent_deploy_commits(self, limit: int = 15, deploy_repo: str = "") -> List[Dict[str, Any]]:
         """Fetch recent deployment commits from deploy repository for activity timeline."""
         target_repo = deploy_repo or self._config.deploy_repo
+
+        cache_key = f"{target_repo}:{limit}"
+        now_ts = time.time()
+        cached = self._deploy_commits_cache.get(cache_key)
+        if cached and (now_ts - cached[0] < 120.0):
+            return cached[1]
+
         try:
             url = f"https://api.github.com/repos/{target_repo}/commits?per_page={limit}"
-            resp = requests.get(url, headers=self._github_headers(), timeout=10)
+            resp = requests.get(url, headers=self._github_headers(), timeout=4)
             if resp.status_code == 200:
-                return resp.json()
+                data = resp.json()
+                self._deploy_commits_cache[cache_key] = (now_ts, data)
+                return data
         except Exception as exc:
             logger.debug("Failed fetching deploy commits for %s: %s", target_repo, exc)
         return []
@@ -1072,7 +1114,7 @@ class CompositeReleaseProvider:
         self._k8s = KubernetesReleaseProvider(self._config)
         self._overview_cache: Optional[Dict[str, Any]] = None
         self._overview_cache_time: float = 0.0
-        self._cache_ttl: float = 20.0  # seconds
+        self._cache_ttl: float = 120.0  # seconds
 
     @property
     def any_configured(self) -> bool:

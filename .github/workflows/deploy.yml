@@ -191,7 +191,7 @@ jobs:
           ok=0
           echo "Waiting for controller to become healthy on port ${port}..."
           for i in $(seq 1 45); do
-            if curl -fsS "http://127.0.0.1:${port}/healthz" >/tmp/health.json 2>/dev/null; then
+            if curl -fsS --max-time 5 "http://127.0.0.1:${port}/healthz" >/tmp/health.json 2>/dev/null; then
               echo "Controller became healthy on attempt ${i}!"
               ok=1
               break

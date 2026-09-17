@@ -506,7 +506,6 @@ def healthz():
         docker_ok, docker_reason = False, type(exc).__name__
 
     db = database.health()
-    storage = runners.get_storage_health()
     gh = github_client.verify_app_credentials()
 
     db_ok = not db.get("configured") or bool(db.get("connected"))
@@ -514,7 +513,10 @@ def healthz():
     is_ok = docker_ok and db_ok and gh_ok
     status = "ok" if is_ok else "degraded"
 
-    # Release management integration health is tracked separately and does not degrade core platform
+    # Fast cached storage metrics
+    storage = runners.get_storage_health()
+
+    # Fast integration status check without re-running full GitOps pipelines
     rel_health = release_management.get_provider().get_health()
 
     body = {

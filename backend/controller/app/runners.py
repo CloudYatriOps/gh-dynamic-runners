@@ -710,58 +710,75 @@ def terminate_runner(identifier: str, reason: str = "manual_termination") -> boo
         return False
 
 
-def get_storage_health(path: str = "/") -> Dict:
-    """Returns disk and container storage capacity metrics with health status."""
-    try:
-        total, used, free = shutil.disk_usage(path)
-        percent = round((used / total) * 100, 1) if total > 0 else 0.0
-        status = "healthy"
-        if percent >= 90.0:
-            status = "critical"
-        elif percent >= 80.0:
-            status = "warning"
+_storage_health_cache: Optional[Dict] = None
+_storage_health_cache_time: float = 0.0
+_storage_health_lock = threading.Lock()
 
-        docker_stats = {
-            "managed_containers": 0,
-            "running_containers": 0,
-            "stopped_containers": 0,
-            "dangling_images": 0,
-        }
+
+def get_storage_health(path: str = "/", force: bool = False) -> Dict:
+    """Returns disk and container storage capacity metrics with health status (cached for 30s)."""
+    global _storage_health_cache, _storage_health_cache_time
+    now = time.time()
+    if not force and _storage_health_cache and (now - _storage_health_cache_time < 30.0):
+        return _storage_health_cache
+
+    with _storage_health_lock:
+        if not force and _storage_health_cache and (now - _storage_health_cache_time < 30.0):
+            return _storage_health_cache
+
         try:
-            cli = client_()
-            managed = cli.containers.list(all=True, filters={"label": LABEL_MANAGED})
-            docker_stats["managed_containers"] = len(managed)
-            docker_stats["running_containers"] = len([c for c in managed if c.status in ("running", "restarting")])
-            docker_stats["stopped_containers"] = len([c for c in managed if c.status not in ("running", "restarting")])
+            total, used, free = shutil.disk_usage(path)
+            percent = round((used / total) * 100, 1) if total > 0 else 0.0
+            status = "healthy"
+            if percent >= 90.0:
+                status = "critical"
+            elif percent >= 80.0:
+                status = "warning"
+
+            docker_stats = {
+                "managed_containers": 0,
+                "running_containers": 0,
+                "stopped_containers": 0,
+                "dangling_images": 0,
+            }
             try:
-                docker_stats["dangling_images"] = len(cli.images.list(filters={"dangling": True}))
+                cli = client_()
+                managed = cli.containers.list(all=True, filters={"label": LABEL_MANAGED})
+                docker_stats["managed_containers"] = len(managed)
+                docker_stats["running_containers"] = len([c for c in managed if c.status in ("running", "restarting")])
+                docker_stats["stopped_containers"] = len([c for c in managed if c.status not in ("running", "restarting")])
+                try:
+                    docker_stats["dangling_images"] = len(cli.images.list(filters={"dangling": True}))
+                except Exception:
+                    pass
             except Exception:
                 pass
-        except Exception:
-            pass
 
-        return {
-            "path": path,
-            "total_bytes": total,
-            "used_bytes": used,
-            "free_bytes": free,
-            "total_gb": round(total / (1024**3), 2),
-            "used_gb": round(used / (1024**3), 2),
-            "free_gb": round(free / (1024**3), 2),
-            "percent_used": percent,
-            "status": status,
-            "warning_threshold_percent": 80,
-            "critical_threshold_percent": 90,
-            "docker": docker_stats,
-        }
-    except Exception as exc:
-        return {
-            "path": path,
-            "status": "unknown",
-            "error": str(exc),
-            "percent_used": 0.0,
-            "docker": {},
-        }
+            result = {
+                "path": path,
+                "total_bytes": total,
+                "used_bytes": used,
+                "free_bytes": free,
+                "total_gb": round(total / (1024**3), 2),
+                "used_gb": round(used / (1024**3), 2),
+                "free_gb": round(free / (1024**3), 2),
+                "percent_used": percent,
+                "status": status,
+                "warning_threshold_percent": 80,
+                "critical_threshold_percent": 90,
+                "docker": docker_stats,
+            }
+            _storage_health_cache = result
+            _storage_health_cache_time = time.time()
+            return result
+        except Exception as exc:
+            return {
+                "path": path,
+                "status": "unknown",
+                "error": str(exc),
+                "percent_used": 0.0,
+                "docker": {},
+            }
 
 
 def cleanup_stale_storage(max_stopped_age_seconds: int = 1800, prune_dangling_images: bool = True) -> Dict[str, int]:
