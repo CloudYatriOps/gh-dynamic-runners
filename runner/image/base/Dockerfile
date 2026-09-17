@@ -40,8 +40,10 @@ RUN apt-get update \
  && unzip -q /tmp/awscliv2.zip -d /tmp/ \
  && /tmp/aws/install \
  && rm -rf /tmp/aws /tmp/awscliv2.zip \
- # Install OCI CLI via pip (with break-system-packages or in system path)
- && pip3 install --no-cache-dir --break-system-packages oci-cli \
+  # Install OCI CLI in isolated virtual environment to prevent Ubuntu 24.04 distutils-precedence conflicts
+  && python3 -m venv /opt/oci-cli-venv \
+  && /opt/oci-cli-venv/bin/pip install --no-cache-dir oci-cli \
+  && ln -sf /opt/oci-cli-venv/bin/oci /usr/local/bin/oci \
  # Install kubectl
  && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
  && chmod +x /usr/local/bin/kubectl \
