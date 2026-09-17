@@ -1345,18 +1345,21 @@ def delete_runner_profile(name: str) -> bool:
 # --------------------------------------------------------------------------
 
 
-def list_release_applications() -> List[Dict]:
+def list_release_applications(active_only: bool = False) -> List[Dict]:
     if not available():
         return []
     try:
         with cursor() as cur:
-            cur.execute("""
+            query = """
                 SELECT id, app_name, display_name, source_repo, deploy_repo,
                        environments, environment_customers, k8s_namespace, credential_name, gitops_file_pattern,
                        is_active, created_at, updated_at
                 FROM release_applications
-                ORDER BY id ASC
-            """)
+            """
+            if active_only:
+                query += " WHERE is_active = true"
+            query += " ORDER BY id ASC"
+            cur.execute(query)
             rows = []
             for r in cur.fetchall():
                 row = dict(r)
