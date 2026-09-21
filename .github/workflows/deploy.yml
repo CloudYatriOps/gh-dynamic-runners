@@ -267,7 +267,12 @@ jobs:
             echo -n "Pip: "; pip3 --version
             echo -n "GitHub CLI: "; gh --version | head -1
             echo -n "Terraform: "; terraform -version | head -1
-            echo -n "OCI CLI: "; oci --version
+            echo "--- PATH and /usr/local/bin inspection ---"
+            echo "PATH=$PATH"
+            ls -la /usr/local/bin || true
+            ls -la /opt/oci-cli-venv/bin || true
+            echo -n "OCI CLI: "; /opt/oci-cli-venv/bin/oci --version || true
+            echo -n "OCI CLI (via PATH): "; oci --version
             echo -n "AWS CLI: "; aws --version
             echo -n "Kubectl: "; kubectl version --client
             echo -n "Helm: "; helm version --short
