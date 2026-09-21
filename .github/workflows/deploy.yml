@@ -253,6 +253,32 @@ jobs:
               jq . /tmp/releases.json
             fi
           fi
+
+      - name: Validate Runner Image and CLI Packages (OCI, AWS, Kubectl, Helm, Terraform)
+        run: |
+          echo "=== Testing ghcr.io/winfosolutions/gh-runner-base:latest container creation and tool packages ==="
+          docker run --rm --entrypoint /bin/bash ghcr.io/winfosolutions/gh-runner-base:latest -c '
+            set -e
+            echo "--- User and OS ---"
+            id
+            uname -a
+            echo "--- CLI Tooling Validation ---"
+            echo -n "Python: "; python3 --version
+            echo -n "Pip: "; pip3 --version
+            echo -n "GitHub CLI: "; gh --version | head -1
+            echo -n "Terraform: "; terraform -version | head -1
+            echo -n "OCI CLI: "; oci --version
+            echo -n "AWS CLI: "; aws --version
+            echo -n "Kubectl: "; kubectl version --client
+            echo -n "Helm: "; helm version --short
+            echo -n "Helmfile: "; helmfile --version
+            echo -n "Helm-docs: "; helm-docs --version
+            echo -n "ArgoCD: "; argocd version --client --short
+            echo -n "Docker CLI: "; docker --version
+            echo "--- OCI CLI execution smoke test ---"
+            oci --help > /dev/null && echo "OCI CLI executed successfully!"
+            echo "✓ ALL REQUIRED RUNNER PACKAGES VERIFIED SUCCESSFULLY"
+          '
           # Migrations run at controller startup; surface the resulting version.
           {
             echo "### Deployment"
