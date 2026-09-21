@@ -43,6 +43,14 @@ jobs:
           pip --version
           gh --version
           terraform --version
+          oci --version
+          aws --version
+          kubectl version --client
+          helm version
+          helmfile --version
+          helm-docs --version
+          argocd version --client
+          docker --version
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
@@ -88,6 +96,14 @@ jobs:
           pip --version
           gh --version
           terraform --version
+          oci --version
+          aws --version
+          kubectl version --client
+          helm version
+          helmfile --version
+          helm-docs --version
+          argocd version --client
+          docker --version
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
@@ -118,6 +134,14 @@ jobs:
           pip --version
           gh --version
           terraform --version
+          oci --version
+          aws --version
+          kubectl version --client
+          helm version
+          helmfile --version
+          helm-docs --version
+          argocd version --client
+          docker --version
           echo "=== Verify Headless GitHub CLI Authentication ==="
           gh auth status
           echo "=== Verify Safe Read-Only GitHub Operation ==="
