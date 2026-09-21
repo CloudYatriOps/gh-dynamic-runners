@@ -193,7 +193,7 @@ jobs:
               exit 1
             fi
           done
-          docker build -t ghcr.io/winfosolutions/gh-runner-base:latest runner/image/base/
+          docker build --no-cache -t ghcr.io/winfosolutions/gh-runner-base:latest runner/image/base/
 
       - name: Verify health and report deployment
         working-directory: ${{ env.DEPLOY_ROOT }}
