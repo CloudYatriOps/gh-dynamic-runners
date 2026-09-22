@@ -2598,6 +2598,98 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  // Quick Preset Chips for Credentials
+  const credPresetChip = event.target.closest('[data-preset]');
+  if (credPresetChip) {
+    const preset = credPresetChip.dataset.preset;
+    if (preset === 'oci') {
+      if (!$('#cred-modal-name').disabled) $('#cred-modal-name').value = 'oci';
+      $('#cred-modal-target').value = '/home/runner/.oci';
+      $('#cred-modal-source-path').value = '${HOST_HOME}/.oci';
+      $('#cred-modal-mode').value = 'ro';
+      $('#cred-modal-env').value = JSON.stringify({ OCI_CONFIG_FILE: '/home/runner/.oci/config' });
+    } else if (preset === 'kube') {
+      if (!$('#cred-modal-name').disabled) $('#cred-modal-name').value = 'kube';
+      $('#cred-modal-target').value = '/home/runner/.kube';
+      $('#cred-modal-source-path').value = '${HOST_HOME}/.kube';
+      $('#cred-modal-mode').value = 'ro';
+      $('#cred-modal-env').value = JSON.stringify({ KUBECONFIG: '/home/runner/.kube/config' });
+    } else if (preset === 'aws') {
+      if (!$('#cred-modal-name').disabled) $('#cred-modal-name').value = 'aws';
+      $('#cred-modal-target').value = '/home/runner/.aws';
+      $('#cred-modal-source-path').value = '${HOST_HOME}/.aws';
+      $('#cred-modal-mode').value = 'ro';
+      $('#cred-modal-env').value = JSON.stringify({ AWS_CONFIG_FILE: '/home/runner/.aws/config', AWS_SHARED_CREDENTIALS_FILE: '/home/runner/.aws/credentials' });
+    } else if (preset === 'docker') {
+      if (!$('#cred-modal-name').disabled) $('#cred-modal-name').value = 'docker';
+      $('#cred-modal-target').value = '/home/runner/.docker';
+      $('#cred-modal-source-path').value = '${HOST_HOME}/.docker';
+      $('#cred-modal-mode').value = 'ro';
+      $('#cred-modal-env').value = '';
+    } else if (preset === 'ssh') {
+      if (!$('#cred-modal-name').disabled) $('#cred-modal-name').value = 'deploy-ssh-key';
+      $('#cred-modal-target').value = '/home/runner/.ssh';
+      $('#cred-modal-mode').value = 'ro';
+      $('#cred-modal-mode-upload').click();
+    }
+    return;
+  }
+
+  // Quick Profile Preset Templates
+  const profPresetChip = event.target.closest('[data-profile-preset]');
+  if (profPresetChip) {
+    const pPreset = profPresetChip.dataset.profilePreset;
+    if (pPreset === 'oci-base') {
+      if (!$('#prof-modal-name').disabled) $('#prof-modal-name').value = 'oci-runner';
+      $('#prof-modal-group').value = 'winfo-rg';
+      $('#prof-modal-tags').value = 'winfo-runner, oci, terraform, oci-dyn';
+      $('#prof-modal-image').value = 'ghcr.io/winfosolutions/gh-runner-base:latest';
+      $('#prof-modal-cpu').value = '2.0';
+      $('#prof-modal-mem').value = '4g';
+      $('#prof-modal-creds').value = 'oci';
+    } else if (pPreset === 'k8s-heavy') {
+      if (!$('#prof-modal-name').disabled) $('#prof-modal-name').value = 'k8s-builder';
+      $('#prof-modal-group').value = 'winfo-rg';
+      $('#prof-modal-tags').value = 'winfo-runner, kube, helm, docker, winfotest-dyn';
+      $('#prof-modal-image').value = 'ghcr.io/winfosolutions/gh-runner-base:latest';
+      $('#prof-modal-cpu').value = '4.0';
+      $('#prof-modal-mem').value = '8g';
+      $('#prof-modal-creds').value = 'kube, docker';
+    } else if (pPreset === 'micro-test') {
+      if (!$('#prof-modal-name').disabled) $('#prof-modal-name').value = 'light-test';
+      $('#prof-modal-group').value = 'winfo-rg';
+      $('#prof-modal-tags').value = 'winfo-runner, test';
+      $('#prof-modal-image').value = 'ghcr.io/winfosolutions/gh-runner-base:latest';
+      $('#prof-modal-cpu').value = '1.0';
+      $('#prof-modal-mem').value = '2g';
+      $('#prof-modal-creds').value = '';
+    }
+    return;
+  }
+
+  // Remove selected file from dropzone
+  if (event.target.id === 'btn-remove-selected-file') {
+    selectedCredContent = null;
+    selectedCredFileName = null;
+    selectedCredFileType = null;
+    const fileInput = $('#cred-modal-file-input');
+    if (fileInput) fileInput.value = '';
+    const preview = $('#cred-file-preview-card');
+    if (preview) preview.hidden = true;
+    const dropzone = $('#cred-dropzone');
+    if (dropzone) dropzone.hidden = false;
+    const statusEl = $('#cred-modal-file-status');
+    if (statusEl) statusEl.textContent = '';
+    return;
+  }
+
+  // Clear paste area
+  if (event.target.id === 'btn-clear-paste') {
+    const pasteArea = $('#cred-modal-paste-content');
+    if (pasteArea) pasteArea.value = '';
+    return;
+  }
+
   // Edit / Replace Credential button
   const editCredBtn = event.target.closest('.edit-cred-btn');
   if (editCredBtn) {
@@ -3161,6 +3253,12 @@ document.addEventListener('change', (event) => {
     if (pathSec) pathSec.hidden = credInputMode !== 'path';
     if (uploadSec) uploadSec.hidden = credInputMode !== 'upload';
     if (pasteSec) pasteSec.hidden = credInputMode !== 'paste';
+    
+    // Update card styling
+    ['upload', 'paste', 'path'].forEach(m => {
+      const card = $(`#card-mode-${m}`);
+      if (card) card.classList.toggle('active', credInputMode === m);
+    });
     return;
   }
 
@@ -3168,10 +3266,17 @@ document.addEventListener('change', (event) => {
   if (event.target.id === 'cred-modal-file-input') {
     const file = event.target.files && event.target.files[0];
     const statusEl = $('#cred-modal-file-status');
+    const previewCard = $('#cred-file-preview-card');
+    const dropzone = $('#cred-dropzone');
+    const previewName = $('#preview-file-name');
+    const previewMeta = $('#preview-file-meta');
+
     if (!file) {
       selectedCredContent = null;
       selectedCredFileName = null;
       selectedCredFileType = null;
+      if (previewCard) previewCard.hidden = true;
+      if (dropzone) dropzone.hidden = false;
       if (statusEl) statusEl.textContent = '';
       return;
     }
@@ -3185,8 +3290,14 @@ document.addEventListener('change', (event) => {
       selectedCredContent = e.target.result;
       selectedCredFileName = file.name;
       selectedCredFileType = file.name.includes('.') ? `.${file.name.split('.').pop()}` : '';
+      if (previewCard && previewName && previewMeta) {
+        previewName.textContent = file.name;
+        previewMeta.textContent = `${(file.size / 1024).toFixed(1)} KB · Ready to store encrypted`;
+        previewCard.hidden = false;
+      }
+      if (dropzone) dropzone.hidden = true;
       if (statusEl) {
-        statusEl.innerHTML = `<span class="pill pill-ok">Loaded ${esc(file.name)} (${(file.size / 1024).toFixed(1)} KB)</span>`;
+        statusEl.innerHTML = `<span class="pill pill-ok">✓ Ready: ${esc(file.name)} (${(file.size / 1024).toFixed(1)} KB)</span>`;
       }
     };
     reader.onerror = () => {
@@ -3194,6 +3305,36 @@ document.addEventListener('change', (event) => {
     };
     reader.readAsText(file);
     return;
+  }
+});
+
+// Drag and drop listeners for upload dropzone
+document.addEventListener('dragover', (e) => {
+  const dropzone = e.target.closest('#cred-dropzone');
+  if (dropzone) {
+    e.preventDefault();
+    dropzone.classList.add('drag-over');
+  }
+});
+document.addEventListener('dragleave', (e) => {
+  const dropzone = e.target.closest('#cred-dropzone');
+  if (dropzone) {
+    dropzone.classList.remove('drag-over');
+  }
+});
+document.addEventListener('drop', (e) => {
+  const dropzone = e.target.closest('#cred-dropzone');
+  if (dropzone) {
+    e.preventDefault();
+    dropzone.classList.remove('drag-over');
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length > 0) {
+      const fileInput = $('#cred-modal-file-input');
+      if (fileInput) {
+        fileInput.files = files;
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
   }
 });
 

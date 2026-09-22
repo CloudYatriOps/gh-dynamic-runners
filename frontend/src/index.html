@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2.2.0">
+<link rel="stylesheet" href="style.css?v=2.3.0">
 </head>
 <body>
 
@@ -173,56 +173,132 @@
 <div id="profile-modal" class="modal" hidden>
   <div class="modal-card modal-lg">
     <div class="modal-head">
-      <h3 id="profile-modal-title">Add Runner Profile</h3>
+      <div style="display:flex; align-items:center; gap:0.75rem;">
+        <div class="modal-icon-badge" style="background:linear-gradient(135deg, rgba(168,85,247,0.2), rgba(59,130,246,0.15)); border:1px solid rgba(168,85,247,0.3); width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; box-shadow:0 4px 12px rgba(0,0,0,0.3);">⚡</div>
+        <div>
+          <h3 id="profile-modal-title" style="margin:0; font-size:1.25rem;">Runner Profile Configuration</h3>
+          <p class="muted small" style="margin:0.2rem 0 0;">Configure container images, hardware CPU/memory allocations, and self-hosted capability tags.</p>
+        </div>
+      </div>
       <button type="button" class="icon-btn-close" id="profile-modal-close" aria-label="Close modal">&times;</button>
     </div>
-    <p class="muted small">Profiles configure container images, hardware resource limits, target runner groups, and workflow self-hosted capability tags.</p>
+
+    <!-- Quick Profile Templates -->
+    <div class="config-preset-selector">
+      <span class="config-preset-label">⚡ Template Presets:</span>
+      <div class="config-preset-chips">
+        <button type="button" class="config-preset-chip" data-profile-preset="oci-base">
+          <span class="preset-icon">☁️</span>
+          <span class="preset-name">OCI Dev Profile (2 vCPU / 4 GB)</span>
+        </button>
+        <button type="button" class="config-preset-chip" data-profile-preset="k8s-heavy">
+          <span class="preset-icon">☸️</span>
+          <span class="preset-name">Kubernetes Build (4 vCPU / 8 GB)</span>
+        </button>
+        <button type="button" class="config-preset-chip" data-profile-preset="micro-test">
+          <span class="preset-icon">🧪</span>
+          <span class="preset-name">Lightweight Test (1 vCPU / 2 GB)</span>
+        </button>
+      </div>
+    </div>
     
     <form id="profile-modal-form">
       <div class="form-grid-2">
         <div class="field-group">
-          <label for="prof-modal-name">Profile Name (e.g. oci-runner, k8s-builder)</label>
-          <input id="prof-modal-name" name="name" placeholder="oci-runner" required pattern="^[a-zA-Z0-9_-]+$">
+          <label for="prof-modal-name">
+            <span>Profile Identifier</span>
+            <span class="field-hint">e.g. oci-runner, k8s-builder</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🏷️</span>
+            <input id="prof-modal-name" name="name" placeholder="oci-runner" required pattern="^[a-zA-Z0-9_-]+$">
+          </div>
         </div>
         <div class="field-group">
-          <label for="prof-modal-group">Target Runner Group (e.g. winfo-rg)</label>
-          <input id="prof-modal-group" name="runner_group" value="winfo-rg" required>
+          <label for="prof-modal-group">
+            <span>Target Runner Group</span>
+            <span class="field-hint">Registered GitHub runner group</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">👥</span>
+            <input id="prof-modal-group" name="runner_group" value="winfo-rg" required>
+          </div>
         </div>
       </div>
+
       <div class="form-grid-2">
         <div class="field-group">
-          <label for="prof-modal-tags">Workflow Runner Tags (comma-separated, e.g. winfo-runner, oci, terraform)</label>
-          <input id="prof-modal-tags" name="runner_tags" placeholder="winfo-runner, oci, terraform" required>
+          <label for="prof-modal-tags">
+            <span>Workflow Capability Tags</span>
+            <span class="field-hint">Comma-separated tags for runs-on in workflows</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🏷️</span>
+            <input id="prof-modal-tags" name="runner_tags" placeholder="winfo-runner, oci, terraform" required>
+          </div>
         </div>
         <div class="field-group">
-          <label for="prof-modal-image">Container Image</label>
-          <input id="prof-modal-image" name="image" value="ghcr.io/winfosolutions/runner-base:latest" required>
+          <label for="prof-modal-image">
+            <span>Container Image URL</span>
+            <span class="field-hint">GHCR or DockerHub container tag</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🐳</span>
+            <input id="prof-modal-image" name="image" value="ghcr.io/winfosolutions/runner-base:latest" required>
+          </div>
         </div>
       </div>
+
       <div class="form-grid-2">
         <div class="field-group">
-          <label for="prof-modal-cpu">CPU Limit (cores)</label>
-          <input id="prof-modal-cpu" name="cpu_limit" type="number" step="0.25" min="0.25" max="32" value="1.0" required>
+          <label for="prof-modal-cpu">
+            <span>CPU Allocation</span>
+            <span class="field-hint">Cores (0.25 to 32)</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🎛️</span>
+            <input id="prof-modal-cpu" name="cpu_limit" type="number" step="0.25" min="0.25" max="32" value="1.0" required>
+          </div>
         </div>
         <div class="field-group">
-          <label for="prof-modal-mem">Memory Limit (e.g. 2g, 4g, 8g)</label>
-          <input id="prof-modal-mem" name="memory_limit" value="2g" required pattern="^[0-9]+[mMgG]$">
+          <label for="prof-modal-mem">
+            <span>Memory Limit</span>
+            <span class="field-hint">e.g. 2g, 4g, 8g, 16g</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">💾</span>
+            <input id="prof-modal-mem" name="memory_limit" value="2g" required pattern="^[0-9]+[mMgG]$">
+          </div>
         </div>
       </div>
+
       <div class="field-group">
-        <label for="prof-modal-creds">Required Credentials (comma-separated names e.g. oci, aws, kube)</label>
-        <input id="prof-modal-creds" name="required_credentials" placeholder="oci, kube">
+        <label for="prof-modal-creds">
+          <span>Required Injected Credentials</span>
+          <span class="field-hint">Comma-separated credential mount names e.g. oci, aws, kube</span>
+        </label>
+        <div class="input-with-icon">
+          <span class="input-icon">🔑</span>
+          <input id="prof-modal-creds" name="required_credentials" placeholder="oci, kube">
+        </div>
       </div>
-      <div class="field-group">
-        <label class="radio-label">
-          <input type="checkbox" id="prof-modal-active" name="is_active" checked>
-          Enable Runner Profile & Tags for Workflows
+
+      <div class="field-group" style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:var(--radius); padding:0.85rem 1rem;">
+        <label class="radio-label" style="display:flex; align-items:center; gap:0.65rem; margin:0; cursor:pointer;">
+          <input type="checkbox" id="prof-modal-active" name="is_active" checked style="width:auto; transform:scale(1.15);">
+          <div>
+            <strong style="color:#fff; font-size:0.88rem; display:block;">Enable Runner Profile & Capability Routing</strong>
+            <span class="muted small">Active profiles are automatically resolved when GitHub Actions sends workflow_job webhooks.</span>
+          </div>
         </label>
       </div>
+
       <div id="profile-modal-msg" class="msg"></div>
       <div class="modal-actions">
         <button type="button" id="profile-modal-cancel" class="ghost">Cancel</button>
-        <button type="submit" class="primary" id="profile-modal-submit-btn">Save Runner Profile</button>
+        <button type="submit" class="primary" id="profile-modal-submit-btn">
+          <span>💾</span> Save Runner Profile
+        </button>
       </div>
     </form>
   </div>
@@ -232,79 +308,204 @@
 <div id="credential-modal" class="modal" hidden>
   <div class="modal-card modal-lg">
     <div class="modal-head">
-      <h3 id="cred-modal-title">Add Runner Credential Mount</h3>
+      <div style="display:flex; align-items:center; gap:0.75rem;">
+        <div class="modal-icon-badge" style="background:linear-gradient(135deg, rgba(59,130,246,0.2), rgba(16,185,129,0.15)); border:1px solid rgba(59,130,246,0.3); width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; box-shadow:0 4px 12px rgba(0,0,0,0.3);">🔑</div>
+        <div>
+          <h3 id="cred-modal-title" style="margin:0; font-size:1.25rem;">Runner Credential Configuration</h3>
+          <p class="muted small" style="margin:0.2rem 0 0;">Secure secret files, credentials, and volume mounts injected into ephemeral runners at runtime.</p>
+        </div>
+      </div>
       <button type="button" class="icon-btn-close" id="credential-modal-close" aria-label="Close modal">&times;</button>
     </div>
-    <p class="muted small">Configure secrets, configuration files, and filesystem mounts into ephemeral runner containers. Secret contents are stored securely and never shown in the UI.</p>
+
+    <!-- Quick Preset Cards -->
+    <div class="config-preset-selector">
+      <span class="config-preset-label">⚡ Quick Presets:</span>
+      <div class="config-preset-chips">
+        <button type="button" class="config-preset-chip" data-preset="oci">
+          <span class="preset-icon">☁️</span>
+          <span class="preset-name">Oracle Cloud (OCI)</span>
+        </button>
+        <button type="button" class="config-preset-chip" data-preset="kube">
+          <span class="preset-icon">☸️</span>
+          <span class="preset-name">Kubernetes (Kubeconfig)</span>
+        </button>
+        <button type="button" class="config-preset-chip" data-preset="aws">
+          <span class="preset-icon">📦</span>
+          <span class="preset-name">AWS Credentials</span>
+        </button>
+        <button type="button" class="config-preset-chip" data-preset="docker">
+          <span class="preset-icon">🐳</span>
+          <span class="preset-name">Docker Auth</span>
+        </button>
+        <button type="button" class="config-preset-chip" data-preset="ssh">
+          <span class="preset-icon">🔐</span>
+          <span class="preset-name">SSH / Deploy Key</span>
+        </button>
+      </div>
+    </div>
     
     <form id="credential-modal-form">
       <div class="form-grid-2">
         <div class="field-group">
-          <label for="cred-modal-name">Credential Name (e.g. oci, aws, kube, custom-certs)</label>
-          <input id="cred-modal-name" name="name" placeholder="custom-auth" required pattern="^[a-zA-Z0-9_-]+$">
+          <label for="cred-modal-name">
+            <span>Credential Name</span>
+            <span class="field-hint">e.g. oci, aws, kube, custom-certs</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🏷️</span>
+            <input id="cred-modal-name" name="name" placeholder="e.g. oci, kube, devops-pat" required pattern="^[a-zA-Z0-9_-]+$">
+          </div>
         </div>
         <div class="field-group">
-          <label for="cred-modal-mode">Mount Mode</label>
-          <select id="cred-modal-mode" name="mode">
-            <option value="ro">ro (Read-Only - Recommended)</option>
-            <option value="rw">rw (Read-Write)</option>
-          </select>
-        </div>
-      </div>
-      <div class="field-group">
-        <label for="cred-modal-target">Container Target Path (Absolute path in runner container, e.g. /home/runner/.kube)</label>
-        <input id="cred-modal-target" name="target" placeholder="/home/runner/.kube" required pattern="^/.*$">
-      </div>
-      
-      <div class="field-group">
-        <label>Secret & Mount Input Method</label>
-        <div style="display:flex; gap:1rem; margin-bottom:0.75rem; flex-wrap:wrap;">
-          <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
-            <input type="radio" name="cred-modal-mode-select" value="path" id="cred-modal-mode-path" checked>
-            Remote Host Path (Host File or Directory)
+          <label for="cred-modal-mode">
+            <span>Mount Mode</span>
+            <span class="field-hint">Filesystem permission</span>
           </label>
-          <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
-            <input type="radio" name="cred-modal-mode-select" value="upload" id="cred-modal-mode-upload">
-            Upload File (Max 2 MB)
-          </label>
-          <label style="display:flex; align-items:center; gap:0.4rem; cursor:pointer;">
-            <input type="radio" name="cred-modal-mode-select" value="paste" id="cred-modal-mode-paste">
-            Paste Content
-          </label>
-        </div>
-        
-        <div id="cred-modal-path-section">
-          <label for="cred-modal-source-path" class="small muted">Host Source Path (Path on controller host, e.g. /home/runner/.kube)</label>
-          <div style="display:flex; gap:0.5rem; align-items:center;">
-            <input id="cred-modal-source-path" name="source_path" placeholder="/home/runner/.kube or ${HOST_HOME}/.kube">
-            <button type="button" class="ghost btn-sm" id="btn-validate-host-path" style="white-space:nowrap;">Validate Path</button>
+          <div class="input-with-icon">
+            <span class="input-icon">🛡️</span>
+            <select id="cred-modal-mode" name="mode">
+              <option value="ro">ro — Read-Only (Secure / Recommended)</option>
+              <option value="rw">rw — Read-Write (For persistent caches)</option>
+            </select>
           </div>
-          <div id="cred-modal-path-status" style="margin-top:0.35rem;"></div>
-          <p class="muted small" style="margin-top:0.25rem;">Bind-mounted directly from the host into ephemeral runner containers during job provisioning.</p>
-        </div>
-        
-        <div id="cred-modal-upload-section" hidden>
-          <label for="cred-modal-file-input" class="small muted">Select Secret File</label>
-          <input type="file" id="cred-modal-file-input" accept=".pem,.key,.pub,.crt,.cert,.json,.yaml,.yml,.conf,.config,.cfg,.ini,.env,.txt">
-          <p class="muted small" style="margin-top:0.25rem;">Supported formats: .pem, .key, .json, .yaml, .conf, .config, .ini, .env, id_rsa, kubeconfig. Max size: 2 MB.</p>
-          <div id="cred-modal-file-status" style="margin-top:0.25rem;"></div>
-        </div>
-        
-        <div id="cred-modal-paste-section" hidden>
-          <label for="cred-modal-paste-content" class="small muted">Paste Secret Content</label>
-          <textarea id="cred-modal-paste-content" rows="6" placeholder="Paste PEM private key, JSON configuration, or YAML content here..."></textarea>
-          <p class="muted small" style="margin-top:0.25rem;">Secret contents are stored securely and never visible in GET APIs or UI.</p>
         </div>
       </div>
 
       <div class="field-group">
-        <label for="cred-modal-env">Environment Variables (JSON object, optional)</label>
-        <input id="cred-modal-env" name="env" placeholder='{"KUBECONFIG": "/home/runner/.kube/config"}'>
+        <label for="cred-modal-target">
+          <span>Container Target Path</span>
+          <span class="field-hint">Destination mount path inside runner container</span>
+        </label>
+        <div class="input-with-icon">
+          <span class="input-icon">📂</span>
+          <input id="cred-modal-target" name="target" placeholder="/home/runner/.kube or /home/runner/.oci" required pattern="^/.*$">
+        </div>
       </div>
+      
+      <!-- Segmented Method Switcher Cards -->
+      <div class="field-group">
+        <label>
+          <span>Secret Source & Input Method</span>
+          <span class="field-hint">Choose how the credential payload is provided</span>
+        </label>
+        
+        <div class="method-selector-grid">
+          <label class="method-card" id="card-mode-upload">
+            <input type="radio" name="cred-modal-mode-select" value="upload" id="cred-modal-mode-upload">
+            <div class="method-card-content">
+              <div class="method-icon">📤</div>
+              <div class="method-info">
+                <div class="method-title">Upload Secret File</div>
+                <div class="method-desc">Upload .pem, .key, .json, kubeconfig, or .yaml directly into encrypted storage</div>
+              </div>
+              <div class="method-badge">Most Popular</div>
+            </div>
+          </label>
+
+          <label class="method-card" id="card-mode-paste">
+            <input type="radio" name="cred-modal-mode-select" value="paste" id="cred-modal-mode-paste">
+            <div class="method-card-content">
+              <div class="method-icon">📋</div>
+              <div class="method-info">
+                <div class="method-title">Paste Content / Key</div>
+                <div class="method-desc">Directly paste private keys, base64 configs, or environment definitions</div>
+              </div>
+            </div>
+          </label>
+
+          <label class="method-card active" id="card-mode-path">
+            <input type="radio" name="cred-modal-mode-select" value="path" id="cred-modal-mode-path" checked>
+            <div class="method-card-content">
+              <div class="method-icon">🖥️</div>
+              <div class="method-info">
+                <div class="method-title">Remote Host Path</div>
+                <div class="method-desc">Bind-mount an existing file or directory directly from the host filesystem</div>
+              </div>
+            </div>
+          </label>
+        </div>
+        
+        <!-- Modern Drag-and-Drop File Upload Zone -->
+        <div id="cred-modal-upload-section" class="interactive-panel" hidden>
+          <div class="upload-dropzone" id="cred-dropzone">
+            <input type="file" id="cred-modal-file-input" class="dropzone-file-input" accept=".pem,.key,.pub,.crt,.cert,.json,.yaml,.yml,.conf,.config,.cfg,.ini,.env,.txt">
+            <div class="dropzone-content">
+              <div class="dropzone-icon-circle">
+                <span class="dropzone-icon">📁</span>
+              </div>
+              <div class="dropzone-text">
+                <span class="dropzone-title">Drag & drop your secret file here, or <span class="dropzone-browse">browse files</span></span>
+                <span class="dropzone-sub">Supports: <code class="mono-badge">.pem</code>, <code class="mono-badge">.key</code>, <code class="mono-badge">kubeconfig</code>, <code class="mono-badge">.json</code>, <code class="mono-badge">.yaml</code>, <code class="mono-badge">.crt</code> (Max 2 MB)</span>
+              </div>
+            </div>
+          </div>
+          
+          <div id="cred-file-preview-card" class="file-preview-card" hidden>
+            <div class="file-preview-icon">📄</div>
+            <div class="file-preview-details">
+              <div class="file-preview-name" id="preview-file-name">filename.pem</div>
+              <div class="file-preview-meta" id="preview-file-meta">0.0 KB · Ready to store encrypted</div>
+            </div>
+            <button type="button" class="file-preview-remove" id="btn-remove-selected-file" title="Remove file">&times;</button>
+          </div>
+
+          <div id="cred-modal-file-status" style="margin-top:0.6rem;"></div>
+          <div class="security-banner">
+            <span class="security-icon">🔒</span>
+            <span class="security-text">Encrypted with AES-256 at rest in the database. Streamed directly to runner container memory at launch and purged on completion.</span>
+          </div>
+        </div>
+
+        <!-- Syntax-highlighted Styled Paste Area -->
+        <div id="cred-modal-paste-section" class="interactive-panel" hidden>
+          <div class="editor-header">
+            <span class="editor-label">Secret Content (PEM / JSON / YAML / Environment)</span>
+            <div class="editor-actions">
+              <button type="button" class="btn-xs ghost" id="btn-clear-paste">Clear</button>
+            </div>
+          </div>
+          <textarea id="cred-modal-paste-content" rows="7" class="code-editor-area" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;MIIEowIBAAKCAQEA0r1m...&#10;-----END RSA PRIVATE KEY-----"></textarea>
+          <div class="security-banner" style="margin-top:0.6rem;">
+            <span class="security-icon">🔒</span>
+            <span class="security-text">Secret contents are masked and write-only. They will never be rendered in logs or accessible via GET APIs.</span>
+          </div>
+        </div>
+
+        <!-- Validated Host Path Section -->
+        <div id="cred-modal-path-section" class="interactive-panel">
+          <label for="cred-modal-source-path" class="small muted" style="font-weight:600;">Host Source Path on Controller</label>
+          <div style="display:flex; gap:0.65rem; align-items:center; margin-top:0.35rem;">
+            <div class="input-with-icon" style="flex:1;">
+              <span class="input-icon">🗂️</span>
+              <input id="cred-modal-source-path" name="source_path" placeholder="/home/runner/.kube or ${HOST_HOME}/.kube">
+            </div>
+            <button type="button" class="ghost btn-sm" id="btn-validate-host-path" style="white-space:nowrap; height:42px; display:inline-flex; align-items:center; gap:0.35rem;">
+              <span>🔍</span> Validate on Host
+            </button>
+          </div>
+          <div id="cred-modal-path-status" style="margin-top:0.5rem;"></div>
+          <p class="muted small" style="margin-top:0.4rem;">Bind-mounted directly from the host filesystem into ephemeral runner containers during job provisioning.</p>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label for="cred-modal-env">
+          <span>Injected Environment Variables</span>
+          <span class="field-hint">Optional JSON mapping injected into runner steps</span>
+        </label>
+        <div class="input-with-icon">
+          <span class="input-icon">⚙️</span>
+          <input id="cred-modal-env" name="env" placeholder='{"KUBECONFIG": "/home/runner/.kube/config", "OCI_CONFIG_FILE": "/home/runner/.oci/config"}'>
+        </div>
+      </div>
+
       <div id="credential-modal-msg" class="msg"></div>
       <div class="modal-actions">
         <button type="button" id="credential-modal-cancel" class="ghost">Cancel</button>
-        <button type="submit" class="primary" id="credential-modal-submit-btn">Save Credential Mount</button>
+        <button type="submit" class="primary" id="credential-modal-submit-btn">
+          <span>💾</span> Save Credential Configuration
+        </button>
       </div>
     </form>
   </div>
@@ -314,61 +515,124 @@
 <div id="release-app-modal" class="modal" hidden>
   <div class="modal-card modal-lg">
     <div class="modal-head">
-      <h3 id="release-app-modal-title">Configure Release Application</h3>
+      <div style="display:flex; align-items:center; gap:0.75rem;">
+        <div class="modal-icon-badge" style="background:linear-gradient(135deg, rgba(59,130,246,0.2), rgba(147,51,234,0.15)); border:1px solid rgba(59,130,246,0.3); width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; box-shadow:0 4px 12px rgba(0,0,0,0.3);">🚀</div>
+        <div>
+          <h3 id="release-app-modal-title" style="margin:0; font-size:1.25rem;">Configure Release Application</h3>
+          <p class="muted small" style="margin:0.2rem 0 0;">Add or edit multi-environment GitOps release definitions and promotion pathways.</p>
+        </div>
+      </div>
       <button type="button" class="icon-btn-close" id="release-app-modal-close" aria-label="Close modal">&times;</button>
     </div>
-    <p class="muted small">Add or edit multi-application release definitions. Auto-discovers environments and ingress routing automatically.</p>
     
-    <form id="release-app-modal-form">
+    <form id="release-app-modal-form" style="margin-top:0.85rem;">
       <div class="form-grid-2">
         <div class="field-group">
-          <label for="rel-app-modal-name">Application Identifier (e.g. winfotest2.0, payment-svc)</label>
-          <input id="rel-app-modal-name" name="app_name" placeholder="winfotest2.0" required pattern="^[a-zA-Z0-9_.-]+$">
+          <label for="rel-app-modal-name">
+            <span>Application Identifier</span>
+            <span class="field-hint">e.g. winfotest2.0, payment-svc</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🆔</span>
+            <input id="rel-app-modal-name" name="app_name" placeholder="winfotest2.0" required pattern="^[a-zA-Z0-9_.-]+$">
+          </div>
         </div>
         <div class="field-group">
-          <label for="rel-app-modal-disp">Display Name</label>
-          <input id="rel-app-modal-disp" name="display_name" placeholder="Winfo Test Platform">
+          <label for="rel-app-modal-disp">
+            <span>Display Name</span>
+            <span class="field-hint">User-friendly console name</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🏷️</span>
+            <input id="rel-app-modal-disp" name="display_name" placeholder="Winfo Test Platform">
+          </div>
         </div>
       </div>
+
       <div class="form-grid-2">
         <div class="field-group">
-          <label for="rel-app-modal-source">Source Repository (org/repo)</label>
-          <input id="rel-app-modal-source" name="source_repo" placeholder="WinfoSolutions/winfotest2.0" required>
+          <label for="rel-app-modal-source">
+            <span>Source Repository</span>
+            <span class="field-hint">org/repo where code resides</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">📦</span>
+            <input id="rel-app-modal-source" name="source_repo" placeholder="WinfoSolutions/winfotest2.0" required>
+          </div>
         </div>
         <div class="field-group">
-          <label for="rel-app-modal-deploy">GitOps Deploy Repository (org/repo)</label>
-          <input id="rel-app-modal-deploy" name="deploy_repo" placeholder="WinfoSolutions/winfotest-deploy" required>
+          <label for="rel-app-modal-deploy">
+            <span>GitOps Deploy Repository</span>
+            <span class="field-hint">org/repo containing deployment YAMLs</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🗂️</span>
+            <input id="rel-app-modal-deploy" name="deploy_repo" placeholder="WinfoSolutions/winfotest-deploy" required>
+          </div>
         </div>
       </div>
+
       <div class="form-grid-2">
         <div class="field-group">
-          <label for="rel-app-modal-envs">Stages / Environments (comma-separated)</label>
-          <input id="rel-app-modal-envs" name="environments" value="DEV, TST, UAT" required>
+          <label for="rel-app-modal-envs">
+            <span>Stages / Environments</span>
+            <span class="field-hint">Ordered pipeline promotion stages</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🪜</span>
+            <input id="rel-app-modal-envs" name="environments" value="DEV, TST, UAT" required>
+          </div>
         </div>
         <div class="field-group">
-          <label for="rel-app-modal-ns">Kubernetes Namespace (for Ingress auto-fetch)</label>
-          <input id="rel-app-modal-ns" name="k8s_namespace" value="wt-os" required>
+          <label for="rel-app-modal-ns">
+            <span>Kubernetes Namespace</span>
+            <span class="field-hint">For ingress live status probing</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">☸️</span>
+            <input id="rel-app-modal-ns" name="k8s_namespace" value="wt-os" required>
+          </div>
         </div>
       </div>
+
       <div class="form-grid-2">
         <div class="field-group">
-          <label for="rel-app-modal-cred">Cluster Kubeconfig Credential Name</label>
-          <input id="rel-app-modal-cred" name="credential_name" value="kube">
+          <label for="rel-app-modal-cred">
+            <span>Cluster Kubeconfig Credential Name</span>
+            <span class="field-hint">Mounted credential name for k8s access</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">🔑</span>
+            <input id="rel-app-modal-cred" name="credential_name" value="kube">
+          </div>
         </div>
         <div class="field-group">
-          <label for="rel-app-modal-pat">GitOps Manifest File Pattern</label>
-          <input id="rel-app-modal-pat" name="gitops_file_pattern" value="_env/{env}.yaml">
+          <label for="rel-app-modal-pat">
+            <span>GitOps Manifest File Pattern</span>
+            <span class="field-hint">Template path in deploy repo</span>
+          </label>
+          <div class="input-with-icon">
+            <span class="input-icon">📄</span>
+            <input id="rel-app-modal-pat" name="gitops_file_pattern" value="_env/{env}.yaml">
+          </div>
         </div>
       </div>
+
       <div class="field-group">
-        <label for="rel-app-modal-custs">Customer Overlays / Tenants per Environment (JSON)</label>
-        <textarea id="rel-app-modal-custs" name="environment_customers" rows="2" style="font-family:var(--mono); font-size:0.75rem;" placeholder='{"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}'></textarea>
-        <p class="muted small">Define customer tenant overlays for each environment (e.g. DEV has dev2, dev3; UAT has qa, demo).</p>
+        <label for="rel-app-modal-custs">
+          <span>Customer Overlays / Tenants per Environment</span>
+          <span class="field-hint">JSON dictionary mapping environment to tenant overlays</span>
+        </label>
+        <textarea id="rel-app-modal-custs" name="environment_customers" rows="2" class="code-editor-area" style="font-size:0.8rem;" placeholder='{"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}'></textarea>
+        <p class="muted small" style="margin-top:0.35rem;">Define customer tenant overlays for each environment (e.g. DEV has dev2, dev3; UAT has qa, demo).</p>
       </div>
+
       <div id="release-app-modal-msg" class="msg"></div>
       <div class="modal-actions">
         <button type="button" id="release-app-modal-cancel" class="ghost">Cancel</button>
-        <button type="submit" class="primary" id="release-app-modal-submit-btn">Save Application</button>
+        <button type="submit" class="primary" id="release-app-modal-submit-btn">
+          <span>💾</span> Save Application
+        </button>
       </div>
     </form>
   </div>
