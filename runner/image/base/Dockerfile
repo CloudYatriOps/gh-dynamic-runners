@@ -62,6 +62,8 @@ RUN apt-get update \
  # Install ArgoCD CLI
  && curl -fsSL -o /usr/local/bin/argocd "https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64" \
  && chmod +x /usr/local/bin/argocd \
+ # Ensure all CLI tools and Python venv are world readable and executable by runner user
+ && chmod -R a+rX /opt/oci-cli-venv /usr/local/bin /usr/local/aws-cli \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 RUN groupadd -f docker \
