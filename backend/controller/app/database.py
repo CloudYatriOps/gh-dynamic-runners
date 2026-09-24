@@ -573,14 +573,20 @@ def update_execution(execution_id: str, **fields) -> None:
         logger.exception("execution_update_failed", extra={"component": "database"})
 
 
-def list_executions(limit: int = 100, state: Optional[str] = None) -> List[Dict]:
+def list_executions(limit: int = 100, state: Optional[str] = None, since_hours: Optional[int] = None) -> List[Dict]:
     if not available():
         return []
     sql = "SELECT * FROM executions"
+    where_clauses = []
     params: list = []
     if state:
-        sql += " WHERE state = %s"
+        where_clauses.append("state = %s")
         params.append(state)
+    if since_hours is not None and since_hours > 0:
+        where_clauses.append("created_at >= now() - make_interval(hours => %s)")
+        params.append(since_hours)
+    if where_clauses:
+        sql += " WHERE " + " AND ".join(where_clauses)
     sql += " ORDER BY created_at DESC LIMIT %s"
     params.append(min(max(limit, 1), 500))
     with cursor() as cur:
@@ -618,11 +624,17 @@ def find_execution_by_job(github_job_id: int) -> Optional[Dict]:
         return cur.fetchone()
 
 
-def state_counts() -> Dict[str, int]:
+def state_counts(since_hours: Optional[int] = None) -> Dict[str, int]:
     if not available():
         return {}
+    sql = "SELECT state, COUNT(*) AS n FROM executions"
+    params: list = []
+    if since_hours is not None and since_hours > 0:
+        sql += " WHERE created_at >= now() - make_interval(hours => %s)"
+        params.append(since_hours)
+    sql += " GROUP BY state"
     with cursor() as cur:
-        cur.execute("SELECT state, COUNT(*) AS n FROM executions GROUP BY state")
+        cur.execute(sql, tuple(params))
         return {row["state"]: int(row["n"]) for row in cur.fetchall()}
 
 

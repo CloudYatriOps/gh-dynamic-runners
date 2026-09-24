@@ -1186,7 +1186,11 @@
     </div>
 
     <form id="add-customer-form">
-      <input type="hidden" id="add-cust-app-name" name="app_name">
+      <div class="field-group">
+        <label for="add-cust-app-name">Application</label>
+        <select id="add-cust-app-name" name="app_name" required></select>
+        <p class="muted small">Application that owns this customer tenant overlay.</p>
+      </div>
       <div class="form-grid-2">
         <div class="field-group">
           <label for="add-cust-env">Target Environment</label>

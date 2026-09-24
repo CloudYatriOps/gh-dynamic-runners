@@ -382,39 +382,59 @@ def create_user():
     if existing:
         return jsonify({"error": "user_exists", "detail": f"User '{username}' already exists."}), 409
 
-    # Generate secure temporary password
-    temp_password = secrets.token_urlsafe(16)
+    # Use provided password or generate secure temporary password
+    provided_password = str(body.get("password", "")).strip()
+    temp_password = None
+    if provided_password:
+        password_to_store = provided_password
+        expires_seconds = None
+        force_reset = bool(body.get("force_password_reset", False))
+    else:
+        temp_password = secrets.token_urlsafe(16)
+        password_to_store = temp_password
+        expires_seconds = 3600
+        force_reset = True
+
     database.upsert_user(
         username=username,
-        password=temp_password,
+        password=password_to_store,
         email=email,
         role=role,
         is_active=True,
-        force_reset=True,
-        expires_in_seconds=3600,
+        force_reset=force_reset,
+        expires_in_seconds=expires_seconds,
     )
 
     caller = request.user["username"]
-    database.audit(caller, "user_created", target=username, detail={"email": email, "role": role, "force_reset": True})
+    database.audit(caller, "user_created", target=username, detail={"email": email, "role": role, "force_reset": force_reset})
 
     email_sent = False
     if smtp_configured():
         subject = "Your New Dynamic Runners Account"
+        pwd_msg = (
+            f"Your temporary password is:\n{temp_password}\n\nThis password expires in 1 hour."
+            if temp_password
+            else f"Your account has been configured with the password specified by your administrator."
+        )
         text = (
             f"Hello {username},\n\n"
             f"An account has been created for you on the Dynamic Runners platform with role: {role}.\n\n"
-            f"Your temporary password is:\n{temp_password}\n\n"
-            f"This password expires in 1 hour. You will be prompted to choose a new password upon first login."
+            f"{pwd_msg}\n\n"
+            f"You can sign in to the platform anytime."
         )
         email_sent, _ = send_email(email, subject, text)
 
-    return jsonify({
+    resp_data = {
         "status": "ok",
         "username": username,
         "email": email,
         "role": role,
         "email_sent": email_sent,
-    })
+    }
+    if temp_password:
+        resp_data["temporary_password"] = temp_password
+
+    return jsonify(resp_data)
 
 
 @bp.put("/api/users/<username>")
@@ -568,12 +588,14 @@ def status():
 @bp.get("/api/dashboard")
 @require_auth
 def dashboard():
-    counts = database.state_counts()
+    since_hours = request.args.get("since_hours", default=24, type=int)
+    counts = database.state_counts(since_hours=since_hours)
     live = runners.active_summary()
     storage = runners.get_storage_health()
     paused = database.is_provisioning_paused()
     return jsonify({
         "execution_states": counts,
+        "since_hours": since_hours,
         "queued": counts.get("provisioning", 0),
         "running": counts.get("running", 0),
         "completed": counts.get("completed", 0),
@@ -657,7 +679,8 @@ def cleanup_storage():
 def list_executions():
     state = request.args.get("state") or None
     limit = request.args.get("limit", default=100, type=int)
-    return jsonify({"executions": redact(database.list_executions(limit=limit, state=state))})
+    since_hours = request.args.get("since_hours", default=None, type=int)
+    return jsonify({"executions": redact(database.list_executions(limit=limit, state=state, since_hours=since_hours))})
 
 
 @bp.get("/api/executions/<execution_id>")
@@ -1864,6 +1887,55 @@ def post_add_application_customer(app_name):
     })
 
 
+@bp.delete("/api/release-applications/<app_name>/customers")
+@require_admin
+def delete_application_customer(app_name):
+    """Remove or deregister a customer tenant overlay from an environment."""
+    body = request.get_json(silent=True) or {}
+    environment = str(body.get("environment") or request.args.get("environment", "")).upper().strip()
+    customer = str(body.get("customer") or request.args.get("customer", "")).lower().strip()
+
+    if not environment:
+        return jsonify({"error": "environment_required"}), 400
+    if not customer:
+        return jsonify({"error": "customer_required"}), 400
+
+    app = database.get_release_application(app_name)
+    if not app:
+        return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found"}), 404
+
+    env_custs = app.get("environment_customers") or {}
+    if environment in env_custs and customer in env_custs[environment]:
+        env_custs[environment] = [c for c in env_custs[environment] if c != customer]
+        database.upsert_release_application(
+            app_name=app["app_name"],
+            source_repo=app["source_repo"],
+            deploy_repo=app["deploy_repo"],
+            environments=app.get("environments", ["DEV", "TST", "UAT"]),
+            display_name=app.get("display_name", app["app_name"]),
+            k8s_namespace=app.get("k8s_namespace", "wt-os"),
+            credential_name=app.get("credential_name", "kube"),
+            gitops_file_pattern=app.get("gitops_file_pattern", "_env/{env}.yaml"),
+            is_active=app.get("is_active", True),
+            environment_customers=env_custs,
+        )
+        database.audit("admin_api", "release_customer_removed", target=f"{app_name}:{environment}:{customer}")
+        return jsonify({
+            "removed": True,
+            "app_name": app_name,
+            "environment": environment,
+            "customer": customer,
+            "environment_customers": env_custs,
+        }), 200
+    else:
+        return jsonify({
+            "removed": False,
+            "message": f"Customer '{customer}' not found in environment '{environment}'",
+            "environment_customers": env_custs,
+        }), 404
+
+
+
 @bp.post("/api/release-applications/<app_name>/customers/validate")
 @require_admin
 def post_validate_customer(app_name):
@@ -1967,14 +2039,40 @@ def post_validate_customer(app_name):
                             "ingress_name": item.get("metadata", {}).get("name", ""),
                         })
 
-        if found_hosts:
+        # Also verify if the customer namespace exists in cluster (e.g. namespace named customer_name or custom target ns)
+        target_ns = str(body.get("namespace", "")).strip().lower() or customer_name
+        ns_exists = False
+        all_namespaces = []
+        try:
+            ns_cmd = [kubectl_path]
+            if kc and Path(kc).is_file():
+                ns_cmd.extend(["--kubeconfig", str(kc)])
+            ns_cmd.extend(["get", "namespaces", "-o", "json"])
+            ns_res = subprocess.run(ns_cmd, capture_output=True, text=True, timeout=10)
+            if ns_res.returncode == 0:
+                ns_data = json.loads(ns_res.stdout) if ns_res.stdout.strip() else {}
+                all_namespaces = [item.get("metadata", {}).get("name", "") for item in ns_data.get("items", [])]
+                if target_ns in all_namespaces:
+                    ns_exists = True
+        except Exception:
+            pass
+
+        if found_hosts or ns_exists:
+            detail_msg = []
+            if found_hosts:
+                detail_msg.append(f"ingress rule ({len(found_hosts)} host match(es))")
+            if ns_exists:
+                detail_msg.append(f"active namespace '{target_ns}'")
             return jsonify({
                 "valid": True,
                 "customer_name": customer_name,
                 "environment": environment,
-                "message": f"Verified: Customer '{customer_name}' exists in live cluster ingress rules ({len(found_hosts)} match(es)).",
+                "namespace": target_ns,
+                "namespace_exists": ns_exists,
+                "message": f"Verified: Customer '{customer_name}' verified in live cluster via {' and '.join(detail_msg)}.",
                 "found_hosts": found_hosts,
                 "total_ingress_scanned": len(all_hosts),
+                "total_namespaces_scanned": len(all_namespaces),
                 "oci_status": oci_status,
             }), 200
         else:
@@ -1982,10 +2080,13 @@ def post_validate_customer(app_name):
                 "valid": False,
                 "customer_name": customer_name,
                 "environment": environment,
-                "message": f"Customer '{customer_name}' does not exist: no matching ingress host found across all namespaces ({len(all_hosts)} host(s) scanned).",
+                "namespace": target_ns,
+                "namespace_exists": False,
+                "message": f"Customer '{customer_name}' not verified: no matching ingress host found across all namespaces ({len(all_hosts)} scanned) and namespace '{target_ns}' does not exist.",
                 "total_ingress_scanned": len(all_hosts),
+                "total_namespaces_scanned": len(all_namespaces),
                 "oci_status": oci_status,
-                "suggestion": f"Verify the ingress hostname in your cluster matches '{customer_name}.<env>.*' or provision the customer namespace first.",
+                "suggestion": f"Ensure ingress host '{customer_name}.<env>.*' is defined or namespace '{target_ns}' is created in the cluster.",
             }), 200
 
     except subprocess.TimeoutExpired:

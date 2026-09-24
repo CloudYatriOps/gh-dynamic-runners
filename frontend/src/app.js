@@ -96,8 +96,13 @@ async function api(path, options = {}) {
 
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith('/api/auth/login')) {
-      setSession('');
-      showLoginView('Your session has expired. Please sign in again.');
+      // Check if user is actively in a form or configuring an application
+      const hasActiveModal = Array.from(document.querySelectorAll('.modal')).some(m => !m.hidden);
+      const isInputting = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+      if (!hasActiveModal && !isInputting) {
+        setSession('');
+        showLoginView('Your session has expired. Please sign in again.');
+      }
     }
     const err = new Error((body && (body.detail || body.message || body.error)) || `HTTP ${response.status}`);
     err.status = response.status;
@@ -155,9 +160,9 @@ const views = {};
 // 1. Dashboard View
 views.dashboard = async () => {
   const [data, status, execData] = await Promise.all([
-    api('/api/dashboard'),
+    api('/api/dashboard?since_hours=24'),
     api('/api/status'),
-    api('/api/executions?limit=5'),
+    api('/api/executions?limit=5&since_hours=24'),
   ]);
 
   const activeCount = (data.runners || []).filter((r) => r.status === 'running' || r.status === 'provisioning').length;
@@ -317,8 +322,8 @@ views.dashboard = async () => {
 
     <div class="section-head" style="margin-top:2rem;">
       <div>
-        <h2>Recent Job Executions</h2>
-        <p class="muted small">Latest workflow jobs handled by the controller plane.</p>
+        <h2>Job Executions (Past 24 Hours)</h2>
+        <p class="muted small">Workflow job runs handled within the last 24 hours. Older activity is retained in the Audit Log.</p>
       </div>
       <button type="button" class="ghost btn-sm" id="dash-view-execs-btn">View All Executions →</button>
     </div>
@@ -566,18 +571,23 @@ views.releases = async () => {
         ${stages.map((st, i) => {
           const isLead = i === 0;
           const nextStage = stages[i + 1];
-          // Collect all customer overlays across applications for this stage
-          const tenantSet = new Set();
+          // Collect all customer overlays across applications for this stage with application association
+          const tenantList = [];
           applications.forEach(a => {
+            const aName = a.app_name || a.application || 'winfotest2.0';
             const envCusts = (a.environment_customers || {})[st] || [];
-            envCusts.forEach(c => tenantSet.add(c));
+            envCusts.forEach(c => {
+              if (!tenantList.some(t => t.name === c && t.app === aName)) {
+                tenantList.push({ name: c, app: aName });
+              }
+            });
           });
-          // Fallback defaults for standard winfotest environments if empty
-          if (tenantSet.size === 0) {
-            if (st === 'DEV') { tenantSet.add('dev2'); tenantSet.add('dev3'); }
-            if (st === 'UAT') { tenantSet.add('qa'); tenantSet.add('demo'); }
+          // Fallback defaults for standard winfotest environments if empty and no configured app
+          if (tenantList.length === 0 && applications.length > 0) {
+            const defaultApp = applications[0].app_name || applications[0].application || 'winfotest2.0';
+            if (st === 'DEV') { tenantList.push({ name: 'dev2', app: defaultApp }, { name: 'dev3', app: defaultApp }); }
+            if (st === 'UAT') { tenantList.push({ name: 'qa', app: defaultApp }, { name: 'demo', app: defaultApp }); }
           }
-          const tenants = Array.from(tenantSet);
 
           return `
             <div class="release-env-lane ${isLead ? 'release-env-lane-lead' : ''}">
@@ -603,18 +613,23 @@ views.releases = async () => {
               </div>
 
               <div class="muted small" style="margin-bottom:0.4rem; font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em; display:flex; justify-content:space-between; align-items:center;">
-                <span>Customer Overlays (${tenants.length})</span>
+                <span>Customer Overlays (${tenantList.length})</span>
                 <span style="font-size:0.65rem; color:var(--text-muted); font-weight:normal;">multi-tenant</span>
               </div>
 
               <div class="release-tenants-wrap">
-                ${tenants.length > 0 ? tenants.map(cust => `
-                  <div class="release-tenant-item">
-                    <div style="display:flex; align-items:center; gap:0.4rem;">
-                      <span class="release-tenant-pill">${esc(cust)}</span>
-                      <span class="muted small" style="font-size:0.7rem;">tenant app</span>
+                ${tenantList.length > 0 ? tenantList.map(tObj => `
+                  <div class="release-tenant-item" style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem;">
+                    <div style="display:flex; align-items:center; gap:0.4rem; min-width:0; overflow:hidden;">
+                      <span class="release-tenant-pill">${esc(tObj.name)}</span>
+                      <span class="muted small" style="font-size:0.7rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(tObj.app)}</span>
                     </div>
-                    <button type="button" class="btn-xs btn-action-deploy" data-deploy-app="winfotest2.0" data-deploy-env="${esc(st)}" data-deploy-cust="${esc(cust)}" style="font-size:0.65rem; padding:0.15rem 0.45rem;" title="Deploy to ${esc(st)} customer ${esc(cust)}">🚀 Deploy</button>
+                    <div style="display:flex; align-items:center; gap:0.25rem;">
+                      <button type="button" class="btn-xs btn-action-deploy" data-deploy-app="${esc(tObj.app)}" data-deploy-env="${esc(st)}" data-deploy-cust="${esc(tObj.name)}" style="font-size:0.65rem; padding:0.15rem 0.45rem;" title="Deploy to ${esc(st)} customer ${esc(tObj.name)}">🚀 Deploy</button>
+                      ${isAdmin ? `
+                        <button type="button" class="danger btn-xs btn-remove-customer-inline" data-app="${esc(tObj.app)}" data-env="${esc(st)}" data-customer="${esc(tObj.name)}" style="font-size:0.65rem; padding:0.15rem 0.35rem;" title="Remove customer ${esc(tObj.name)} from ${esc(st)}">✕</button>
+                      ` : ''}
+                    </div>
                   </div>
                 `).join('') : '<div class="muted small" style="font-style:italic; padding:0.4rem 0;">No customer overlays configured.</div>'}
               </div>
@@ -638,10 +653,26 @@ views.releases = async () => {
 
   // Release Matrix Table
   let matrixHtml = '';
-  if (filteredApps.length === 0) {
+  if (applications.length === 0) {
+    matrixHtml = `
+      <div class="empty-state" style="padding:2.5rem 1.5rem; text-align:center;">
+        <span style="font-size:2.5rem; display:block; margin-bottom:0.75rem;">📦</span>
+        <h3>No Application Confirmed Yet</h3>
+        <p class="muted" style="max-width:550px; margin:0.5rem auto 1.25rem;">
+          To view the release matrix, promotion pipeline, and multi-tenant customer topology, onboard or confirm your first release application.
+        </p>
+        ${isAdmin ? `
+          <div style="display:flex; justify-content:center; gap:0.75rem; flex-wrap:wrap;">
+            <button type="button" class="primary btn-md" id="btn-open-app-wizard">⚡ Launch Onboarding Wizard</button>
+            <button type="button" class="ghost btn-md" id="btn-open-add-rel-app">+ Configure Application Manually</button>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  } else if (filteredApps.length === 0) {
     matrixHtml = `
       <div class="empty-state">
-        <p class="muted">${configured ? 'No applications match the current filter.' : 'No release data to display. Add an application or connect Kubernetes to see live applications and promotion stages.'}</p>
+        <p class="muted">No applications match the current filter.</p>
       </div>
     `;
   } else {
@@ -2272,12 +2303,14 @@ function showAppView() {
   // Background live refresh interval (30s) for live operational views (releases, runners, dashboard)
   if (!window._platformRefreshTimer) {
     window._platformRefreshTimer = setInterval(() => {
-      // Do not auto-refresh if user paused it, document is hidden, a drawer/modal is open, or an input element has focus
+      // Do not auto-refresh if user paused it, document is hidden, a drawer/modal is open, or an input element has focus or uncommitted values
       if (!autoRefreshActive) return;
       const drawerOpen = !$('#drawer').hidden;
       const modalOpen = Array.from(document.querySelectorAll('.modal')).some(m => !m.hidden);
       const isInputFocused = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-      if (!document.hidden && !drawerOpen && !modalOpen && !isInputFocused && ['releases', 'runners', 'dashboard'].includes(currentView)) {
+      // Check if user has entered text in any application wizard or modal forms
+      const hasFormDraft = Array.from(document.querySelectorAll('#app-wizard-modal input, #release-app-modal-form input, #add-customer-form input')).some(inp => Boolean(inp.value && inp.value.trim()));
+      if (!document.hidden && !drawerOpen && !modalOpen && !isInputFocused && !hasFormDraft && ['releases', 'runners', 'dashboard'].includes(currentView)) {
         render(currentView);
       }
     }, 30000);
@@ -3057,6 +3090,29 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  // Remove Customer Tenant overlay button (non-destructive)
+  const removeCustBtn = event.target.closest('.btn-remove-customer-inline');
+  if (removeCustBtn) {
+    const appName = removeCustBtn.dataset.app || 'winfotest2.0';
+    const env = removeCustBtn.dataset.env;
+    const customer = removeCustBtn.dataset.customer;
+    if (confirm(`Remove customer overlay "${customer}" from ${env} environment (${appName})? Cluster resources and manifests will NOT be deleted.`)) {
+      try {
+        removeCustBtn.disabled = true;
+        removeCustBtn.textContent = '…';
+        await api(`/api/release-applications/${encodeURIComponent(appName)}/customers?environment=${encodeURIComponent(env)}&customer=${encodeURIComponent(customer)}`, {
+          method: 'DELETE',
+        });
+        render('releases');
+      } catch (err) {
+        alert(`Failed to remove customer tenant: ${err.message}`);
+        removeCustBtn.disabled = false;
+        removeCustBtn.textContent = '✕';
+      }
+    }
+    return;
+  }
+
   // Open Application Onboarding Wizard
   if (event.target.closest('#btn-open-app-wizard')) {
     openAppWizard();
@@ -3103,7 +3159,21 @@ document.addEventListener('click', async (event) => {
     const env = addCustBtn.dataset.addCustomerEnv;
     const modal = $('#add-customer-modal');
     if (modal) {
-      $('#add-cust-app-name').value = 'winfotest2.0';
+      // Dynamically populate registered applications in select dropdown
+      const appSelect = $('#add-cust-app-name');
+      if (appSelect) {
+        appSelect.innerHTML = '<option value="">Loading applications…</option>';
+        api('/api/release-applications').then(data => {
+          const apps = data.applications || [];
+          if (apps.length > 0) {
+            appSelect.innerHTML = apps.map(a => `<option value="${esc(a.app_name)}">${esc(a.display_name || a.app_name)} (${esc(a.app_name)})</option>`).join('');
+          } else {
+            appSelect.innerHTML = '<option value="winfotest2.0">winfotest2.0 (default)</option>';
+          }
+        }).catch(() => {
+          appSelect.innerHTML = '<option value="winfotest2.0">winfotest2.0</option>';
+        });
+      }
       $('#add-cust-env').value = env;
       $('#add-cust-name').value = '';
       $('#add-customer-modal-msg').style.display = 'none';
@@ -3123,7 +3193,7 @@ document.addEventListener('click', async (event) => {
   if (event.target.id === 'btn-validate-customer') {
     const custName = $('#add-cust-name') ? $('#add-cust-name').value.trim() : '';
     const env = $('#add-cust-env') ? $('#add-cust-env').value : '';
-    const appName = $('#add-cust-app-name') ? $('#add-cust-app-name').value : 'winfotest2.0';
+    const appName = ($('#add-cust-app-name') && $('#add-cust-app-name').value) ? $('#add-cust-app-name').value : 'winfotest2.0';
     const kubeconfig = $('#add-cust-kubeconfig') ? $('#add-cust-kubeconfig').value.trim() : 'kube';
     const namespace = $('#add-cust-ns') ? $('#add-cust-ns').value.trim() : '';
     const oci_profile = $('#add-cust-oci-profile') ? $('#add-cust-oci-profile').value.trim() : '';
@@ -3133,7 +3203,7 @@ document.addEventListener('click', async (event) => {
       if (statusEl) statusEl.innerHTML = '<span class="pill pill-warn">Enter a customer name first.</span>';
       return;
     }
-    if (statusEl) statusEl.innerHTML = '<span class="muted small">Validating customer in live cluster (checking ingress rules &amp; OCI profile)…</span>';
+    if (statusEl) statusEl.innerHTML = '<span class="muted small">Validating customer in live cluster (checking ingress rules, namespace &amp; kubeconfig)…</span>';
     try {
       const res = await api(`/api/release-applications/${encodeURIComponent(appName)}/customers/validate`, {
         method: 'POST',
@@ -3147,14 +3217,15 @@ document.addEventListener('click', async (event) => {
       });
       if (res.valid) {
         const hosts = (res.found_hosts || []).map(h => `<div class="mono small" style="color:var(--ok);">✓ ${esc(h.host)} <span class="muted">(ns: ${esc(h.namespace)})</span></div>`).join('');
+        const nsBadge = res.namespace_exists ? `<span class="pill pill-ok" style="margin-left:0.4rem;">Namespace '${esc(res.namespace)}': active</span>` : '';
         const ociBadge = res.oci_status ? `<span class="pill ${res.oci_status.valid ? 'pill-ok' : 'pill-warn'}" style="margin-left:0.4rem;">OCI: ${esc(res.oci_status.profile)} (${res.oci_status.valid ? 'OK' : 'Error'})</span>` : '';
-        statusEl.innerHTML = `<span class="pill pill-ok">${esc(res.message)}</span>${ociBadge}${hosts ? '<div style="margin-top:0.4rem;">' + hosts + '</div>' : ''}`;
+        statusEl.innerHTML = `<span class="pill pill-ok">${esc(res.message)}</span>${nsBadge}${ociBadge}${hosts ? '<div style="margin-top:0.4rem;">' + hosts + '</div>' : ''}`;
       } else {
         const ociBadge = res.oci_status ? `<div class="muted small" style="margin-top:0.25rem;">OCI profile '${esc(res.oci_status.profile)}': ${esc(res.oci_status.valid ? 'Reachable' : (res.oci_status.error || 'Failed'))}</div>` : '';
         statusEl.innerHTML = `<span class="pill pill-err">${esc(res.message || 'Customer does not exist in cluster')}</span>${ociBadge}${res.suggestion ? '<div class="muted small" style="margin-top:0.3rem;">' + esc(res.suggestion) + '</div>' : ''}`;
       }
     } catch (err) {
-      if (statusEl) statusEl.innerHTML = `<span class="pill pill-warn">${esc(err.message || 'Validation unavailable')}</span><div class="muted small" style="margin-top:0.3rem;">Customer validation is optional if cluster is offline. You can proceed with registration.</div>`;
+      if (statusEl) statusEl.innerHTML = `<span class="pill pill-warn">${esc(err.message || 'Validation unavailable')}</span><div class="muted small" style="margin-top:0.3rem;">Cluster query not reachable or offline. Live verification could not reach cluster.</div>`;
     }
     return;
   }

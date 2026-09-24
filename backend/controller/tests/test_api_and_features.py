@@ -1626,6 +1626,113 @@ def test_post_validate_customer(monkeypatch):
     assert "no matching ingress host found" in data5["message"]
 
 
+def test_customer_removal_endpoint(monkeypatch):
+    """Test DELETE /api/release-applications/<app>/customers non-destructive tenant removal."""
+    from flask import Flask
+    from app.api import bp
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    test_app = {
+        "app_name": "winfotest2.0",
+        "source_repo": "WinfoSolutions/winfotest2.0",
+        "deploy_repo": "WinfoSolutions/winfotest-deploy",
+        "environments": ["DEV", "TST", "UAT"],
+        "display_name": "Winfo Test Platform",
+        "k8s_namespace": "wt-os",
+        "credential_name": "kube",
+        "gitops_file_pattern": "_env/{env}.yaml",
+        "is_active": True,
+        "environment_customers": {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []},
+    }
+    monkeypatch.setattr("app.database.get_release_application", lambda name: test_app if name == "winfotest2.0" else None)
+    saved_custs = {}
+    def mock_upsert(**kwargs):
+        saved_custs.update(kwargs.get("environment_customers", {}))
+    monkeypatch.setattr("app.database.upsert_release_application", mock_upsert)
+    monkeypatch.setattr("app.database.audit", lambda *args, **kwargs: None)
+
+    # 1. Validation error on missing params
+    r_bad = client.delete("/api/release-applications/winfotest2.0/customers", json={})
+    assert r_bad.status_code == 400
+
+    # 2. Successfully remove customer
+    r_ok = client.delete("/api/release-applications/winfotest2.0/customers", json={"environment": "DEV", "customer": "dev2"})
+    assert r_ok.status_code == 200
+    data = r_ok.get_json()
+    assert data["removed"] is True
+    assert "dev2" not in data["environment_customers"]["DEV"]
+    assert "dev3" in data["environment_customers"]["DEV"]
+
+
+def test_user_creation_with_admin_password(monkeypatch):
+    """Test creating a new user with an admin-specified password preserves it without force reset expiration."""
+    from flask import Flask
+    from app.api import bp
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    created = {}
+    def mock_upsert_user(username, password, email=None, role="admin", is_active=True, force_reset=False, expires_in_seconds=None):
+        created["username"] = username
+        created["password"] = password
+        created["email"] = email
+        created["role"] = role
+        created["force_reset"] = force_reset
+        created["expires_in_seconds"] = expires_in_seconds
+
+    monkeypatch.setattr("app.database.get_user_by_username_or_email", lambda u: None)
+    monkeypatch.setattr("app.database.upsert_user", mock_upsert_user)
+    monkeypatch.setattr("app.database.audit", lambda *args, **kwargs: None)
+
+    res = client.post("/api/users", json={
+        "username": "newoperator",
+        "email": "operator@winfosolutions.com",
+        "password": "SecurePassword123!",
+        "role": "admin",
+        "force_password_reset": False,
+    })
+    assert res.status_code == 200
+    assert created["password"] == "SecurePassword123!"
+    assert created["expires_in_seconds"] is None
+    assert created["force_reset"] is False
+
+
+def test_dashboard_24h_filter(monkeypatch):
+    """Test dashboard filters state counts and executions within 24 hours."""
+    from flask import Flask
+    from app.api import bp
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+
+    monkeypatch.setattr("app.database.state_counts", lambda since_hours=None: {"running": 2, "completed": 5} if since_hours == 24 else {"running": 10})
+    monkeypatch.setattr("app.database.is_provisioning_paused", lambda: False)
+    monkeypatch.setattr("app.runners.active_summary", lambda: {"runners": [], "available": True})
+    monkeypatch.setattr("app.runners.get_storage_health", lambda: {"status": "healthy"})
+
+    res = client.get("/api/dashboard?since_hours=24")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data["since_hours"] == 24
+    assert data["completed"] == 5
+
+
+
 
 
 
