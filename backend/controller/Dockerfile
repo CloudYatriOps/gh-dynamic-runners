@@ -1,5 +1,9 @@
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/opt/venv/bin:$PATH"
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+ && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl" \
+ && chmod +x /usr/local/bin/kubectl \
+ && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 10001 --create-home controller
 RUN python -m venv /opt/venv
 WORKDIR /app

@@ -1239,6 +1239,14 @@
         <div id="add-cust-validation-status"></div>
       </div>
 
+      <div class="field-group" style="margin-top:0.75rem;">
+        <label class="radio-label" style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
+          <input type="checkbox" id="add-cust-require-validation" name="require_validation">
+          <span style="font-weight:600; font-size:0.85rem;">Enforce Live Verification with Kubectl before adding</span>
+        </label>
+        <p class="muted small" style="margin:0.25rem 0 0 1.6rem;">When checked, customer addition will run a live kubectl verification against cluster ingress and namespaces, failing if unreachable.</p>
+      </div>
+
       <div id="add-customer-modal-msg" class="msg" style="margin-top:0.75rem;"></div>
       <div class="modal-actions">
         <button type="button" id="add-customer-modal-cancel" class="ghost">Cancel</button>

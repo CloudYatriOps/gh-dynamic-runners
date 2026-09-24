@@ -626,19 +626,10 @@ views.releases = async () => {
                     </div>
                     <div style="display:flex; align-items:center; gap:0.25rem;">
                       <button type="button" class="btn-xs btn-action-deploy" data-deploy-app="${esc(tObj.app)}" data-deploy-env="${esc(st)}" data-deploy-cust="${esc(tObj.name)}" style="font-size:0.65rem; padding:0.15rem 0.45rem;" title="Deploy to ${esc(st)} customer ${esc(tObj.name)}">🚀 Deploy</button>
-                      ${isAdmin ? `
-                        <button type="button" class="danger btn-xs btn-remove-customer-inline" data-app="${esc(tObj.app)}" data-env="${esc(st)}" data-customer="${esc(tObj.name)}" style="font-size:0.65rem; padding:0.15rem 0.35rem;" title="Remove customer ${esc(tObj.name)} from ${esc(st)}">✕</button>
-                      ` : ''}
                     </div>
                   </div>
                 `).join('') : '<div class="muted small" style="font-style:italic; padding:0.4rem 0;">No customer overlays configured.</div>'}
               </div>
-
-              ${isAdmin ? `
-                <button type="button" class="btn-add-customer-inline" data-add-customer-env="${esc(st)}" title="Register new customer application overlay for ${esc(st)}">
-                  + Add Customer Tenant to ${esc(st)}
-                </button>
-              ` : ''}
             </div>
             ${nextStage ? `
               <div class="release-env-connector" title="Promotion progression flow from ${esc(st)} to ${esc(nextStage)}">
@@ -1239,12 +1230,26 @@ views.applications = async () => {
                   <span class="mono small"><strong>${esc(app.k8s_namespace || 'default')}</strong></span>
                 </div>
                 <div style="margin-top:0.35rem;">
-                  <span class="muted small">Environment Customers:</span>
-                  <div style="display:flex; flex-direction:column; gap:0.25rem; margin-top:0.25rem;">
+                  <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <span class="muted small" style="font-weight:600;">Customer Overlays &amp; Tenants:</span>
+                    ${isAdmin ? `
+                      <button type="button" class="btn-xs ghost btn-add-customer-for-app" data-app="${esc(app.app_name)}" data-envs="${esc(envs.join(','))}" style="font-size:0.68rem; padding:0.1rem 0.4rem;" title="Add customer tenant overlay to this application">
+                        + Add Customer
+                      </button>
+                    ` : ''}
+                  </div>
+                  <div style="display:flex; flex-direction:column; gap:0.4rem; margin-top:0.35rem;">
                     ${Object.entries(app.environment_customers || {'DEV': ['dev2', 'dev3'], 'UAT': ['qa', 'demo']}).map(([env, cList]) => `
-                      <div style="display:flex; align-items:center; gap:0.4rem; font-size:0.75rem;">
-                        <strong class="mono" style="color:var(--text-muted); font-size:0.72rem;">${esc(env)}:</strong>
-                        ${(cList && cList.length > 0) ? cList.map(c => `<span class="release-tenant-pill">${esc(c)}</span>`).join(' ') : '<span class="muted small">default only</span>'}
+                      <div style="display:flex; align-items:center; gap:0.4rem; font-size:0.75rem; flex-wrap:wrap; background:rgba(255,255,255,0.02); padding:0.25rem 0.5rem; border-radius:var(--radius-sm); border:1px solid rgba(255,255,255,0.05);">
+                        <strong class="mono" style="color:var(--accent); font-size:0.72rem; min-width:35px;">${esc(env)}:</strong>
+                        ${(cList && cList.length > 0) ? cList.map(c => `
+                          <span class="release-tenant-pill" style="display:inline-flex; align-items:center; gap:0.3rem;">
+                            <span>${esc(c)}</span>
+                            ${isAdmin ? `
+                              <button type="button" class="btn-remove-customer-inline" data-app="${esc(app.app_name)}" data-env="${esc(env)}" data-customer="${esc(c)}" data-return-view="applications" style="background:none; border:none; color:var(--text-muted); cursor:pointer; padding:0 0.1rem; font-size:0.75rem; line-height:1;" title="Remove customer overlay ${esc(c)} from ${esc(env)}">✕</button>
+                            ` : ''}
+                          </span>
+                        `).join(' ') : '<span class="muted small">default only</span>'}
                       </div>
                     `).join('')}
                   </div>
@@ -1252,14 +1257,11 @@ views.applications = async () => {
               </div>
               <div class="app-catalog-footer">
                 <button type="button" class="ghost btn-xs" onclick="render('releases'); setTimeout(() => openReleaseDrawer('${esc(app.app_name)}'), 100);">
-                  Inspect Matrix →
+                  Inspect Releases Matrix →
                 </button>
                 ${isAdmin ? `
-                  <button type="button" class="ghost btn-xs" data-add-customer-env="DEV" title="Add Customer Tenant">
-                    + Add Tenant
-                  </button>
                   <button type="button" class="danger btn-xs btn-delete-rel-app" data-app="${esc(app.app_name)}">
-                    Remove
+                    Delete Application
                   </button>
                 ` : ''}
               </div>
@@ -3096,6 +3098,7 @@ document.addEventListener('click', async (event) => {
     const appName = removeCustBtn.dataset.app || 'winfotest2.0';
     const env = removeCustBtn.dataset.env;
     const customer = removeCustBtn.dataset.customer;
+    const returnView = removeCustBtn.dataset.returnView || 'applications';
     if (confirm(`Remove customer overlay "${customer}" from ${env} environment (${appName})? Cluster resources and manifests will NOT be deleted.`)) {
       try {
         removeCustBtn.disabled = true;
@@ -3103,7 +3106,7 @@ document.addEventListener('click', async (event) => {
         await api(`/api/release-applications/${encodeURIComponent(appName)}/customers?environment=${encodeURIComponent(env)}&customer=${encodeURIComponent(customer)}`, {
           method: 'DELETE',
         });
-        render('releases');
+        render(returnView);
       } catch (err) {
         alert(`Failed to remove customer tenant: ${err.message}`);
         removeCustBtn.disabled = false;
@@ -3153,20 +3156,22 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
-  // Add Customer Modal Open Trigger
+  // Add Customer Modal Open Trigger (from Application Card or general)
+  const addCustAppBtn = event.target.closest('.btn-add-customer-for-app');
   const addCustBtn = event.target.closest('[data-add-customer-env]');
-  if (addCustBtn) {
-    const env = addCustBtn.dataset.addCustomerEnv;
+  if (addCustAppBtn || addCustBtn) {
+    const targetApp = addCustAppBtn ? addCustAppBtn.dataset.app : null;
+    const env = addCustBtn ? addCustBtn.dataset.addCustomerEnv : 'DEV';
     const modal = $('#add-customer-modal');
     if (modal) {
-      // Dynamically populate registered applications in select dropdown
+      modal.dataset.returnView = addCustAppBtn ? 'applications' : 'releases';
       const appSelect = $('#add-cust-app-name');
       if (appSelect) {
         appSelect.innerHTML = '<option value="">Loading applications…</option>';
         api('/api/release-applications').then(data => {
           const apps = data.applications || [];
           if (apps.length > 0) {
-            appSelect.innerHTML = apps.map(a => `<option value="${esc(a.app_name)}">${esc(a.display_name || a.app_name)} (${esc(a.app_name)})</option>`).join('');
+            appSelect.innerHTML = apps.map(a => `<option value="${esc(a.app_name)}" ${targetApp === a.app_name ? 'selected' : ''}>${esc(a.display_name || a.app_name)} (${esc(a.app_name)})</option>`).join('');
           } else {
             appSelect.innerHTML = '<option value="winfotest2.0">winfotest2.0 (default)</option>';
           }
@@ -3726,7 +3731,7 @@ document.addEventListener('submit', async (event) => {
       msg.textContent = `Application "${app_name}" saved successfully.`;
       setTimeout(() => {
         $('#release-app-modal').hidden = true;
-        render('releases');
+        render('applications');
       }, 600);
     } catch (err) {
       msg.className = 'msg err';
@@ -3745,17 +3750,39 @@ document.addEventListener('submit', async (event) => {
     const app_name = $('#add-cust-app-name').value || 'winfotest2.0';
     const environment = $('#add-cust-env').value;
     const customer = $('#add-cust-name').value.trim();
+    const requireValidation = $('#add-cust-require-validation')?.checked;
+    const kubeconfig = $('#add-cust-kubeconfig') ? $('#add-cust-kubeconfig').value.trim() : 'kube';
+    const namespace = $('#add-cust-ns') ? $('#add-cust-ns').value.trim() : '';
+    const oci_profile = $('#add-cust-oci-profile') ? $('#add-cust-oci-profile').value.trim() : '';
 
     try {
+      if (requireValidation) {
+        msg.textContent = 'Validating against live cluster via kubectl & OCI profile…';
+        const valRes = await api(`/api/release-applications/${encodeURIComponent(app_name)}/customers/validate`, {
+          method: 'POST',
+          body: JSON.stringify({
+            customer_name: customer,
+            environment: environment,
+            kubeconfig: kubeconfig,
+            namespace: namespace,
+            oci_profile: oci_profile,
+          }),
+        });
+        if (!valRes.valid) {
+          throw new Error(valRes.message || 'Live cluster validation failed. Ingress or namespace not found.');
+        }
+      }
+
       await api(`/api/release-applications/${encodeURIComponent(app_name)}/customers`, {
         method: 'POST',
         body: JSON.stringify({ environment, customer }),
       });
       msg.className = 'msg ok';
-      msg.textContent = `Customer tenant "${customer}" added to ${environment}.`;
+      msg.textContent = `Customer tenant "${customer}" verified and added to ${environment}.`;
+      const returnView = $('#add-customer-modal')?.dataset?.returnView || 'applications';
       setTimeout(() => {
         $('#add-customer-modal').hidden = true;
-        render('releases');
+        render(returnView);
       }, 600);
     } catch (err) {
       msg.className = 'msg err';

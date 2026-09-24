@@ -414,7 +414,7 @@ def create_user():
         pwd_msg = (
             f"Your temporary password is:\n{temp_password}\n\nThis password expires in 1 hour."
             if temp_password
-            else f"Your account has been configured with the password specified by your administrator."
+            else "Your account has been configured with the password specified by your administrator."
         )
         text = (
             f"Hello {username},\n\n"
@@ -1978,47 +1978,88 @@ def post_validate_customer(app_name):
                 kc = cand
                 break
 
-    kubectl_path = shutil.which("kubectl") or "/usr/local/bin/kubectl"
-    if not kubectl_path or not (Path(kubectl_path).is_file() or shutil.which("kubectl")):
-        return jsonify({
-            "valid": False,
-            "error": "kubectl_not_found",
-            "message": "kubectl is not available on the controller host. Live ingress validation requires kubectl.",
-        }), 503
+    def run_tool_cmd(cmd_list, timeout_sec=15):
+        # 1. Try local execution
+        try:
+            p = subprocess.run(cmd_list, capture_output=True, text=True, timeout=timeout_sec)
+            if p.returncode == 0:
+                return 0, p.stdout, p.stderr
+            # If command not found or exited non-zero, preserve output
+            last_err = p.stderr.strip()
+        except FileNotFoundError as fnf:
+            last_err = str(fnf)
+        except subprocess.TimeoutExpired:
+            raise
+        except Exception as e:
+            last_err = str(e)
+
+        # 2. Graceful fallback via Docker daemon if command is kubectl or oci
+        try:
+            from app.runners import client_
+            d_client = client_()
+            tool = cmd_list[0].split("/")[-1]
+            docker_cmd = [tool] + cmd_list[1:]
+            volumes = {}
+            if kc and Path(kc).is_file():
+                volumes[str(kc)] = {"bind": "/kubeconfig", "mode": "ro"}
+                # Replace local kc path with /kubeconfig
+                docker_cmd = [
+                    "/kubeconfig" if x == str(kc) else x for x in docker_cmd
+                ]
+            for host_dir in ["/home/oci", "/root"]:
+                if Path(host_dir).is_dir():
+                    volumes[host_dir] = {"bind": host_dir, "mode": "ro"}
+
+            container_img = "ghcr.io/winfosolutions/gh-runner-base:latest"
+            res_bytes = d_client.containers.run(
+                image=container_img,
+                command=docker_cmd,
+                volumes=volumes,
+                remove=True,
+                network_mode="host",
+                user="10001",
+                timeout=timeout_sec,
+            )
+            return 0, res_bytes.decode("utf-8", errors="replace"), ""
+        except Exception as dock_err:
+            return 1, "", f"{last_err} (Docker runner fallback failed: {str(dock_err)[:100]})"
 
     # Optional OCI CLI profile verification if specified
     oci_status = None
     if oci_profile:
         oci_path = shutil.which("oci") or "/usr/local/bin/oci"
-        if oci_path and (Path(oci_path).is_file() or shutil.which("oci")):
-            try:
-                oci_cmd = [oci_path, "os", "ns", "get", "--profile", oci_profile]
-                oci_res = subprocess.run(oci_cmd, capture_output=True, text=True, timeout=8)
-                if oci_res.returncode == 0:
-                    oci_status = {"profile": oci_profile, "valid": True}
-                else:
-                    oci_status = {"profile": oci_profile, "valid": False, "error": oci_res.stderr.strip()[:150]}
-            except Exception as e:
-                oci_status = {"profile": oci_profile, "valid": False, "error": str(e)}
+        oci_cmd = [oci_path, "os", "ns", "get", "--profile", oci_profile]
+        try:
+            code, out, err = run_tool_cmd(oci_cmd, timeout_sec=10)
+            if code == 0:
+                oci_status = {"profile": oci_profile, "valid": True}
+            else:
+                oci_status = {"profile": oci_profile, "valid": False, "error": err.strip()[:150] or "Failed to query OCI namespace"}
+        except Exception as e:
+            oci_status = {"profile": oci_profile, "valid": False, "error": str(e)}
 
     # Query all ingress hosts across all namespaces: kubectl get ingress -A -o json
-    cmd = [kubectl_path]
+    kubectl_bin = shutil.which("kubectl") or "/usr/local/bin/kubectl"
+    cmd = [kubectl_bin]
     if kc and Path(kc).is_file():
         cmd.extend(["--kubeconfig", str(kc)])
     cmd.extend(["get", "ingress", "-A", "-o", "json"])
 
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        if res.returncode != 0:
-            err_msg = res.stderr.strip() or "Failed to query ingress resources via kubectl"
+        ret_code, stdout_str, stderr_str = run_tool_cmd(cmd, timeout_sec=15)
+        if ret_code != 0:
+            err_msg = stderr_str.strip() or "Failed to query ingress resources via kubectl"
+            is_not_found = not shutil.which("kubectl") and not Path(kubectl_bin).is_file()
+            status_code = 503 if is_not_found else 502
+            err_type = "kubectl_not_found" if is_not_found else "kubectl_query_failed"
             return jsonify({
                 "valid": False,
-                "error": "kubectl_query_failed",
-                "message": f"Cluster query failed: {err_msg[:200]}",
+                "error": err_type,
+                "message": f"Cluster query failed: {err_msg[:250]}" if not is_not_found else "kubectl is not available on the controller host. Live ingress validation requires kubectl.",
                 "oci_status": oci_status,
-            }), 502
+            }), status_code
 
-        data = json.loads(res.stdout) if res.stdout.strip() else {}
+        data = json.loads(stdout_str) if stdout_str.strip() else {}
         items = data.get("items", [])
 
         found_hosts = []
@@ -2044,13 +2085,13 @@ def post_validate_customer(app_name):
         ns_exists = False
         all_namespaces = []
         try:
-            ns_cmd = [kubectl_path]
+            ns_cmd = [kubectl_bin]
             if kc and Path(kc).is_file():
                 ns_cmd.extend(["--kubeconfig", str(kc)])
             ns_cmd.extend(["get", "namespaces", "-o", "json"])
-            ns_res = subprocess.run(ns_cmd, capture_output=True, text=True, timeout=10)
-            if ns_res.returncode == 0:
-                ns_data = json.loads(ns_res.stdout) if ns_res.stdout.strip() else {}
+            ns_code, ns_stdout, _ = run_tool_cmd(ns_cmd, timeout_sec=10)
+            if ns_code == 0:
+                ns_data = json.loads(ns_stdout) if ns_stdout.strip() else {}
                 all_namespaces = [item.get("metadata", {}).get("name", "") for item in ns_data.get("items", [])]
                 if target_ns in all_namespaces:
                     ns_exists = True

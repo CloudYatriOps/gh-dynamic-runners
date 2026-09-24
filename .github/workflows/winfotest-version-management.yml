@@ -225,14 +225,23 @@ jobs:
           python3 register_version.py
           rm -f register_version.py
 
-      - name: Create & Push Git Release Tag
+      - name: Create & Push Git Release Tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           TAG="${{ steps.register_version.outputs.tag }}"
-          echo "Tagging release with $TAG"
-          git tag -a "$TAG" -m "Automated SemVer release ${{ steps.register_version.outputs.version }} (Dev3_Master)"
+          VER="${{ steps.register_version.outputs.version }}"
+          echo "Tagging release with $TAG (version: $VER)"
+          git tag -a "$TAG" -m "Automated SemVer release $VER (Dev3_Master)"
           git push origin "$TAG"
+          
+          # Create formal GitHub Release so version is visible under Releases (e.g. v1.2.3)
+          gh release create "$TAG" \
+            --title "Release $TAG" \
+            --notes "Automated SemVer release for application **${{ steps.config.outputs.app_name }}** targeting **${{ steps.config.outputs.target_env }}** (Customer: **${{ steps.config.outputs.target_cust || 'All' }}**). Commit: \`${{ github.sha }}\`." \
+            --target "${{ github.sha }}" || echo "Release already exists or created"
 
       - name: Propagate Version to winfotest-deploy Repository
         id: propagate_deploy
