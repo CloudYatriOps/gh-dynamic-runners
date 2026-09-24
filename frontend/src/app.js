@@ -142,13 +142,17 @@ function duration(seconds) {
   return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-function table(columns, rows, rowAttrs) {
+function table(columns, rows, rowAttrs, rowKey) {
   if (!rows || !rows.length) return '<div class="empty-state"><p class="muted">No records found matching current criteria.</p></div>';
   const head = columns.map((c) => `<th>${esc(c.label)}</th>`).join('');
   const body = rows.map((row) => {
     const attrs = rowAttrs ? rowAttrs(row) : '';
+    // data-row-key lets the live-poll DOM patcher (morphKeyedList in app.js) tell an
+    // existing row from a new/removed one, instead of diffing rows by position —
+    // without it, one runner disappearing would misalign every row below it.
+    const keyAttr = rowKey ? ` data-row-key="${esc(String(rowKey(row)))}"` : '';
     const cells = columns.map((c) => `<td>${c.render ? c.render(row) : esc(row[c.key])}</td>`).join('');
-    return `<tr ${attrs}>${cells}</tr>`;
+    return `<tr${keyAttr} ${attrs}>${cells}</tr>`;
   }).join('');
   return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
@@ -318,7 +322,7 @@ views.dashboard = async () => {
       { label: 'Status', key: 'status', render: (r) => pill(r.status) },
       { label: 'Job / Repository', key: 'repository', render: (r) => r.repository ? `${esc(r.repository)} ${r.job_name ? `<span class="muted">(${esc(r.job_name)})</span>` : ''}` : '<span class="muted">—</span>' },
       { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '—' },
-    ], (data.runners || []).slice(0, 5), (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '')}
+    ], (data.runners || []).slice(0, 5), (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '', (r) => r.execution_id || r.name)}
 
     <div class="section-head" style="margin-top:2rem;">
       <div>
@@ -336,7 +340,7 @@ views.dashboard = async () => {
       { label: 'Group', key: 'runner_group' },
       { label: 'Created', key: 'created_at', render: (r) => when(r.created_at) },
       { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
-    ], (execData.executions || []).slice(0, 5), (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`)}
+    ], (execData.executions || []).slice(0, 5), (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`, (r) => r.execution_id)}
 
     <div class="section-head" style="margin-top:2rem;">
       <div>
@@ -398,7 +402,7 @@ views.runners = async () => {
       { label: 'Repository / Job', key: 'repository', render: (r) => r.repository ? `${esc(r.repository)} ${r.job_name ? `<span class="muted">(${esc(r.job_name)})</span>` : ''}` : '<span class="muted">—</span>' },
       { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '—' },
       { label: 'Duration', key: 'created_at', render: (r) => r.created_at ? duration(Math.max(0, Math.floor((Date.now() / 1000) - Number(r.created_at)))) : '—' },
-    ], filtered, (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '')}
+    ], filtered, (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '', (r) => r.execution_id || r.name)}
   `;
 };
 
@@ -449,7 +453,7 @@ views.executions = async () => {
       { label: 'Provisioned Runner', key: 'runner_name', render: (r) => r.runner_name ? `<span class="mono small">${esc(r.runner_name)}</span>` : '<span class="muted">—</span>' },
       { label: 'Started', key: 'created_at', render: (r) => when(r.created_at) },
       { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
-    ], executions, (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`)}
+    ], executions, (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`, (r) => r.execution_id)}
   `;
 };
 
@@ -487,7 +491,7 @@ views.releases = async () => {
         </h3>
         <div class="attention-list">
           ${needsAttention.map(item => `
-            <div class="attention-card clickable" data-release-app="${esc(item.application)}">
+            <div class="attention-card clickable" data-release-app="${esc(item.application)}" data-row-key="${esc(item.application)}">
               <div>
                 <strong>${esc(item.application)}</strong>
                 <div class="muted small">${(item.reasons || []).map(r => esc(r)).join(' · ')}</div>
@@ -683,7 +687,7 @@ views.releases = async () => {
               (app.stages || []).forEach(s => { stageMap[s.stage] = s; });
 
               return `
-                <tr class="clickable" data-release-app="${esc(app.application)}">
+                <tr class="clickable" data-release-app="${esc(app.application)}" data-row-key="${esc(app.application)}">
                   <td>
                     <div style="font-weight:700; font-size:1rem;">${esc(app.application)}</div>
                     ${app.needs_attention ? '<span class="pill pill-err" style="margin-top:0.25rem; font-size:0.68rem;">ATTENTION</span>' : ''}
@@ -1024,7 +1028,7 @@ views.config = async () => {
               `;
             }
           },
-        ], profilesList)}
+        ], profilesList, null, (p) => p.name)}
       </div>
     `;
   } else if (configActiveTab === 'groups') {
@@ -1066,7 +1070,7 @@ views.config = async () => {
               `;
             }
           },
-        ], groupsList)}
+        ], groupsList, null, (g) => g.name)}
       </div>
     `;
   } else if (configActiveTab === 'credentials') {
@@ -1107,7 +1111,7 @@ views.config = async () => {
           const maskedSecret = '●●●●●●●● (Encrypted / Masked)';
 
           return `
-            <div class="cred-card">
+            <div class="cred-card" data-row-key="${esc(c.name || c.id)}">
               <div class="cred-card-header">
                 <div class="cred-card-title">
                   <span>${typeIcon}</span>
@@ -1198,7 +1202,7 @@ views.applications = async () => {
         ${apps.map(app => {
           const envs = app.environments || [];
           return `
-            <div class="app-catalog-card">
+            <div class="app-catalog-card" data-row-key="${esc(app.app_name)}">
               <div class="app-catalog-header">
                 <div>
                   <div class="app-catalog-title">${esc(app.display_name || app.app_name)}</div>
@@ -1390,7 +1394,7 @@ views.users = async () => {
             `;
           }
         },
-      ], users)}
+      ], users, null, (u) => u.username)}
     </div>
 
     ${roleExplanation}
@@ -1476,7 +1480,7 @@ views.cleanup = async () => {
             `;
           }
         },
-      ], liveRunners)}
+      ], liveRunners, null, (c) => c.container_id || c.name)}
     </div>
 
     <div class="section-card">
@@ -1493,7 +1497,7 @@ views.cleanup = async () => {
         { label: 'Exit Code', key: 'exit_code', render: (c) => c.exit_code != null ? esc(c.exit_code) : '—' },
         { label: 'Finished At', key: 'finished_at', render: (c) => when(c.finished_at) },
         { label: 'Action Taken', key: 'action', render: (c) => esc(c.action || 'Reaped') },
-      ], data.operations || [])}
+      ], data.operations || [], null, (c) => c.container_id || `${c.name}-${c.finished_at}`)}
     </div>
   `;
 };
@@ -1530,7 +1534,7 @@ views.audit = async () => {
       { label: 'Actor', key: 'actor', render: (e) => e.actor ? `<span class="actor-badge">👤 @${esc(e.actor)}</span>` : '<span class="muted">System</span>' },
       { label: 'IP Address', key: 'ip_address', render: (e) => `<span class="mono small">${esc(e.ip_address || '—')}</span>` },
       { label: 'Summary Details', key: 'detail', render: (e) => esc(e.detail || '') },
-    ], events, (e) => `class="clickable" data-audit-event="${esc(JSON.stringify(e))}"`)}
+    ], events, (e) => `class="clickable" data-audit-event="${esc(JSON.stringify(e))}"`, (e) => e.id || `${e.event_type}-${e.created_at}`)}
   `;
 };
 
@@ -1933,7 +1937,106 @@ function resetMascotIdleTimer() {
   }, 12000); // 12 seconds of inactivity
 }
 
-async function render(viewName = currentView) {
+// --- Live DOM Patching -----------------------------------------------------
+// The app polls the API every 30s and each view re-renders as an HTML string.
+// A raw innerHTML swap on every poll would flicker, drop scroll/open-dropdown
+// state, and replay every CSS entrance animation for data that didn't change.
+// morphInto() instead walks the new markup against the live DOM and only
+// touches nodes whose outerHTML actually differs, flashing a `.just-updated`
+// highlight on recognized status/metric elements so real changes stay visible.
+// Keyed reconciliation for lists rendered by table() with a rowKey — e.g. a
+// <tbody> of runner/execution rows. Matches rows by data-row-key instead of
+// position, so a runner disappearing doesn't misalign every row below it:
+// removed rows get a row-exit fade before removal, added rows get row-enter,
+// and rows that just moved or changed content keep their DOM node identity.
+function morphKeyedList(oldParent, newParent) {
+  const keyOf = (el) => el.nodeType === Node.ELEMENT_NODE ? el.getAttribute('data-row-key') : null;
+  const oldEls = Array.from(oldParent.children);
+  const newEls = Array.from(newParent.children);
+  const oldByKey = new Map(oldEls.map((el) => [keyOf(el), el]));
+  const newKeys = new Set(newEls.map(keyOf));
+  if (newKeys.size < newEls.length) console.warn('morphKeyedList: duplicate data-row-key in', newParent); // rowKey fn isn't unique — rows will overwrite each other in the Map above
+
+  oldEls.forEach((el) => {
+    if (el.classList.contains('row-exit')) return; // already scheduled for removal, don't re-arm the timer
+    if (!newKeys.has(keyOf(el))) {
+      el.classList.add('row-exit');
+      setTimeout(() => el.remove(), 200);
+    }
+  });
+
+  let cursor = oldParent.firstChild;
+  newEls.forEach((newEl) => {
+    const existing = oldByKey.get(keyOf(newEl));
+    if (existing && existing.parentNode === oldParent && !existing.classList.contains('row-exit')) {
+      if (cursor !== existing) oldParent.insertBefore(existing, cursor);
+      const oldAttrs = Array.from(existing.attributes);
+      const newAttrs = Array.from(newEl.attributes);
+      oldAttrs.forEach((a) => { if (!newEl.hasAttribute(a.name)) existing.removeAttribute(a.name); });
+      newAttrs.forEach((a) => { if (existing.getAttribute(a.name) !== a.value) existing.setAttribute(a.name, a.value); });
+      morphChildren(existing, newEl);
+      cursor = existing.nextSibling;
+    } else {
+      const clone = newEl.cloneNode(true);
+      clone.classList.add('row-enter');
+      oldParent.insertBefore(clone, cursor);
+    }
+  });
+}
+
+function morphChildren(oldParent, newParent) {
+  const newFirstEl = newParent.querySelector(':scope > [data-row-key]');
+  const oldFirstEl = oldParent.querySelector(':scope > [data-row-key]');
+  if (newFirstEl || oldFirstEl) {
+    morphKeyedList(oldParent, newParent);
+    return;
+  }
+
+  const oldChildren = Array.from(oldParent.childNodes);
+  const newChildren = Array.from(newParent.childNodes);
+  const max = Math.max(oldChildren.length, newChildren.length);
+
+  for (let i = 0; i < max; i++) {
+    const oc = oldChildren[i];
+    const nc = newChildren[i];
+
+    if (!nc) { if (oc) oldParent.removeChild(oc); continue; }
+    if (!oc) { oldParent.appendChild(nc.cloneNode(true)); continue; }
+
+    if (oc.nodeType !== nc.nodeType || oc.nodeName !== nc.nodeName) {
+      oldParent.replaceChild(nc.cloneNode(true), oc);
+      continue;
+    }
+    if (oc.nodeType === Node.TEXT_NODE || oc.nodeType === Node.COMMENT_NODE) {
+      if (oc.nodeValue !== nc.nodeValue) oc.nodeValue = nc.nodeValue;
+      continue;
+    }
+    if (oc.nodeType !== Node.ELEMENT_NODE) continue;
+    if (oc.outerHTML === nc.outerHTML) continue; // unchanged subtree: skip, preserves focus/scroll/hover state
+
+    const oldAttrs = Array.from(oc.attributes);
+    const newAttrs = Array.from(nc.attributes);
+    oldAttrs.forEach((a) => { if (!nc.hasAttribute(a.name)) oc.removeAttribute(a.name); });
+    newAttrs.forEach((a) => { if (oc.getAttribute(a.name) !== a.value) oc.setAttribute(a.name, a.value); });
+
+    const isStateIndicator = oc.matches('.pill, .status-pulse-dot, .metric-value, .n, .version-tag, [data-live]');
+    morphChildren(oc, nc);
+
+    if (isStateIndicator) {
+      oc.classList.remove('just-updated');
+      void oc.offsetWidth; // restart the flash animation
+      oc.classList.add('just-updated');
+    }
+  }
+}
+
+function morphInto(container, html) {
+  const tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  morphChildren(container, tmp);
+}
+
+async function render(viewName = currentView, { silent = false } = {}) {
   if (!views[viewName]) viewName = 'dashboard';
   currentView = viewName;
 
@@ -1958,17 +2061,30 @@ async function render(viewName = currentView) {
   if (crumbEl) crumbEl.textContent = meta.title;
 
   const main = $('#main');
-  main.innerHTML = `
-    <div class="loading-state">
-      <div class="spinner"></div>
-      <p class="muted">Loading ${esc(meta.title.toLowerCase())}&hellip;</p>
-    </div>
-  `;
+  if (!silent) {
+    main.innerHTML = `
+      <div class="loading-state">
+        <div class="spinner"></div>
+        <p class="muted">Loading ${esc(meta.title.toLowerCase())}&hellip;</p>
+      </div>
+    `;
+  }
 
   try {
     const html = await views[viewName]();
-    main.innerHTML = html;
+    if (silent) {
+      morphInto(main, html); // background poll: patch in place, don't replay entrance animations
+    } else {
+      main.innerHTML = html;
+      main.classList.remove('view-enter');
+      void main.offsetWidth; // restart the entrance transition on every real tab switch/refresh
+      main.classList.add('view-enter');
+    }
   } catch (err) {
+    if (silent) {
+      console.warn('Background refresh failed:', err); // keep showing last-good state rather than blow away the view
+      return;
+    }
     main.innerHTML = `
       <div class="card card-err" style="margin-top:1rem;">
         <h3 style="margin-top:0;">Failed to Load ${esc(meta.title)}</h3>
@@ -2313,7 +2429,7 @@ function showAppView() {
       // Check if user has entered text in any application wizard or modal forms
       const hasFormDraft = Array.from(document.querySelectorAll('#app-wizard-modal input, #release-app-modal-form input, #add-customer-form input')).some(inp => Boolean(inp.value && inp.value.trim()));
       if (!document.hidden && !drawerOpen && !modalOpen && !isInputFocused && !hasFormDraft && ['releases', 'runners', 'dashboard'].includes(currentView)) {
-        render(currentView);
+        render(currentView, { silent: true });
       }
     }, 30000);
   }
