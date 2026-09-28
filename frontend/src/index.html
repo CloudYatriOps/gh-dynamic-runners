@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Dynamic Runners | Platform Console</title>
+<title>Dynamic Runners | Ephemeral Runner Control Plane</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2.4.1">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=4.0.0-phosphor">
 </head>
 <body>
 
@@ -174,7 +174,7 @@
   <div class="modal-card modal-lg">
     <div class="modal-head">
       <div style="display:flex; align-items:center; gap:0.75rem;">
-        <div class="modal-icon-badge" style="background:linear-gradient(135deg, rgba(168,85,247,0.2), rgba(59,130,246,0.15)); border:1px solid rgba(168,85,247,0.3); width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; box-shadow:0 4px 12px rgba(0,0,0,0.3);">⚡</div>
+        <div class="modal-icon-badge" style="background:var(--surface-raised); border:1px solid var(--accent); width:42px; height:42px; border-radius:2px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; color:var(--accent); font-family:var(--mono); font-weight:700;">></div>
         <div>
           <h3 id="profile-modal-title" style="margin:0; font-size:1.25rem;">Runner Profile Configuration</h3>
           <p class="muted small" style="margin:0.2rem 0 0;">Configure container images, hardware CPU/memory allocations, and self-hosted capability tags.</p>
@@ -185,18 +185,18 @@
 
     <!-- Quick Profile Templates -->
     <div class="config-preset-selector">
-      <span class="config-preset-label">⚡ Template Presets:</span>
+      <span class="config-preset-label">&gt; Template Presets:</span>
       <div class="config-preset-chips">
         <button type="button" class="config-preset-chip" data-profile-preset="oci-base">
-          <span class="preset-icon">☁️</span>
+          <span class="preset-icon">></span>
           <span class="preset-name">OCI Dev Profile (2 vCPU / 4 GB)</span>
         </button>
         <button type="button" class="config-preset-chip" data-profile-preset="k8s-heavy">
-          <span class="preset-icon">☸️</span>
+          <span class="preset-icon">></span>
           <span class="preset-name">Kubernetes Build (4 vCPU / 8 GB)</span>
         </button>
         <button type="button" class="config-preset-chip" data-profile-preset="micro-test">
-          <span class="preset-icon">🧪</span>
+          <span class="preset-icon">></span>
           <span class="preset-name">Lightweight Test (1 vCPU / 2 GB)</span>
         </button>
       </div>
@@ -210,7 +210,7 @@
             <span class="field-hint">e.g. oci-runner, k8s-builder</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🏷️</span>
+            <span class="input-icon">></span>
             <input id="prof-modal-name" name="name" placeholder="oci-runner" required pattern="^[a-zA-Z0-9_-]+$">
           </div>
         </div>
@@ -220,7 +220,7 @@
             <span class="field-hint">Registered GitHub runner group</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">👥</span>
+            <span class="input-icon">></span>
             <input id="prof-modal-group" name="runner_group" value="winfo-rg" required>
           </div>
         </div>
@@ -233,7 +233,7 @@
             <span class="field-hint">Comma-separated tags for runs-on in workflows</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🏷️</span>
+            <span class="input-icon">></span>
             <input id="prof-modal-tags" name="runner_tags" placeholder="winfo-runner, oci, terraform" required>
           </div>
         </div>
@@ -243,7 +243,7 @@
             <span class="field-hint">GHCR or DockerHub container tag</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🐳</span>
+            <span class="input-icon">></span>
             <input id="prof-modal-image" name="image" value="ghcr.io/winfosolutions/runner-base:latest" required>
           </div>
         </div>
@@ -256,7 +256,7 @@
             <span class="field-hint">Cores (0.25 to 32)</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🎛️</span>
+            <span class="input-icon">></span>
             <input id="prof-modal-cpu" name="cpu_limit" type="number" step="0.25" min="0.25" max="32" value="1.0" required>
           </div>
         </div>
@@ -266,7 +266,7 @@
             <span class="field-hint">e.g. 2g, 4g, 8g, 16g</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">💾</span>
+            <span class="input-icon">></span>
             <input id="prof-modal-mem" name="memory_limit" value="2g" required pattern="^[0-9]+[mMgG]$">
           </div>
         </div>
@@ -278,7 +278,7 @@
           <span class="field-hint">Comma-separated credential mount names e.g. oci, aws, kube</span>
         </label>
         <div class="input-with-icon">
-          <span class="input-icon">🔑</span>
+          <span class="input-icon">></span>
           <input id="prof-modal-creds" name="required_credentials" placeholder="oci, kube">
         </div>
       </div>
@@ -297,7 +297,7 @@
       <div class="modal-actions">
         <button type="button" id="profile-modal-cancel" class="ghost">Cancel</button>
         <button type="submit" class="primary" id="profile-modal-submit-btn">
-          <span>💾</span> Save Runner Profile
+          <span>&gt;</span> Save Runner Profile
         </button>
       </div>
     </form>
@@ -309,7 +309,7 @@
   <div class="modal-card modal-lg">
     <div class="modal-head">
       <div style="display:flex; align-items:center; gap:0.75rem;">
-        <div class="modal-icon-badge" style="background:linear-gradient(135deg, rgba(59,130,246,0.2), rgba(16,185,129,0.15)); border:1px solid rgba(59,130,246,0.3); width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; box-shadow:0 4px 12px rgba(0,0,0,0.3);">🔑</div>
+        <div class="modal-icon-badge" style="background:var(--surface-raised); border:1px solid var(--accent); width:42px; height:42px; border-radius:2px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; color:var(--accent); font-family:var(--mono); font-weight:700;">$</div>
         <div>
           <h3 id="cred-modal-title" style="margin:0; font-size:1.25rem;">Runner Credential Configuration</h3>
           <p class="muted small" style="margin:0.2rem 0 0;">Secure secret files, credentials, and volume mounts injected into ephemeral runners at runtime.</p>
@@ -320,26 +320,26 @@
 
     <!-- Quick Preset Cards -->
     <div class="config-preset-selector">
-      <span class="config-preset-label">⚡ Quick Presets:</span>
+      <span class="config-preset-label">&gt; Quick Presets:</span>
       <div class="config-preset-chips">
         <button type="button" class="config-preset-chip" data-preset="oci">
-          <span class="preset-icon">☁️</span>
+          <span class="preset-icon">></span>
           <span class="preset-name">Oracle Cloud (OCI)</span>
         </button>
         <button type="button" class="config-preset-chip" data-preset="kube">
-          <span class="preset-icon">☸️</span>
+          <span class="preset-icon">></span>
           <span class="preset-name">Kubernetes (Kubeconfig)</span>
         </button>
         <button type="button" class="config-preset-chip" data-preset="aws">
-          <span class="preset-icon">📦</span>
+          <span class="preset-icon">></span>
           <span class="preset-name">AWS Credentials</span>
         </button>
         <button type="button" class="config-preset-chip" data-preset="docker">
-          <span class="preset-icon">🐳</span>
+          <span class="preset-icon">></span>
           <span class="preset-name">Docker Auth</span>
         </button>
         <button type="button" class="config-preset-chip" data-preset="ssh">
-          <span class="preset-icon">🔐</span>
+          <span class="preset-icon">></span>
           <span class="preset-name">SSH / Deploy Key</span>
         </button>
       </div>
@@ -353,7 +353,7 @@
             <span class="field-hint">e.g. oci, aws, kube, custom-certs</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🏷️</span>
+            <span class="input-icon">></span>
             <input id="cred-modal-name" name="name" placeholder="e.g. oci, kube, devops-pat" required pattern="^[a-zA-Z0-9_-]+$">
           </div>
         </div>
@@ -363,7 +363,7 @@
             <span class="field-hint">Filesystem permission</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🛡️</span>
+            <span class="input-icon">></span>
             <select id="cred-modal-mode" name="mode">
               <option value="ro">ro — Read-Only (Secure / Recommended)</option>
               <option value="rw">rw — Read-Write (For persistent caches)</option>
@@ -378,7 +378,7 @@
           <span class="field-hint">Destination mount path inside runner container</span>
         </label>
         <div class="input-with-icon">
-          <span class="input-icon">📂</span>
+          <span class="input-icon">></span>
           <input id="cred-modal-target" name="target" placeholder="/home/runner/.kube or /home/runner/.oci" required pattern="^/.*$">
         </div>
       </div>
@@ -394,7 +394,7 @@
           <label class="method-card" id="card-mode-upload">
             <input type="radio" name="cred-modal-mode-select" value="upload" id="cred-modal-mode-upload">
             <div class="method-card-content">
-              <div class="method-icon">📤</div>
+              <div class="method-icon">></div>
               <div class="method-info">
                 <div class="method-title">Upload Secret File</div>
                 <div class="method-desc">Upload .pem, .key, .json, kubeconfig, or .yaml directly into encrypted storage</div>
@@ -406,7 +406,7 @@
           <label class="method-card" id="card-mode-paste">
             <input type="radio" name="cred-modal-mode-select" value="paste" id="cred-modal-mode-paste">
             <div class="method-card-content">
-              <div class="method-icon">📋</div>
+              <div class="method-icon">></div>
               <div class="method-info">
                 <div class="method-title">Paste Content / Key</div>
                 <div class="method-desc">Directly paste private keys, base64 configs, or environment definitions</div>
@@ -417,7 +417,7 @@
           <label class="method-card active" id="card-mode-path">
             <input type="radio" name="cred-modal-mode-select" value="path" id="cred-modal-mode-path" checked>
             <div class="method-card-content">
-              <div class="method-icon">🖥️</div>
+              <div class="method-icon">></div>
               <div class="method-info">
                 <div class="method-title">Remote Host Path</div>
                 <div class="method-desc">Bind-mount an existing file or directory directly from the host filesystem</div>
@@ -432,7 +432,7 @@
             <input type="file" id="cred-modal-file-input" class="dropzone-file-input" accept=".pem,.key,.pub,.crt,.cert,.json,.yaml,.yml,.conf,.config,.cfg,.ini,.env,.txt">
             <div class="dropzone-content">
               <div class="dropzone-icon-circle">
-                <span class="dropzone-icon">📁</span>
+                <span class="dropzone-icon">></span>
               </div>
               <div class="dropzone-text">
                 <span class="dropzone-title">Drag & drop your secret file here, or <span class="dropzone-browse">browse files</span></span>
@@ -442,7 +442,7 @@
           </div>
           
           <div id="cred-file-preview-card" class="file-preview-card" hidden>
-            <div class="file-preview-icon">📄</div>
+            <div class="file-preview-icon">></div>
             <div class="file-preview-details">
               <div class="file-preview-name" id="preview-file-name">filename.pem</div>
               <div class="file-preview-meta" id="preview-file-meta">0.0 KB · Ready to store encrypted</div>
@@ -452,7 +452,7 @@
 
           <div id="cred-modal-file-status" style="margin-top:0.6rem;"></div>
           <div class="security-banner">
-            <span class="security-icon">🔒</span>
+            <span class="security-icon">></span>
             <span class="security-text">Encrypted with AES-256 at rest in the database. Streamed directly to runner container memory at launch and purged on completion.</span>
           </div>
         </div>
@@ -467,7 +467,7 @@
           </div>
           <textarea id="cred-modal-paste-content" rows="7" class="code-editor-area" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;MIIEowIBAAKCAQEA0r1m...&#10;-----END RSA PRIVATE KEY-----"></textarea>
           <div class="security-banner" style="margin-top:0.6rem;">
-            <span class="security-icon">🔒</span>
+            <span class="security-icon">></span>
             <span class="security-text">Secret contents are masked and write-only. They will never be rendered in logs or accessible via GET APIs.</span>
           </div>
         </div>
@@ -477,11 +477,11 @@
           <label for="cred-modal-source-path" class="small muted" style="font-weight:600;">Host Source Path on Controller</label>
           <div style="display:flex; gap:0.65rem; align-items:center; margin-top:0.35rem;">
             <div class="input-with-icon" style="flex:1;">
-              <span class="input-icon">🗂️</span>
+              <span class="input-icon">></span>
               <input id="cred-modal-source-path" name="source_path" placeholder="/home/runner/.kube or ${HOST_HOME}/.kube">
             </div>
             <button type="button" class="ghost btn-sm" id="btn-validate-host-path" style="white-space:nowrap; height:42px; display:inline-flex; align-items:center; gap:0.35rem;">
-              <span>🔍</span> Validate on Host
+              <span>/</span> Validate on Host
             </button>
           </div>
           <div id="cred-modal-path-status" style="margin-top:0.5rem;"></div>
@@ -495,7 +495,7 @@
           <span class="field-hint">Optional JSON mapping injected into runner steps</span>
         </label>
         <div class="input-with-icon">
-          <span class="input-icon">⚙️</span>
+          <span class="input-icon">></span>
           <input id="cred-modal-env" name="env" placeholder='{"KUBECONFIG": "/home/runner/.kube/config", "OCI_CONFIG_FILE": "/home/runner/.oci/config"}'>
         </div>
       </div>
@@ -504,7 +504,7 @@
       <div class="modal-actions">
         <button type="button" id="credential-modal-cancel" class="ghost">Cancel</button>
         <button type="submit" class="primary" id="credential-modal-submit-btn">
-          <span>💾</span> Save Credential Configuration
+          <span>&gt;</span> Save Credential Configuration
         </button>
       </div>
     </form>
@@ -516,7 +516,7 @@
   <div class="modal-card modal-lg">
     <div class="modal-head">
       <div style="display:flex; align-items:center; gap:0.75rem;">
-        <div class="modal-icon-badge" style="background:linear-gradient(135deg, rgba(59,130,246,0.2), rgba(147,51,234,0.15)); border:1px solid rgba(59,130,246,0.3); width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; box-shadow:0 4px 12px rgba(0,0,0,0.3);">🚀</div>
+        <div class="modal-icon-badge" style="background:var(--surface-raised); border:1px solid var(--accent); width:42px; height:42px; border-radius:2px; display:flex; align-items:center; justify-content:center; font-size:1.35rem; color:var(--accent); font-family:var(--mono); font-weight:700;">^</div>
         <div>
           <h3 id="release-app-modal-title" style="margin:0; font-size:1.25rem;">Configure Release Application</h3>
           <p class="muted small" style="margin:0.2rem 0 0;">Add or edit multi-environment GitOps release definitions and promotion pathways.</p>
@@ -533,7 +533,7 @@
             <span class="field-hint">e.g. winfotest2.0, payment-svc</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🆔</span>
+            <span class="input-icon">></span>
             <input id="rel-app-modal-name" name="app_name" placeholder="winfotest2.0" required pattern="^[a-zA-Z0-9_.-]+$">
           </div>
         </div>
@@ -543,7 +543,7 @@
             <span class="field-hint">User-friendly console name</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🏷️</span>
+            <span class="input-icon">></span>
             <input id="rel-app-modal-disp" name="display_name" placeholder="Winfo Test Platform">
           </div>
         </div>
@@ -556,7 +556,7 @@
             <span class="field-hint">org/repo where code resides</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">📦</span>
+            <span class="input-icon">></span>
             <input id="rel-app-modal-source" name="source_repo" placeholder="WinfoSolutions/winfotest2.0" required>
           </div>
         </div>
@@ -566,7 +566,7 @@
             <span class="field-hint">org/repo containing deployment YAMLs</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🗂️</span>
+            <span class="input-icon">></span>
             <input id="rel-app-modal-deploy" name="deploy_repo" placeholder="WinfoSolutions/winfotest-deploy" required>
           </div>
         </div>
@@ -579,7 +579,7 @@
             <span class="field-hint">Ordered pipeline promotion stages</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🪜</span>
+            <span class="input-icon">></span>
             <input id="rel-app-modal-envs" name="environments" value="DEV, TST, UAT" required>
           </div>
         </div>
@@ -589,7 +589,7 @@
             <span class="field-hint">For ingress live status probing</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">☸️</span>
+            <span class="input-icon">></span>
             <input id="rel-app-modal-ns" name="k8s_namespace" value="wt-os" required>
           </div>
         </div>
@@ -602,7 +602,7 @@
             <span class="field-hint">Mounted credential name for k8s access</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">🔑</span>
+            <span class="input-icon">></span>
             <input id="rel-app-modal-cred" name="credential_name" value="kube">
           </div>
         </div>
@@ -612,7 +612,7 @@
             <span class="field-hint">Template path in deploy repo</span>
           </label>
           <div class="input-with-icon">
-            <span class="input-icon">📄</span>
+            <span class="input-icon">></span>
             <input id="rel-app-modal-pat" name="gitops_file_pattern" value="_env/{env}.yaml">
           </div>
         </div>
@@ -631,7 +631,7 @@
       <div class="modal-actions">
         <button type="button" id="release-app-modal-cancel" class="ghost">Cancel</button>
         <button type="submit" class="primary" id="release-app-modal-submit-btn">
-          <span>💾</span> Save Application
+          <span>&gt;</span> Save Application
         </button>
       </div>
     </form>
@@ -785,7 +785,7 @@
   <aside class="sidebar">
     <!-- Interactive Runner Companion Toy -->
     <div id="runner-mascot" class="runner-mascot" title="Runner Bot Companion (click to interact)">
-      <div class="runner-mascot-inner">🤖</div>
+      <div class="runner-mascot-inner">&gt;_</div>
       <div id="mascot-bubble" class="mascot-bubble">Ready!</div>
     </div>
 
@@ -799,51 +799,51 @@
     
     <nav id="tabs" role="tablist" aria-label="Sections">
       <button role="tab" data-view="dashboard" class="active">
-        <span class="nav-icon">📊</span>
+        <span class="nav-icon">#</span>
         <span>Dashboard</span>
       </button>
       <button role="tab" data-view="runners">
-        <span class="nav-icon">⚡</span>
+        <span class="nav-icon">></span>
         <span>Runners</span>
         <span id="nav-runners-badge" class="nav-badge" hidden>0</span>
       </button>
       <button role="tab" data-view="executions">
-        <span class="nav-icon">📋</span>
+        <span class="nav-icon">=</span>
         <span>Executions</span>
       </button>
       <button role="tab" data-view="releases">
-        <span class="nav-icon">🚀</span>
+        <span class="nav-icon">^</span>
         <span>Releases</span>
       </button>
       <button role="tab" data-view="applications">
-        <span class="nav-icon">📦</span>
+        <span class="nav-icon">%</span>
         <span>Applications</span>
       </button>
       <button role="tab" data-view="config">
-        <span class="nav-icon">⚙️</span>
+        <span class="nav-icon">~</span>
         <span>Configuration</span>
       </button>
       <button role="tab" data-view="users">
-        <span class="nav-icon">👥</span>
+        <span class="nav-icon">@</span>
         <span>Users</span>
       </button>
       <button role="tab" data-view="cleanup">
-        <span class="nav-icon">🧹</span>
+        <span class="nav-icon">-</span>
         <span>Cleanup</span>
       </button>
       <button role="tab" data-view="audit">
-        <span class="nav-icon">🛡️</span>
+        <span class="nav-icon">!</span>
         <span>Audit Trail</span>
       </button>
       <button role="tab" data-view="docs">
-        <span class="nav-icon">📖</span>
+        <span class="nav-icon">?</span>
         <span>Documentation</span>
       </button>
     </nav>
     
     <div class="sidebar-foot">
       <div class="user-chip">
-        <span class="user-avatar">👤</span>
+        <span class="user-avatar">@</span>
         <div class="user-meta">
           <div style="display:flex; align-items:center; gap:0.4rem;">
             <span id="current-user-name" class="user-name">admin</span>
@@ -852,7 +852,7 @@
           <span id="session-expiry-text" class="user-session">Session: Active</span>
         </div>
         <div style="display:flex; gap:0.35rem; align-items:center;">
-          <button id="btn-change-own-pwd" class="icon-btn-logout" title="Update my password" aria-label="Update my password">🔑</button>
+          <button id="btn-change-own-pwd" class="icon-btn-logout" title="Update my password" aria-label="Update my password">$</button>
           <button id="logout-btn" class="icon-btn-logout" title="Sign out" aria-label="Sign out">⎋</button>
         </div>
       </div>
@@ -871,7 +871,7 @@
           <span class="crumb-current" id="crumb-current">Dashboard</span>
         </div>
         <button type="button" class="topbar-search-trigger" id="global-search-btn" title="Global search & commands (Ctrl+K)">
-          <span class="search-trigger-icon">🔍</span>
+          <span class="search-trigger-icon">/</span>
           <span class="search-trigger-placeholder">Search apps, releases, runners, docs…</span>
           <kbd class="shortcut-kbd">⌘K</kbd>
         </button>
@@ -885,7 +885,7 @@
         </div>
 
         <!-- Light / Dark Theme Switcher -->
-        <button id="theme-toggle-btn" class="icon-btn" type="button" title="Switch Theme (Light / Dark)" aria-label="Toggle Theme">🌓</button>
+        <button id="theme-toggle-btn" class="icon-btn" type="button" title="Switch Theme (Light / Dark)" aria-label="Toggle Theme">~</button>
 
         <div class="health-cluster">
           <div class="system-status-indicator" id="system-status-indicator" title="System Operational (Controller: ok, Docker: ok, GitHub App: ok)">
@@ -923,7 +923,7 @@
 <div id="command-palette-modal" class="modal command-palette-modal" hidden>
   <div class="modal-card command-palette-card">
     <div class="command-palette-header">
-      <span class="command-palette-search-icon">🔍</span>
+      <span class="command-palette-search-icon">/</span>
       <input id="command-palette-input" class="command-palette-input" type="search" placeholder="Type a command, application, runner, or view… (Esc to close)" autocomplete="off" spellcheck="false">
       <kbd class="shortcut-kbd">ESC</kbd>
     </div>
@@ -1044,7 +1044,7 @@
         </div>
         <div style="text-align:center; padding:1.5rem 0;">
           <button type="button" class="btn btn-primary" id="wiz-btn-run-discovery" style="padding:0.75rem 1.75rem; font-size:0.95rem;">
-            ⚡ Run Auto-Discovery Engine
+            &gt; Run Auto-Discovery Engine
           </button>
         </div>
         <div id="wiz-discovery-status" style="margin-top:0.5rem;"></div>
@@ -1093,7 +1093,7 @@
         <div style="display:flex; gap:0.5rem;">
           <button type="button" id="wiz-btn-prev" class="ghost" hidden>← Previous</button>
           <button type="button" id="wiz-btn-next" class="primary">Next Step →</button>
-          <button type="submit" id="wiz-btn-submit" class="primary" hidden>🚀 Save &amp; Activate Application</button>
+          <button type="submit" id="wiz-btn-submit" class="primary" hidden>&gt; Save &amp; Activate Application</button>
         </div>
       </div>
     </form>
@@ -1105,7 +1105,7 @@
   <div class="modal-card modal-lg">
     <div class="modal-head">
       <div style="display:flex; align-items:center; gap:0.6rem;">
-        <span style="font-size:1.4rem;">🚀</span>
+        <span style="font-size:1.4rem;">^</span>
         <div>
           <h3 id="deploy-modal-title" style="margin:0;">Trigger Deployment</h3>
           <p class="muted small" id="deploy-modal-subtitle" style="margin:0;">Authoritative GitHub Actions &amp; GitOps Deployment</p>
@@ -1150,7 +1150,7 @@
       </div>
 
       <!-- Immutable Artifact Review Box -->
-      <div id="deploy-artifact-preview" class="card" style="padding:1rem; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); margin-bottom:1rem; border-radius:var(--radius-md);">
+      <div id="deploy-artifact-preview" class="card" style="padding:1rem; background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08); margin-bottom:1rem; border-radius:var(--radius-md, 2px);">
         <div style="font-size:0.75rem; text-transform:uppercase; font-weight:700; color:var(--text-muted); margin-bottom:0.5rem;">Immutable Container Artifact</div>
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
           <div>
@@ -1165,7 +1165,7 @@
 
       <div class="modal-actions">
         <button type="button" id="deploy-modal-cancel" class="ghost">Cancel</button>
-        <button type="submit" class="primary" id="deploy-modal-submit-btn">🚀 Dispatch Deployment</button>
+        <button type="submit" class="primary" id="deploy-modal-submit-btn">&gt; Dispatch Deployment</button>
       </div>
     </form>
   </div>
@@ -1176,7 +1176,7 @@
   <div class="modal-card modal-lg">
     <div class="modal-head">
       <div style="display:flex; align-items:center; gap:0.6rem;">
-        <span style="font-size:1.3rem;">🏢</span>
+        <span style="font-size:1.3rem;">@</span>
         <div>
           <h3 id="add-customer-modal-title" style="margin:0;">Add Customer Tenant</h3>
           <p class="muted small" style="margin:0;">Register &amp; validate customer application overlay within an environment</p>
@@ -1230,7 +1230,7 @@
       <div style="margin-top:0.75rem; padding:1rem; background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:var(--radius);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
           <div style="display:flex; align-items:center; gap:0.4rem;">
-            <span style="font-size:0.9rem;">🔍</span>
+            <span style="font-size:0.9rem;">/</span>
             <strong style="font-size:0.85rem;">Live Cluster Validation</strong>
           </div>
           <button type="button" class="ghost btn-sm" id="btn-validate-customer" style="white-space:nowrap;">Validate in Cluster</button>
@@ -1290,8 +1290,8 @@
         <p class="muted small">Select the prior stable version. Will not rebuild container images.</p>
       </div>
 
-      <div class="alert-box alert-warn" style="margin-bottom:1rem; font-size:0.8rem; padding:0.75rem; border-radius:var(--radius-sm); background:rgba(234, 179, 8, 0.1); border:1px solid rgba(234, 179, 8, 0.3);">
-        ⚠️ <strong>Rollback Safety Notice:</strong> The environment will be immediately pointed back to this historical immutable image digest.
+      <div class="alert-box alert-warn" style="margin-bottom:1rem; font-size:0.8rem; padding:0.75rem; border-radius:var(--radius-sm); background:rgba(255,176,0,0.1); border:1px solid rgba(255,176,0,0.3);">
+        ! <strong>Rollback Safety Notice:</strong> The environment will be immediately pointed back to this historical immutable image digest.
       </div>
 
       <div id="rollback-modal-msg" class="msg"></div>
@@ -1337,14 +1337,14 @@
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
         <div>
           <div style="font-weight:700; font-size:0.9rem; color:var(--ok);" id="stepper-propagate-title">
-            ✓ Release Deployed Successfully
+            &gt; Release Deployed Successfully
           </div>
           <div class="muted small" id="stepper-propagate-desc">
             Would you like to deploy this same release version to other customers in this environment?
           </div>
         </div>
         <button type="button" class="btn btn-primary btn-sm" id="btn-propagate-next-cust">
-          🚀 Deploy to Other Customers
+          &gt; Deploy to Other Customers
         </button>
       </div>
     </div>

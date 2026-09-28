@@ -26,13 +26,13 @@ let releaseFilterQuery = '';
 let releaseFilterStatus = 'all';
 let releaseSortBy = 'attention';
 let autoRefreshActive = true;
-let currentTheme = 'dark';
+let currentTheme = 'light';
 
 function initTheme() {
   try {
-    currentTheme = localStorage.getItem('gh-dynamic-runners.theme') || 'dark';
+    currentTheme = localStorage.getItem('gh-dynamic-runners.theme') || 'light';
   } catch {
-    currentTheme = 'dark';
+    currentTheme = 'light';
   }
   document.documentElement.setAttribute('data-theme', currentTheme);
   const btn = $('#theme-toggle-btn');
@@ -242,6 +242,21 @@ views.dashboard = async () => {
     `<dt>${esc(name)}</dt><dd><span class="pill ${ok ? 'pill-ok' : 'pill-err'}">${ok ? 'Operational' : 'Unavailable'}</span> ${esc(detail || '')}</dd>`;
 
   return `
+    <section class="runner-overview" aria-labelledby="runner-overview-title">
+      <div class="runner-overview-copy">
+        <span class="eyebrow">EPHEMERAL BY DESIGN</span>
+        <h1 id="runner-overview-title">One job in.<br><em>One runner out.</em></h1>
+        <p>GitHub jobs are matched to a capability profile, run on a single-use host, and cleaned up when the work is done.</p>
+      </div>
+      <ol class="runner-flow" aria-label="Ephemeral runner lifecycle">
+        <li><span>01</span><strong>Queued job</strong><small>GitHub requests a capability tag</small></li>
+        <li><span>02</span><strong>Profile match</strong><small>Active image and limits are resolved</small></li>
+        <li><span>03</span><strong>JIT runner</strong><small>Single-use registration is minted</small></li>
+        <li><span>04</span><strong>Run once</strong><small>Isolated container handles the job</small></li>
+        <li><span>05</span><strong>Reaped</strong><small>Container and state are removed</small></li>
+      </ol>
+    </section>
+
     ${pauseBanner}
 
     <div class="cards">
