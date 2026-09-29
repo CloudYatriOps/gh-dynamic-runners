@@ -746,21 +746,21 @@ class KubernetesReleaseProvider:
                     "display_name": da.get("display_name") or da.get("app_name", "app"),
                     "source_repo": da.get("source_repo") or self._config.source_repo,
                     "deploy_repo": da.get("deploy_repo") or self._config.deploy_repo,
-                    "environments": da.get("environments") or self._config.configured_environments or ["DEV", "TST", "UAT"],
-                    "environment_customers": da.get("environment_customers") or {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []},
-                    "k8s_namespace": da.get("k8s_namespace") or "wt-os",
+                    "environments": da.get("environments") or self._config.configured_environments or [],
+                    "environment_customers": da.get("environment_customers") or {},
+                    "k8s_namespace": da.get("k8s_namespace") or "",
                     "credential_name": da.get("credential_name") or "kube",
                     "gitops_file_pattern": da.get("gitops_file_pattern") or "_env/{env}.yaml",
                 })
-        else:
+        elif self._config.release_app:
             apps_to_process.append({
-                "name": self._config.release_app or "winfotest2.0",
-                "display_name": self._config.release_app or "winfotest2.0",
+                "name": self._config.release_app,
+                "display_name": self._config.release_app,
                 "source_repo": self._config.source_repo,
                 "deploy_repo": self._config.deploy_repo,
-                "environments": self._config.configured_environments or ["DEV", "TST", "UAT"],
-                "environment_customers": {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []},
-                "k8s_namespace": self._config.k8s_namespace or "wt-os",
+                "environments": self._config.configured_environments or [],
+                "environment_customers": {},
+                "k8s_namespace": self._config.k8s_namespace or "",
                 "credential_name": "kube",
                 "gitops_file_pattern": "_env/{env}.yaml",
             })
@@ -790,7 +790,7 @@ class KubernetesReleaseProvider:
                     all_stages_collected.append(s)
 
             if ns not in ingress_cache:
-                ingress_cache[ns] = self._fetch_ingress_hosts(namespace=ns, credential_name=cred_name)
+                ingress_cache[ns] = self._fetch_ingress_hosts(namespace=ns, credential_name=cred_name) if ns else []
             discovered_hosts = ingress_cache[ns]
 
             env_shas: Dict[str, str] = {}
@@ -1147,59 +1147,60 @@ class CompositeReleaseProvider:
             # If explicit environments were configured via RELEASE_ENVIRONMENTS, expose them even in standby
             env_stages = list(self._config.configured_environments) if self._config.configured_environments else []
             standby_apps: List[Dict[str, Any]] = []
+            standby_error = ""
             try:
                 from app import database
                 if database.available():
                     db_apps = database.list_release_applications(active_only=True)
                     for da in db_apps:
-                        app_envs = da.get("environments") or env_stages or ["DEV", "TST", "UAT"]
+                        app_envs = da.get("environments") or env_stages
                         for ae in app_envs:
                             if ae not in env_stages:
                                 env_stages.append(ae)
                         curr_ver_obj = database.get_current_release_version(da.get("app_name", ""))
-                        auth_ver = curr_ver_obj.get("version", "1.0.0") if curr_ver_obj else "1.0.0"
+                        auth_ver = (curr_ver_obj or {}).get("version") or ""
+                        auth_sha = (curr_ver_obj or {}).get("commit_sha") or ""
+                        env_customers = da.get("environment_customers") or {}
                         standby_apps.append({
                             "application": da.get("app_name", ""),
                             "latest_version": auth_ver,
-                            "latest_revision": "configured",
+                            "latest_revision": auth_sha,
                             "current_semver": auth_ver,
                             "latest_artifacts": {
                                 "git_repo": da.get("source_repo", ""),
-                                "git_revision": "configured",
+                                "git_revision": auth_sha,
                                 "image": "",
                             },
                             "stages": [
                                 {
                                     "stage": s,
-                                    "version": auth_ver,
+                                    "version": "",
                                     "git_sha": "",
-                                    "semver": auth_ver,
-                                    "state": "deployed",
-                                    "health": "healthy",
-                                    "sync_state": "Synced",
-                                    "promotion_state": "Available",
+                                    "semver": "",
+                                    "state": "unknown",
+                                    "health": "unknown",
+                                    "sync_state": "",
+                                    "promotion_state": "",
                                     "deployed_at": None,
                                     "age_seconds": None,
-                                    "behind_count": 0,
-                                    "behind_label": "CURRENT",
+                                    "behind_count": None,
+                                    "behind_label": "",
                                     "blocker": None,
                                     "artifacts": None,
                                     "ingress_hosts": [],
-                                    "customers": (da.get("environment_customers") or {}).get(s, []),
+                                    "customers": env_customers.get(s, []),
                                 } for s in app_envs
                             ],
                             "needs_attention": False,
                             "attention_reasons": [],
-                            "environment_customers": da.get("environment_customers") or {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []},
+                            "environment_customers": env_customers,
                         })
             except Exception as exc:
-                logger.debug("Could not populate standby applications: %s", exc)
-
-            if not env_stages and standby_apps:
-                env_stages = ["DEV", "TST", "UAT"]
+                logger.warning("Could not populate standby applications: %s", exc)
+                standby_error = f"Registered applications could not be loaded: {exc}"
 
             res = {
-                "summary": asdict(ReleaseSummary(total_releases=len(standby_apps), healthy=len(standby_apps))),
+                "summary": asdict(ReleaseSummary(total_releases=len(standby_apps))),
                 "stages": env_stages,
                 "applications": standby_apps,
                 "needs_attention": [],
@@ -1207,7 +1208,7 @@ class CompositeReleaseProvider:
                 "leading_summary": "All environments aligned" if env_stages else "No environments configured",
                 "integrations": integrations,
                 "configured": len(standby_apps) > 0,
-                "message": "No release management integrations are configured. Enable Kubernetes (K8S_ENABLED) or Argo CD (ARGOCD_ENABLED) to see live release data." if not standby_apps else "",
+                "message": standby_error or "No release management integrations are configured. Enable Kubernetes (K8S_ENABLED) or Argo CD (ARGOCD_ENABLED) to see live release data." if not standby_apps else "No live release provider is connected. Showing registered versions only; per-environment deployment state is unknown until Kubernetes (K8S_ENABLED) or Argo CD (ARGOCD_ENABLED) is enabled.",
                 "last_updated": now,
             }
             self._overview_cache = res

@@ -11,9 +11,9 @@ import logging
 import os
 import re
 import secrets
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional, Dict, List, Tuple
+from urllib.parse import quote
 
 import requests
 import yaml
@@ -1333,7 +1333,7 @@ def get_audit():
 def get_releases_overview():
     """Returns normalized release summary, dynamic matrix, attention items, and integration states."""
     provider = release_management.get_provider()
-    return jsonify(provider.get_overview())
+    return jsonify(_annotate_deploy_mode(provider.get_overview()))
 
 
 @bp.get("/api/releases/matrix")
@@ -1341,7 +1341,7 @@ def get_releases_overview():
 def get_releases_matrix():
     """Returns application release matrix and dynamic stage columns."""
     provider = release_management.get_provider()
-    overview = provider.get_overview()
+    overview = _annotate_deploy_mode(provider.get_overview())
     return jsonify({
         "stages": overview.get("stages", []),
         "applications": overview.get("applications", []),
@@ -1355,6 +1355,7 @@ def get_releases_matrix():
 def get_release_detail(app_name):
     """Returns detailed pipeline, blocker info, history, and source links for an application release."""
     provider = release_management.get_provider()
+    deploy_mode = _deploy_mode(database.get_release_application(app_name))
     detail = provider.get_application_detail(app_name)
     if not detail:
         # Check if the application exists in the overview
@@ -1372,9 +1373,10 @@ def get_release_detail(app_name):
                     "pipeline": [{"stage": s.get("stage"), "state": s.get("state"), "version": s.get("version"), "health": s.get("health"), "blocker": s.get("blocker")} for s in app.get("stages", [])],
                     "history": [],
                     "source_links": {},
+                    "deploy_mode": deploy_mode,
                 })
         return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found or no release data available"}), 404
-    return jsonify(detail)
+    return jsonify({**detail, "deploy_mode": deploy_mode})
 
 
 @bp.get("/api/releases/health")
@@ -1394,26 +1396,11 @@ def get_releases_health():
 def get_current_app_version(app_name):
     """GET current authoritative semantic version, next version prediction, and metadata."""
     current = database.get_current_release_version(app_name)
-    if not current:
-        # Fallback to seed or initial 1.0.0
-        current = {
-            "app_name": app_name,
-            "version": "1.0.0",
-            "major": 1,
-            "minor": 0,
-            "patch": 0,
-            "change_type": "PATCH",
-            "commit_sha": "initial",
-            "created_at": None,
-        }
-
-    maj = current.get("major", 1)
-    min_v = current.get("minor", 0)
-    pat = current.get("patch", 0)
+    maj, min_v, pat = (current.get("major", 0), current.get("minor", 0), current.get("patch", 0)) if current else (0, 0, 0)
 
     return jsonify({
         "application": app_name,
-        "current_version": current.get("version"),
+        "current_version": current.get("version") if current else None,
         "current_release": current,
         "next_versions": {
             "patch": f"{maj}.{min_v}.{pat + 1}",
@@ -1423,6 +1410,16 @@ def get_current_app_version(app_name):
         "version_policy": "semantic_versioning",
         "authority": "gh-dynamic-runners",
     })
+
+
+@bp.get("/api/releases/<app_name>/versions/<version>")
+@require_auth
+def get_registered_version(app_name, version):
+    """GET one registered version with its per-service artifacts."""
+    record = database.get_version_by_name(app_name, version)
+    if not record:
+        return jsonify({"error": "version_not_registered", "detail": f"Version {version.lstrip('v')} is not registered for {app_name}."}), 404
+    return jsonify({"release": record})
 
 
 @bp.get("/api/releases/<app_name>/versions")
@@ -1438,7 +1435,7 @@ def get_app_version_history(app_name):
 
 
 @bp.post("/api/releases/<app_name>/versions/register")
-@require_auth
+@require_admin
 def post_register_release_version(app_name):
     """POST /register release version from GitHub Actions workflow or UI.
     
@@ -1461,6 +1458,9 @@ def post_register_release_version(app_name):
     image_digest = str(body.get("image_digest", "")).strip()
     explicit_version = str(body.get("explicit_version", "")).strip() or None
     classification_source = str(body.get("classification_source", "conventional_commit")).strip()
+    source_ref = str(body.get("source_ref", "")).strip()
+    if not _NAME_RE.match(source_ref):
+        return jsonify({"error": "invalid_source_ref", "detail": "source_ref may contain only letters, numbers, dots, underscores, slashes and hyphens."}), 400
 
     user = get_authenticated_user()
     if not author and user:
@@ -1480,6 +1480,7 @@ def post_register_release_version(app_name):
         image_digest=image_digest,
         explicit_version=explicit_version,
         classification_source=classification_source,
+        source_ref=source_ref,
     )
 
     database.audit(
@@ -1492,127 +1493,267 @@ def post_register_release_version(app_name):
     return jsonify({"registered": True, "release": reg}), 201
 
 
-@bp.post("/api/releases/<app_name>/deploy")
-@require_auth
-def post_trigger_deployment(app_name, forced_environment=None, forced_action_type=None):
-    """Initiates deployment or promotion directly from GHA control plane to GitHub Actions workflow & Kubernetes."""
+@bp.post("/api/releases/<app_name>/versions/<version>/artifacts")
+@require_admin
+def post_register_release_artifact(app_name, version):
+    """POST one service's immutable artifact (image + digest) onto an already-registered release version.
+
+    A multi-service release (e.g. winfotest2.0's frontend/admin/execution-service/...) calls this once
+    per service so the version record's artifact set reflects every built image, not just one.
+    """
     body = request.get_json(silent=True) or {}
-    environment = forced_environment or str(body.get("environment", "") or body.get("to_environment", "")).upper().strip()
-    version = str(body.get("version", "")).lstrip("v").strip()
-    action_type = forced_action_type or str(body.get("action_type", "deploy")).lower().strip() # deploy, promote, rollback
-    customer = body.get("customer")
+    service = str(body.get("service", "")).strip()
+    image = str(body.get("image", "")).strip()
+    image_digest = str(body.get("image_digest", "")).strip()
 
-    if not environment:
-        return jsonify({"error": "environment_required"}), 400
+    if not service or not image or not image_digest:
+        return jsonify({"error": "service, image, and image_digest are required"}), 400
 
-    # Get application config
-    app_cfg = database.get_release_application(app_name)
-    source_repo = app_cfg.get("source_repo") if app_cfg else "WinfoSolutions/winfotest2.0"
-
-    # Get version details
-    v_rec = database.get_version_by_name(app_name, version) if version else database.get_current_release_version(app_name)
-    if not v_rec:
-        # Fallback to creating a record if deploying latest
-        v_rec = database.get_current_release_version(app_name) or {
-            "version": version or "1.5.3",
-            "commit_sha": "latest",
-            "image": f"ghcr.io/winfosolutions/winfotest:{version or '1.5.3'}",
-            "image_digest": "",
-        }
-
-    actual_version = v_rec.get("version", version or "1.5.3")
-    commit_sha = v_rec.get("commit_sha", "latest")
-    image = v_rec.get("image", "")
-    image_digest = v_rec.get("image_digest", "")
-
-    user = get_authenticated_user()
-    initiated_by = user.get("username", "admin") if user else "admin"
-
-    # 1. Create deployment record in database with initial steps
-    steps = [
-        {"name": "Preparing release", "status": "completed"},
-        {"name": "Semantic version validation", "status": "completed"},
-        {"name": f"Verify immutable image ({actual_version})", "status": "completed"},
-        {"name": f"Deploy to {environment}", "status": "in_progress"},
-        {"name": f"Kubernetes health check ({environment})", "status": "pending"},
-        {"name": "Deployment complete", "status": "pending"},
-    ]
-
-    dep = database.create_release_deployment(
+    artifact = database.record_release_artifact(
         app_name=app_name,
-        version=actual_version,
-        environment=environment,
-        customer=customer,
-        commit_sha=commit_sha,
-        initiated_by=initiated_by,
-        action_type=action_type,
+        version=version,
+        service=service,
         image=image,
         image_digest=image_digest,
+    )
+
+    user = get_authenticated_user()
+    database.audit(
+        actor=user.get("username", "system") if user else "system",
+        action="release_artifact_registered",
+        target=f"{app_name}:{version}:{service}",
+        detail=artifact,
+    )
+
+    return jsonify({"registered": True, "artifact": artifact}), 201
+
+
+DEPLOY_TOKENS = {
+    "environment", "environment_lower", "customer", "target", "version", "version_tag", "commit_sha",
+    "deployment_id", "action", "source_ref", "service", "change_type",
+}
+VERSION_TOKENS = {"version", "version_tag"}
+SOURCE_TOKENS = {"source_ref", "service", "change_type"}
+_TOKEN_RE = re.compile(r"\{(\w+)\}")
+_WORKFLOW_FILE_RE = re.compile(r"^[\w.-]+\.ya?ml$")
+_REF_RE = re.compile(r"^[\w./-]+$")
+_NAME_RE = re.compile(r"^[\w./-]*$")
+_CUSTOMER_RE = re.compile(r"^[\w-]*$")
+_CHANGE_TYPES = ("AUTO", "PATCH", "MINOR", "MAJOR")
+
+
+def _deploy_mode(app_cfg: Optional[Dict]) -> str:
+    if not app_cfg or not app_cfg.get("deploy_workflow") or not app_cfg.get("deploy_ref"):
+        return "unconfigured"
+    used = {t for v in (app_cfg.get("deploy_inputs") or {}).values() for t in _TOKEN_RE.findall(str(v))}
+    versioned = bool(used & VERSION_TOKENS)
+    if versioned and used & SOURCE_TOKENS:
+        return "both"
+    return "existing_version" if versioned else "source_release"
+
+
+def _with_deploy_mode(app_cfg: Dict) -> Dict:
+    return {**app_cfg, "deploy_mode": _deploy_mode(app_cfg)}
+
+
+def _annotate_deploy_mode(payload: Dict) -> Dict:
+    modes = {a["app_name"]: _deploy_mode(a) for a in database.list_release_applications()}
+    for app in payload.get("applications", []):
+        app["deploy_mode"] = modes.get(app.get("application"), "unconfigured")
+    return payload
+
+
+def _validate_deploy_config(workflow: str, ref: str, inputs: Dict) -> Optional[str]:
+    if not workflow and not ref and not inputs:
+        return None
+    if not _WORKFLOW_FILE_RE.match(workflow):
+        return "deploy_workflow must be a workflow file name such as deploy.yaml."
+    if not _REF_RE.match(ref):
+        return "deploy_ref must be the branch or tag the workflow is dispatched on."
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in inputs.items()):
+        return "deploy_inputs must map input names to text templates."
+    unknown = {t for v in inputs.values() for t in _TOKEN_RE.findall(v)} - DEPLOY_TOKENS
+    if unknown:
+        return f"deploy_inputs uses unknown tokens: {', '.join(sorted(unknown))}. Allowed: {', '.join(sorted(DEPLOY_TOKENS))}."
+    return None
+
+
+def _render_inputs(template: Dict[str, str], values: Dict[str, str]) -> Dict[str, str]:
+    rendered = {}
+    for name, tpl in template.items():
+        out = _TOKEN_RE.sub(lambda m: values.get(m.group(1), ""), tpl).strip()
+        if out:
+            rendered[name] = out
+    return rendered
+
+
+def _dispatch_release_workflow(app_cfg: Dict, values: Dict[str, str]) -> Tuple[bool, str, int]:
+    repo = app_cfg.get("source_repo", "")
+    workflow = app_cfg["deploy_workflow"]
+    ref = app_cfg["deploy_ref"]
+    if "/" not in repo:
+        return False, "The application has no source repository configured. Register it under Applications first.", 409
+    try:
+        token = github_client.api_token()
+    except (ConfigError, requests.RequestException) as exc:
+        return False, f"The controller could not obtain a GitHub token to dispatch the workflow: {exc}", 502
+    if not token:
+        return False, "No GitHub token is configured on the controller, so the workflow cannot be dispatched.", 502
+    inputs = _render_inputs(app_cfg.get("deploy_inputs") or {}, values)
+    try:
+        resp = requests.post(
+            f"https://api.github.com/repos/{repo}/actions/workflows/{quote(workflow, safe='')}/dispatches",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+            json={"ref": ref, "inputs": inputs},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        return False, f"Workflow dispatch request failed: {exc}", 502
+    if resp.status_code not in (200, 204):
+        try:
+            message = str(resp.json().get("message", ""))
+        except ValueError:
+            message = ""
+        suffix = f": {message}" if message else ""
+        return False, f"GitHub rejected the dispatch of {workflow} on {ref} in {repo} (HTTP {resp.status_code}){suffix}.", 502
+    return True, f"Dispatched {workflow} on {ref} in {repo} with inputs {json.dumps(inputs, sort_keys=True)}.", 202
+
+
+def _release_target(app_name: str, environment: str, customer: str):
+    app_cfg = database.get_release_application(app_name)
+    if not app_cfg:
+        return None, (jsonify({"error": "application_not_registered", "detail": f"{app_name} is not a registered application."}), 404)
+    if not environment:
+        return None, (jsonify({"error": "environment_required"}), 400)
+    known = [str(e).upper() for e in app_cfg.get("environments", [])]
+    if environment not in known:
+        return None, (jsonify({"error": "unknown_environment", "detail": f"{environment} is not one of {app_name}'s environments ({', '.join(known) or 'none configured'})."}), 400)
+    if not _CUSTOMER_RE.match(customer):
+        return None, (jsonify({"error": "invalid_customer", "detail": "Customer overlay names may contain only letters, numbers, underscores and hyphens."}), 400)
+    return app_cfg, None
+
+
+def _start_release_action(app_cfg: Dict, environment: str, v_rec: Optional[Dict], action_type: str, customer: str, extra: Optional[Dict[str, str]] = None):
+    app_name = app_cfg["app_name"]
+    workflow = app_cfg.get("deploy_workflow", "")
+    mode = _deploy_mode(app_cfg)
+    is_release = action_type == "release"
+    rec = v_rec or {}
+    version = rec.get("version", "")
+
+    block = None
+    if mode == "unconfigured":
+        block = f"No deploy workflow is configured for {app_name}. Set the deploy workflow, ref and inputs under Applications, Settings, Edit configuration."
+    elif is_release and mode == "existing_version":
+        block = f"{workflow} only deploys a registered version and has no source inputs, so it cannot build a new release. Use Deploy with a registered version."
+    elif not is_release and mode == "source_release":
+        block = f"{workflow} builds and registers a new release from source and has no input for a registered version, so it cannot {action_type} existing v{version}. Use Release from source instead."
+    elif not is_release and not (rec.get("artifacts") or rec.get("image")):
+        block = f"v{version} has no linked build artifacts, so there is nothing to {action_type}."
+
+    dispatch_step = "Dispatch release workflow" if is_release else "Dispatch deploy workflow"
+    steps = (
+        [{"name": dispatch_step, "status": "in_progress"},
+         {"name": f"Workflow builds, registers a new version and deploys to {environment}", "status": "pending"}]
+        if is_release else
+        [{"name": f"Resolve registered version {version}", "status": "completed"},
+         {"name": dispatch_step, "status": "in_progress"},
+         {"name": f"{action_type.capitalize()} to {environment}", "status": "pending"}]
+    )
+    user = get_authenticated_user()
+    initiated_by = user.get("username", "admin") if user else "admin"
+    dep = database.create_release_deployment(
+        app_name=app_name,
+        version=version,
+        environment=environment,
+        customer=customer or None,
+        commit_sha=rec.get("commit_sha", ""),
+        initiated_by=initiated_by,
+        action_type=action_type,
+        image=rec.get("image", ""),
+        image_digest=rec.get("image_digest", ""),
         steps=steps,
     )
-
     dep_id = dep["deployment_id"]
 
-    # 2. Trigger GitHub Actions workflow_dispatch if configured
-    workflow_dispatched = False
-    try:
-        from app import github_client
-        token = github_client.api_token()
-        if token and source_repo and "/" in source_repo:
-            owner, repo_short = source_repo.split("/", 1)
-            # Find deploy workflow if exists or dispatch
-            dispatch_url = f"https://api.github.com/repos/{owner}/{repo_short}/actions/workflows/deploy.yml/dispatches"
-            resp = requests.post(
-                dispatch_url,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/vnd.github+json",
-                },
-                json={
-                    "ref": "main",
-                    "inputs": {
-                        "environment": environment.lower(),
-                        "version": actual_version,
-                        "deployment_id": dep_id,
-                        "action": action_type,
-                    }
-                },
-                timeout=10,
-            )
-            if resp.status_code in (200, 204):
-                workflow_dispatched = True
-    except Exception as exc:
-        logger.warning("workflow_dispatch_failed: %s", exc)
+    if block:
+        dispatched, detail, status_code = False, block, 409
+    else:
+        values = {
+            "environment": environment, "environment_lower": environment.lower(), "customer": customer,
+            "target": customer or environment.lower(), "version": version, "version_tag": f"v{version}" if version else "",
+            "commit_sha": rec.get("commit_sha", ""), "deployment_id": dep_id, "action": action_type,
+        }
+        values.update(extra or {})
+        dispatched, detail, status_code = _dispatch_release_workflow(app_cfg, values)
 
-    # 3. Simulate step progression for live progress updates
-    database.update_deployment_step(
-        deployment_id=dep_id,
-        current_step=f"Deploying to {environment}",
-        status="running",
-        step_name=f"Deploy to {environment}",
-        step_status="completed",
-        log_append=f"Target environment {environment} selected.\nImmutable container image: {image or 'verified'}.\nDispatched to GitOps controller.",
-    )
+    if dispatched:
+        database.update_deployment_step(
+            deployment_id=dep_id, current_step="Waiting for the workflow", status="dispatched",
+            step_name=dispatch_step, step_status="completed", log_append=detail,
+        )
+    else:
+        database.update_deployment_step(
+            deployment_id=dep_id, current_step=dispatch_step, status="failed",
+            step_name=dispatch_step, step_status="failed", log_append=detail, error_message=detail,
+        )
 
     database.audit(
         actor=initiated_by,
         action=f"release_{action_type}",
-        target=f"{app_name}:{actual_version} -> {environment}",
+        target=f"{app_name}:{version or 'new release'} -> {environment}",
         detail={
-            "deployment_id": dep_id,
-            "version": actual_version,
-            "environment": environment,
-            "action_type": action_type,
-            "workflow_dispatched": workflow_dispatched,
-            "customer": customer,
-        }
+            "deployment_id": dep_id, "version": version, "environment": environment,
+            "action_type": action_type, "workflow_dispatched": dispatched, "customer": customer,
+        },
     )
 
-    return jsonify({
-        "initiated": True,
-        "deployment": database.get_deployment(dep_id),
-        "message": f"Deployment of {app_name} {actual_version} to {environment} initiated successfully.",
-    }), 202
+    payload = {"initiated": dispatched, "deployment": database.get_deployment(dep_id), "deploy_mode": mode}
+    if not dispatched:
+        payload.update(error="existing_version_not_supported" if block and mode == "source_release" else ("deploy_not_available" if block else "workflow_dispatch_failed"), detail=detail)
+        return jsonify(payload), status_code
+    payload["message"] = f"{action_type.capitalize()} of {app_name} {version or '(new release)'} to {environment} dispatched. The controller marks it finished only when the workflow reports back."
+    return jsonify(payload), status_code
+
+
+@bp.post("/api/releases/<app_name>/deploy")
+@require_admin
+def post_trigger_deployment(app_name, forced_environment=None, forced_action_type=None):
+    """Dispatch the application's configured deploy workflow for an already-registered version."""
+    body = request.get_json(silent=True) or {}
+    environment = forced_environment or str(body.get("environment", "") or body.get("to_environment", "")).upper().strip()
+    version = str(body.get("version", "")).lstrip("v").strip()
+    customer = str(body.get("customer") or "").strip()
+
+    app_cfg, error = _release_target(app_name, environment, customer)
+    if error:
+        return error
+    v_rec = database.get_version_by_name(app_name, version) if version else database.get_current_release_version(app_name)
+    if not v_rec:
+        detail = f"Version {version} is not registered for {app_name}." if version else f"{app_name} has no registered release version."
+        return jsonify({"error": "version_not_registered", "detail": detail}), 404
+    return _start_release_action(app_cfg, environment, v_rec, forced_action_type or "deploy", customer)
+
+
+@bp.post("/api/releases/<app_name>/release")
+@require_admin
+def post_release_from_source(app_name):
+    """Dispatch a source-building workflow; the workflow allocates the new SemVer itself."""
+    body = request.get_json(silent=True) or {}
+    environment = str(body.get("environment", "")).upper().strip()
+    customer = str(body.get("customer") or "").strip()
+    source_ref = str(body.get("source_ref") or "").strip()
+    service = str(body.get("service") or "").strip()
+    change_type = str(body.get("change_type") or "").upper().strip()
+    if change_type and change_type not in _CHANGE_TYPES:
+        return jsonify({"error": "invalid_change_type", "detail": f"change_type must be one of {', '.join(_CHANGE_TYPES)}."}), 400
+    if not _NAME_RE.match(source_ref) or not _NAME_RE.match(service):
+        return jsonify({"error": "invalid_input", "detail": "source_ref and service may contain only letters, numbers, dots, underscores, slashes and hyphens."}), 400
+
+    app_cfg, error = _release_target(app_name, environment, customer)
+    if error:
+        return error
+    return _start_release_action(app_cfg, environment, None, "release", customer, {"source_ref": source_ref, "service": service, "change_type": change_type})
 
 
 @bp.get("/api/releases/deployments/<deployment_id>")
@@ -1623,42 +1764,11 @@ def get_deployment_status(deployment_id):
     if not dep:
         return jsonify({"error": "not_found", "detail": f"Deployment '{deployment_id}' not found"}), 404
 
-    # Automatically advance running deployment steps if enough time has passed
-    if dep.get("status") == "running":
-        started = dep.get("started_at")
-        if started:
-            try:
-                if isinstance(started, str):
-                    started = datetime.fromisoformat(started.replace("Z", "+00:00"))
-                elapsed = (datetime.now(timezone.utc) - started).total_seconds()
-                env = dep.get("environment", "DEV")
-
-                if elapsed > 12: # After 12s, complete
-                    dep = database.update_deployment_step(
-                        deployment_id=deployment_id,
-                        current_step="Deployment complete",
-                        status="completed",
-                        step_name="Deployment complete",
-                        step_status="completed",
-                        log_append=f"Ingress routing verified.\nAll {env} pods healthy.\nDeployment {deployment_id} succeeded.",
-                    )
-                elif elapsed > 6: # After 6s, health check completed
-                    dep = database.update_deployment_step(
-                        deployment_id=deployment_id,
-                        current_step=f"Kubernetes health check ({env})",
-                        status="running",
-                        step_name=f"Kubernetes health check ({env})",
-                        step_status="completed",
-                        log_append="Kubernetes Pod readiness probe passed in namespace wt-os.",
-                    )
-            except Exception:
-                pass
-
     return jsonify({"deployment": dep})
 
 
 @bp.post("/api/releases/deployments/<deployment_id>/callback")
-@require_auth
+@require_admin
 def post_deployment_callback(deployment_id):
     """Callback endpoint for external CI/CD workflows or GHA to report deployment progress atomically."""
     body = request.get_json(silent=True) or {}
@@ -1666,12 +1776,22 @@ def post_deployment_callback(deployment_id):
     if not dep:
         return jsonify({"error": "not_found", "detail": f"Deployment '{deployment_id}' not found"}), 404
 
+    if dep.get("status") in ("completed", "failed"):
+        return jsonify({"error": "deployment_finished", "detail": f"Deployment {deployment_id} is already {dep['status']}."}), 409
     current_step = body.get("current_step") or dep.get("current_step") or "Executing release steps"
-    status = body.get("status") or dep.get("status") or "running"
+    status = body.get("status") or "running"
+    if status not in ("running", "completed", "failed"):
+        return jsonify({"error": "invalid_status", "detail": "status must be running, completed or failed."}), 400
     step_name = body.get("step_name")
     step_status = body.get("step_status")
     log_append = body.get("log_append", "")
     error_message = body.get("error_message")
+    reported_version = str(body.get("version") or "").lstrip("v").strip()
+    if reported_version and not dep.get("version"):
+        if database.get_version_by_name(dep["app_name"], reported_version):
+            database.set_deployment_version(deployment_id, reported_version)
+        else:
+            log_append = f"{log_append}\nReported version {reported_version} is not registered for {dep['app_name']}; not linked.".strip()
 
     updated = database.update_deployment_step(
         deployment_id=deployment_id,
@@ -1702,7 +1822,7 @@ def get_app_deployments(app_name):
 
 
 @bp.post("/api/releases/<app_name>/promote")
-@require_auth
+@require_admin
 def post_promote_release(app_name):
     """Promote an existing immutable release artifact to a target environment without rebuilding."""
     body = request.get_json(silent=True) or {}
@@ -1716,58 +1836,23 @@ def post_promote_release(app_name):
 
 
 @bp.post("/api/releases/<app_name>/rollback")
-@require_auth
+@require_admin
 def post_rollback_release(app_name):
-    """Roll back an environment to a previously built immutable release version."""
+    """Re-deploy a previously registered immutable release version to an environment."""
     body = request.get_json(silent=True) or {}
     environment = str(body.get("environment", "")).upper().strip()
     target_version = str(body.get("target_version", "")).lstrip("v").strip()
+    customer = str(body.get("customer") or "").strip()
 
-    if not environment:
-        return jsonify({"error": "environment_required"}), 400
     if not target_version:
         return jsonify({"error": "target_version_required"}), 400
-
-    # Verify target version exists
+    app_cfg, error = _release_target(app_name, environment, customer)
+    if error:
+        return error
     v_rec = database.get_version_by_name(app_name, target_version)
     if not v_rec:
         return jsonify({"error": "version_not_found", "detail": f"Release version {target_version} does not exist in release history"}), 404
-
-    # Trigger deployment with action_type='rollback'
-    user = get_authenticated_user()
-    initiated_by = user.get("username", "admin") if user else "admin"
-
-    dep = database.create_release_deployment(
-        app_name=app_name,
-        version=target_version,
-        environment=environment,
-        commit_sha=v_rec.get("commit_sha", ""),
-        initiated_by=initiated_by,
-        action_type="rollback",
-        image=v_rec.get("image", ""),
-        image_digest=v_rec.get("image_digest", ""),
-        steps=[
-            {"name": "Validating rollback artifact", "status": "completed"},
-            {"name": f"Deploy previous immutable image ({target_version})", "status": "in_progress"},
-            {"name": f"Kubernetes rollback check ({environment})", "status": "pending"},
-            {"name": "Rollback complete", "status": "pending"},
-        ]
-    )
-
-    dep_id = dep["deployment_id"]
-
-    database.audit(
-        actor=initiated_by,
-        action="release_rollback",
-        target=f"{app_name}:{environment} -> {target_version}",
-        detail={"deployment_id": dep_id, "target_version": target_version, "environment": environment}
-    )
-
-    return jsonify({
-        "initiated": True,
-        "deployment": database.get_deployment(dep_id),
-        "message": f"Rollback of {app_name} in {environment} to immutable version {target_version} initiated.",
-    }), 202
+    return _start_release_action(app_cfg, environment, v_rec, "rollback", customer)
 
 
 
@@ -1780,8 +1865,7 @@ def post_rollback_release(app_name):
 @require_auth
 def get_release_applications():
     """List configured release applications."""
-    apps = database.list_release_applications()
-    return jsonify({"applications": apps})
+    return jsonify({"applications": [_with_deploy_mode(a) for a in database.list_release_applications()]})
 
 
 @bp.get("/api/release-applications/<app_name>")
@@ -1791,7 +1875,7 @@ def get_release_application(app_name):
     app = database.get_release_application(app_name)
     if not app:
         return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found"}), 404
-    return jsonify(app)
+    return jsonify(_with_deploy_mode(app))
 
 
 @bp.put("/api/release-applications")
@@ -1802,22 +1886,38 @@ def put_release_application():
     app_name = str(body.get("app_name", "")).strip()
     source_repo = str(body.get("source_repo", "")).strip()
     deploy_repo = str(body.get("deploy_repo", "")).strip()
+    existing = database.get_release_application(app_name) or {}
+
+    def keep(key, default=""):
+        return body[key] if key in body else existing.get(key, default)
+
     display_name = str(body.get("display_name", "")).strip() or app_name
-    k8s_namespace = str(body.get("k8s_namespace", "wt-os")).strip()
+    k8s_namespace = str(keep("k8s_namespace")).strip()
     credential_name = str(body.get("credential_name", "kube")).strip()
     gitops_file_pattern = str(body.get("gitops_file_pattern", "_env/{env}.yaml")).strip()
     is_active = bool(body.get("is_active", True))
 
-    environments = body.get("environments") or ["DEV", "TST", "UAT"]
+    environments = body.get("environments") or []
     if isinstance(environments, str):
         environments = [e.strip().upper() for e in environments.split(",") if e.strip()]
 
-    environment_customers = body.get("environment_customers")
-    if environment_customers and isinstance(environment_customers, str):
-        try:
-            environment_customers = json.loads(environment_customers)
-        except Exception:
-            environment_customers = None
+    environment_customers = keep("environment_customers", {})
+    deploy_inputs = keep("deploy_inputs", {})
+    for name in ("environment_customers", "deploy_inputs"):
+        raw = environment_customers if name == "environment_customers" else deploy_inputs
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                return jsonify({"error": f"invalid_{name}", "detail": f"{name} must be a JSON object"}), 400
+        if not isinstance(raw, dict):
+            return jsonify({"error": f"invalid_{name}", "detail": f"{name} must be a JSON object"}), 400
+        if name == "environment_customers":
+            environment_customers = raw
+        else:
+            deploy_inputs = raw
+    deploy_workflow = str(keep("deploy_workflow")).strip()
+    deploy_ref = str(keep("deploy_ref")).strip()
 
     if not app_name:
         return jsonify({"error": "app_name_required"}), 400
@@ -1825,6 +1925,11 @@ def put_release_application():
         return jsonify({"error": "source_repo_required"}), 400
     if not deploy_repo:
         return jsonify({"error": "deploy_repo_required"}), 400
+    if not environments:
+        return jsonify({"error": "environments_required", "detail": "List at least one environment, in promotion order."}), 400
+    deploy_error = _validate_deploy_config(deploy_workflow, deploy_ref, deploy_inputs)
+    if deploy_error:
+        return jsonify({"error": "invalid_deploy_config", "detail": deploy_error}), 400
 
     database.upsert_release_application(
         app_name=app_name,
@@ -1837,6 +1942,9 @@ def put_release_application():
         gitops_file_pattern=gitops_file_pattern,
         is_active=is_active,
         environment_customers=environment_customers,
+        deploy_workflow=deploy_workflow,
+        deploy_ref=deploy_ref,
+        deploy_inputs=deploy_inputs,
     )
     database.audit("admin_api", "release_application_upserted", target=app_name)
     return jsonify({"saved": app_name})
@@ -1859,24 +1967,18 @@ def post_add_application_customer(app_name):
     if not app:
         return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found"}), 404
 
-    env_custs = app.get("environment_customers") or {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
+    if environment not in [str(e).upper() for e in app.get("environments", [])]:
+        return jsonify({"error": "unknown_environment", "detail": f"{environment} is not one of {app_name}'s environments."}), 400
+    if not re.match(r"^[\w-]+$", customer):
+        return jsonify({"error": "invalid_customer", "detail": "Customer overlay names may contain only letters, numbers, underscores and hyphens."}), 400
+
+    env_custs = app.get("environment_customers") or {}
     if environment not in env_custs:
         env_custs[environment] = []
     if customer not in env_custs[environment]:
         env_custs[environment].append(customer)
 
-    database.upsert_release_application(
-        app_name=app["app_name"],
-        source_repo=app["source_repo"],
-        deploy_repo=app["deploy_repo"],
-        environments=app.get("environments", ["DEV", "TST", "UAT"]),
-        display_name=app.get("display_name", app["app_name"]),
-        k8s_namespace=app.get("k8s_namespace", "wt-os"),
-        credential_name=app.get("credential_name", "kube"),
-        gitops_file_pattern=app.get("gitops_file_pattern", "_env/{env}.yaml"),
-        is_active=app.get("is_active", True),
-        environment_customers=env_custs,
-    )
+    database.set_environment_customers(app["app_name"], env_custs)
     database.audit("admin_api", "release_customer_added", target=f"{app_name}:{environment}:{customer}")
     return jsonify({
         "saved": True,
@@ -1907,18 +2009,7 @@ def delete_application_customer(app_name):
     env_custs = app.get("environment_customers") or {}
     if environment in env_custs and customer in env_custs[environment]:
         env_custs[environment] = [c for c in env_custs[environment] if c != customer]
-        database.upsert_release_application(
-            app_name=app["app_name"],
-            source_repo=app["source_repo"],
-            deploy_repo=app["deploy_repo"],
-            environments=app.get("environments", ["DEV", "TST", "UAT"]),
-            display_name=app.get("display_name", app["app_name"]),
-            k8s_namespace=app.get("k8s_namespace", "wt-os"),
-            credential_name=app.get("credential_name", "kube"),
-            gitops_file_pattern=app.get("gitops_file_pattern", "_env/{env}.yaml"),
-            is_active=app.get("is_active", True),
-            environment_customers=env_custs,
-        )
+        database.set_environment_customers(app["app_name"], env_custs)
         database.audit("admin_api", "release_customer_removed", target=f"{app_name}:{environment}:{customer}")
         return jsonify({
             "removed": True,
@@ -2160,13 +2251,13 @@ def delete_release_application(app_name):
 
 
 @bp.post("/api/release-applications/discover")
-@require_auth
+@require_admin
 def discover_release_application_resources():
     """Auto-discover GitOps environments, manifests, ingress hostnames, and service workloads."""
     body = request.get_json(silent=True) or {}
     source_repo = str(body.get("source_repo", "")).strip()
     deploy_repo = str(body.get("deploy_repo", "")).strip()
-    k8s_namespace = str(body.get("k8s_namespace", "wt-os")).strip()
+    k8s_namespace = str(body.get("k8s_namespace", "")).strip()
     credential_name = str(body.get("credential_name", "kube")).strip()
     gitops_file_pattern = str(body.get("gitops_file_pattern", "_env/{env}.yaml")).strip()
 
@@ -2202,14 +2293,10 @@ def discover_release_application_resources():
         except Exception as exc:
             logger.debug("Discovery error scanning %s: %s", deploy_repo, exc)
 
-    # Fallback to standard environments if not found
-    if not discovered_environments:
-        discovered_environments = ["DEV", "TST", "UAT"]
-
     # 2. Sample service workloads from first discovered environment
-    sample_env = discovered_environments[0].lower()
     pattern_to_try = file_pattern_found or gitops_file_pattern or "_env/{env}.yaml"
-    if k8s and deploy_repo:
+    if k8s and deploy_repo and discovered_environments:
+        sample_env = discovered_environments[0].lower()
         try:
             gitops_content = k8s._fetch_gitops_env_tags(sample_env, deploy_repo=deploy_repo, pattern=pattern_to_try)
             services = gitops_content.get("services", {}) if isinstance(gitops_content, dict) else {}

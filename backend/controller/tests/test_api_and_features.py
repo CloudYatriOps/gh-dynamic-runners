@@ -1286,18 +1286,21 @@ def test_release_applications_crud(monkeypatch):
     monkeypatch.setattr("app.database.available", lambda: True)
     monkeypatch.setattr("app.database.list_release_applications", lambda: list(fake_db.values()))
     monkeypatch.setattr("app.database.get_release_application", lambda name: fake_db.get(name))
-    def mock_upsert(app_name, source_repo, deploy_repo, environments=None, display_name="", k8s_namespace="wt-os", credential_name="kube", gitops_file_pattern="_env/{env}.yaml", is_active=True, environment_customers=None):
+    def mock_upsert(app_name, source_repo, deploy_repo, environments=None, display_name="", k8s_namespace="", credential_name="kube", gitops_file_pattern="_env/{env}.yaml", is_active=True, environment_customers=None, deploy_workflow="", deploy_ref="", deploy_inputs=None):
         fake_db[app_name] = {
             "app_name": app_name,
             "source_repo": source_repo,
             "deploy_repo": deploy_repo,
-            "environments": environments or ["DEV", "TST", "UAT"],
+            "environments": environments or [],
             "display_name": display_name or app_name,
             "k8s_namespace": k8s_namespace,
             "credential_name": credential_name,
             "gitops_file_pattern": gitops_file_pattern,
             "is_active": is_active,
             "environment_customers": environment_customers or {},
+            "deploy_workflow": deploy_workflow,
+            "deploy_ref": deploy_ref,
+            "deploy_inputs": deploy_inputs or {},
         }
     monkeypatch.setattr("app.database.upsert_release_application", mock_upsert)
     def mock_delete(name):
@@ -1332,6 +1335,27 @@ def test_release_applications_crud(monkeypatch):
     app_data = res.get_json()
     assert app_data["app_name"] == "test-app"
     assert app_data["source_repo"] == "WinfoSolutions/test-app"
+    assert app_data["environment_customers"] == {}
+    assert app_data["deploy_mode"] == "unconfigured"
+
+    res = client.put("/api/release-applications", json={**payload, "app_name": "no-envs", "environments": []})
+    assert res.status_code == 400
+    assert res.get_json()["error"] == "environments_required"
+
+    bad_token = client.put("/api/release-applications", json={**payload, "deploy_workflow": "deploy.yaml", "deploy_ref": "main", "deploy_inputs": {"env": "{nope}"}})
+    assert bad_token.status_code == 400 and "nope" in bad_token.get_json()["detail"]
+    bad_file = client.put("/api/release-applications", json={**payload, "deploy_workflow": "../evil", "deploy_ref": "main"})
+    assert bad_file.status_code == 400
+
+    res = client.put("/api/release-applications", json={**payload, "deploy_workflow": "deploy.yaml", "deploy_ref": "main", "deploy_inputs": {"env": "{target}", "ver": "{version_tag}"}})
+    assert res.status_code == 200
+    assert client.get("/api/release-applications/test-app").get_json()["deploy_mode"] == "existing_version"
+    res = client.put("/api/release-applications", json={**payload, "deploy_workflow": "build.yaml", "deploy_ref": "main", "deploy_inputs": {"env": "{target}", "ref": "{source_ref}"}})
+    assert client.get("/api/release-applications/test-app").get_json()["deploy_mode"] == "source_release"
+
+    res = client.put("/api/release-applications", json=payload)
+    kept = client.get("/api/release-applications/test-app").get_json()
+    assert kept["deploy_workflow"] == "build.yaml" and kept["deploy_ref"] == "main"
 
     # Delete
     res = client.delete("/api/release-applications/test-app")
@@ -1500,54 +1524,6 @@ def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
     assert hist_data["versions"][0]["version"] == "1.6.0"
     assert hist_data["versions"][0]["classification_source"] == "conventional_commit"
 
-    # 4. POST trigger deployment to DEV
-    res_deploy = client.post("/api/releases/winfotest2.0/deploy", json={
-        "version": "1.6.0",
-        "environment": "DEV",
-    })
-    assert res_deploy.status_code == 202
-    dep_data = res_deploy.get_json()
-    assert dep_data["initiated"] is True
-    dep_id = dep_data["deployment"]["deployment_id"]
-
-    # 5. GET deployment status
-    res_status = client.get(f"/api/releases/deployments/{dep_id}")
-    assert res_status.status_code == 200
-    assert res_status.get_json()["deployment"]["deployment_id"] == dep_id
-
-    # 6. POST promote release to TST (reusing exact immutable artifact)
-    res_promote = client.post("/api/releases/winfotest2.0/promote", json={
-        "version": "1.6.0",
-        "to_environment": "TST",
-    })
-    assert res_promote.status_code == 202
-    assert res_promote.get_json()["initiated"] is True
-
-    # 7. POST rollback to previously built 1.5.3
-    res_rollback = client.post("/api/releases/winfotest2.0/rollback", json={
-        "environment": "DEV",
-        "target_version": "1.5.3",
-    })
-    assert res_rollback.status_code == 202
-    rb_data = res_rollback.get_json()
-    assert rb_data["initiated"] is True
-    assert rb_data["deployment"]["action_type"] == "rollback"
-    assert rb_data["deployment"]["version"] == "1.5.3"
-
-    # 8. POST external workflow callback updating progress atomically
-    res_callback = client.post(f"/api/releases/deployments/{dep_id}/callback", json={
-        "current_step": "Docker container verification passed",
-        "status": "completed",
-        "step_name": "Verify immutable image",
-        "step_status": "completed",
-        "log_append": "GHCR digest sha256:abc verified by runner.",
-    })
-    assert res_callback.status_code == 200
-    cb_data = res_callback.get_json()
-    assert cb_data["updated"] is True
-    assert cb_data["deployment"]["status"] == "completed"
-    assert cb_data["deployment"]["current_step"] == "Docker container verification passed"
-
 
 def test_post_validate_customer(monkeypatch):
     import json
@@ -1652,9 +1628,7 @@ def test_customer_removal_endpoint(monkeypatch):
     }
     monkeypatch.setattr("app.database.get_release_application", lambda name: test_app if name == "winfotest2.0" else None)
     saved_custs = {}
-    def mock_upsert(**kwargs):
-        saved_custs.update(kwargs.get("environment_customers", {}))
-    monkeypatch.setattr("app.database.upsert_release_application", mock_upsert)
+    monkeypatch.setattr("app.database.set_environment_customers", lambda name, custs: saved_custs.update({name: custs}))
     monkeypatch.setattr("app.database.audit", lambda *args, **kwargs: None)
 
     # 1. Validation error on missing params
@@ -1668,6 +1642,8 @@ def test_customer_removal_endpoint(monkeypatch):
     assert data["removed"] is True
     assert "dev2" not in data["environment_customers"]["DEV"]
     assert "dev3" in data["environment_customers"]["DEV"]
+    assert saved_custs["winfotest2.0"]["DEV"] == ["dev3"]
+    assert saved_custs["winfotest2.0"]["UAT"] == ["qa", "demo"]
 
 
 def test_user_creation_with_admin_password(monkeypatch):

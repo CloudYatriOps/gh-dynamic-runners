@@ -16,7 +16,7 @@ let currentView = 'dashboard';
 let runnerFilterQuery = '';
 let execFilterState = '';
 let execFilterQuery = '';
-let configActiveTab = 'profiles';
+let configActiveTab = 'platform';
 let credInputMode = 'path';
 let selectedCredContent = null;
 let selectedCredFileName = null;
@@ -36,7 +36,7 @@ function initTheme() {
   }
   document.documentElement.setAttribute('data-theme', currentTheme);
   const btn = $('#theme-toggle-btn');
-  if (btn) btn.textContent = currentTheme === 'light' ? '☀️' : '🌙';
+  if (btn) btn.textContent = currentTheme === 'light' ? '☼' : '☾';
 }
 
 function toggleTheme() {
@@ -46,7 +46,7 @@ function toggleTheme() {
     localStorage.setItem('gh-dynamic-runners.theme', currentTheme);
   } catch {}
   const btn = $('#theme-toggle-btn');
-  if (btn) btn.textContent = currentTheme === 'light' ? '☀️' : '🌙';
+  if (btn) btn.textContent = currentTheme === 'light' ? '☼' : '☾';
 }
 
 function getToken() {
@@ -124,9 +124,40 @@ const STATE_PILL = {
   deployed: 'pill-ok', healthy: 'pill-ok', unhealthy: 'pill-err',
   deploying: 'pill-warn', verifying: 'pill-warn', promoting: 'pill-warn',
   promotion_pending: 'pill-warn', blocked: 'pill-err', not_configured: 'pill-unknown',
+  paused: 'pill-warn', stored: 'pill-ok', dispatched: 'pill-warn',
 };
 
 const pill = (state) => `<span class="pill ${STATE_PILL[state] || 'pill-unknown'}">${esc(state)}</span>`;
+
+const canDeployVersion = (mode) => mode === 'existing_version' || mode === 'both';
+const canReleaseFromSource = (mode) => mode === 'source_release' || mode === 'both';
+
+function releaseActionButtons(appName, mode, size = 'btn-xs', styled = true) {
+  if (currentUserRole !== 'admin') return '';
+  const a = esc(appName);
+  const cls = (action) => (styled ? `${size} btn-action-${action}` : size);
+  let html = '';
+  if (canDeployVersion(mode)) {
+    html += `<button type="button" class="${cls('deploy')}" data-deploy-app="${a}">Deploy</button><button type="button" class="${cls('rollback')}" data-rollback-app="${a}">Rollback</button>`;
+  }
+  if (canReleaseFromSource(mode)) {
+    const releaseCls = mode === 'both' && styled ? `ghost ${size}` : cls('deploy');
+    html += `<button type="button" class="${releaseCls}" data-deploy-app="${a}" data-deploy-mode="release">Release from source</button>`;
+  }
+  return html;
+}
+
+const DEPLOY_MODE_NOTE = {
+  existing_version: "This application's deploy workflow only deploys a registered version; it cannot build a new release from source.",
+  source_release: "This application's deploy workflow builds and registers a new release from source. Deploying, promoting or rolling back an existing version is not available for it.",
+  unconfigured: 'No deploy workflow is configured for this application, so releases cannot be started from here.',
+};
+const DEPLOY_MODE_LABEL = {
+  existing_version: 'A registered version',
+  source_release: 'A new release built from source',
+  both: 'A registered version, or a new release built from source',
+  unconfigured: 'Nothing configured',
+};
 
 function when(value) {
   if (!value) return '—';
@@ -502,7 +533,7 @@ views.releases = async () => {
     attentionHtml = `
       <div style="margin-bottom: 1.5rem;">
         <h3 style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.75rem;">
-          <span style="color:var(--warn);">⚠️</span> Needs Attention (${needsAttention.length})
+          <span class="pill pill-warn" style="font-size:0.7rem;">ATTN</span> Needs Attention (${needsAttention.length})
         </h3>
         <div class="attention-list">
           ${needsAttention.map(item => `
@@ -511,7 +542,7 @@ views.releases = async () => {
                 <strong>${esc(item.application)}</strong>
                 <div class="muted small">${(item.reasons || []).map(r => esc(r)).join(' · ')}</div>
               </div>
-              <button class="ghost btn-sm">Inspect</button>
+              <button type="button" class="ghost btn-sm" data-release-app="${esc(item.application)}">Inspect</button>
             </div>
           `).join('')}
         </div>
@@ -521,13 +552,13 @@ views.releases = async () => {
 
   // Not Configured / Zero-fake-data Banner
   let notConfiguredBanner = '';
-  if (!configured) {
+  if (!configured || data.message) {
     notConfiguredBanner = `
       <div class="card card-warn" style="margin-bottom: 1.5rem;">
         <div style="display:flex; align-items:flex-start; gap:0.75rem;">
-          <span style="font-size:1.5rem;">ℹ️</span>
+          <span class="pill pill-unknown" style="font-size:0.7rem; flex-shrink:0;">INFO</span>
           <div>
-            <h3 style="margin:0 0 0.25rem 0;">Release Integrations Not Configured</h3>
+            <h3 style="margin:0 0 0.25rem 0;">${configured ? 'No Live Release Provider Connected' : 'Release Integrations Not Configured'}</h3>
             <p class="muted" style="margin:0 0 0.5rem 0;">
               ${esc(data.message || 'No live release provider (Kubernetes GitOps or Argo CD) is currently connected.')}
             </p>
@@ -547,8 +578,8 @@ views.releases = async () => {
     const q = releaseFilterQuery.toLowerCase();
     filteredApps = filteredApps.filter(a =>
       a.application.toLowerCase().includes(q) ||
-      a.latest_version.toLowerCase().includes(q) ||
-      a.latest_revision.toLowerCase().includes(q)
+      (a.latest_version || '').toLowerCase().includes(q) ||
+      (a.latest_revision || '').toLowerCase().includes(q)
     );
   }
 
@@ -575,7 +606,6 @@ views.releases = async () => {
     <div class="release-arch-container">
       <div class="release-arch-header">
         <div class="release-arch-title-wrap">
-          <span style="font-size:1.3rem;">🏗️</span>
           <div>
             <div class="release-arch-title">Release Architecture &amp; Multi-Tenant Topology</div>
             <span class="muted small">Environment stages with nested customer application overlays &amp; ingress routing</span>
@@ -593,20 +623,14 @@ views.releases = async () => {
           // Collect all customer overlays across applications for this stage with application association
           const tenantList = [];
           applications.forEach(a => {
-            const aName = a.app_name || a.application || 'winfotest2.0';
+            const aName = a.app_name || a.application;
             const envCusts = (a.environment_customers || {})[st] || [];
             envCusts.forEach(c => {
               if (!tenantList.some(t => t.name === c && t.app === aName)) {
-                tenantList.push({ name: c, app: aName });
+                tenantList.push({ name: c, app: aName, mode: a.deploy_mode });
               }
             });
           });
-          // Fallback defaults for standard winfotest environments if empty and no configured app
-          if (tenantList.length === 0 && applications.length > 0) {
-            const defaultApp = applications[0].app_name || applications[0].application || 'winfotest2.0';
-            if (st === 'DEV') { tenantList.push({ name: 'dev2', app: defaultApp }, { name: 'dev3', app: defaultApp }); }
-            if (st === 'UAT') { tenantList.push({ name: 'qa', app: defaultApp }, { name: 'demo', app: defaultApp }); }
-          }
 
           return `
             <div class="release-env-lane ${isLead ? 'release-env-lane-lead' : ''}">
@@ -618,17 +642,6 @@ views.releases = async () => {
                 <span class="pill ${isLead ? 'pill-ok' : 'pill-run'}" style="font-size:0.65rem;">
                   ${isLead ? 'Leading Env' : 'Target Env'}
                 </span>
-              </div>
-
-              <div class="muted small" style="margin-bottom:0.5rem; font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em;">
-                Default Cluster App
-              </div>
-              <div class="release-tenant-item" style="margin-bottom:0.75rem; border-left:3px solid ${isLead ? 'var(--ok)' : 'var(--accent)'};">
-                <div>
-                  <div style="font-weight:700; font-size:0.85rem; color:#fff;">wt-os (${esc(st.toLowerCase())})</div>
-                  <div class="mono small muted" style="font-size:0.7rem;">Primary Core Namespace</div>
-                </div>
-                <span class="pill pill-ok" style="font-size:0.65rem;">Active</span>
               </div>
 
               <div class="muted small" style="margin-bottom:0.4rem; font-size:0.72rem; text-transform:uppercase; font-weight:700; letter-spacing:0.04em; display:flex; justify-content:space-between; align-items:center;">
@@ -644,7 +657,7 @@ views.releases = async () => {
                       <span class="muted small" style="font-size:0.7rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${esc(tObj.app)}</span>
                     </div>
                     <div style="display:flex; align-items:center; gap:0.25rem;">
-                      <button type="button" class="btn-xs btn-action-deploy" data-deploy-app="${esc(tObj.app)}" data-deploy-env="${esc(st)}" data-deploy-cust="${esc(tObj.name)}" style="font-size:0.65rem; padding:0.15rem 0.45rem;" title="Deploy to ${esc(st)} customer ${esc(tObj.name)}">🚀 Deploy</button>
+                      ${isAdmin && (canDeployVersion(tObj.mode) || canReleaseFromSource(tObj.mode)) ? `<button type="button" class="btn-xs btn-action-deploy" data-deploy-app="${esc(tObj.app)}" data-deploy-env="${esc(st)}" data-deploy-cust="${esc(tObj.name)}" ${canDeployVersion(tObj.mode) ? '' : 'data-deploy-mode="release"'} style="font-size:0.65rem; padding:0.15rem 0.45rem;" title="${canDeployVersion(tObj.mode) ? 'Deploy to' : 'Release from source to'} ${esc(st)} customer ${esc(tObj.name)}">${canDeployVersion(tObj.mode) ? 'Deploy' : 'Release'}</button>` : ''}
                     </div>
                   </div>
                 `).join('') : '<div class="muted small" style="font-style:italic; padding:0.4rem 0;">No customer overlays configured.</div>'}
@@ -652,7 +665,7 @@ views.releases = async () => {
             </div>
             ${nextStage ? `
               <div class="release-env-connector" title="Promotion progression flow from ${esc(st)} to ${esc(nextStage)}">
-                <span>➔</span>
+                <span>→</span>
               </div>
             ` : ''}
           `;
@@ -666,14 +679,13 @@ views.releases = async () => {
   if (applications.length === 0) {
     matrixHtml = `
       <div class="empty-state" style="padding:2.5rem 1.5rem; text-align:center;">
-        <span style="font-size:2.5rem; display:block; margin-bottom:0.75rem;">📦</span>
         <h3>No Application Confirmed Yet</h3>
         <p class="muted" style="max-width:550px; margin:0.5rem auto 1.25rem;">
           To view the release matrix, promotion pipeline, and multi-tenant customer topology, onboard or confirm your first release application.
         </p>
         ${isAdmin ? `
           <div style="display:flex; justify-content:center; gap:0.75rem; flex-wrap:wrap;">
-            <button type="button" class="primary btn-md" id="btn-open-app-wizard">⚡ Launch Onboarding Wizard</button>
+            <button type="button" class="primary btn-md" id="btn-open-app-wizard">Launch Onboarding Wizard</button>
             <button type="button" class="ghost btn-md" id="btn-open-add-rel-app">+ Configure Application Manually</button>
           </div>
         ` : ''}
@@ -706,9 +718,8 @@ views.releases = async () => {
                   <td>
                     <div style="font-weight:700; font-size:1rem;">${esc(app.application)}</div>
                     ${app.needs_attention ? '<span class="pill pill-err" style="margin-top:0.25rem; font-size:0.68rem;">ATTENTION</span>' : ''}
-                    <div class="release-ctrl-bar" style="margin-top:0.5rem;" onclick="event.stopPropagation();">
-                      <button type="button" class="btn-sm btn-action-deploy" data-deploy-app="${esc(app.application)}" title="Deploy authoritative release version to an environment">🚀 Deploy</button>
-                      <button type="button" class="btn-sm btn-action-rollback" data-rollback-app="${esc(app.application)}" title="Rollback environment to prior immutable release">↺ Rollback</button>
+                    <div class="release-ctrl-bar" style="margin-top:0.5rem;">
+                      ${releaseActionButtons(app.application, app.deploy_mode, 'btn-sm')}
                     </div>
                   </td>
                   <td>
@@ -735,15 +746,15 @@ views.releases = async () => {
                     const ingressLinks = (st.ingress_hosts && st.ingress_hosts.length > 0) ? `
                       <div style="margin-top:0.35rem; display:flex; flex-direction:column; gap:2px;">
                         ${st.ingress_hosts.map(h => `
-                          <a href="https://${esc(h)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); font-size:0.72rem; text-decoration:none; display:inline-flex; align-items:center; gap:2px;" onclick="event.stopPropagation();">
-                            <span>🔗</span> <span class="mono">${esc(h)}</span>
+                          <a href="https://${esc(h)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-text); font-size:0.72rem; text-decoration:none; display:inline-flex; align-items:center; gap:2px;">
+                            <span class="mono">${esc(h)}</span>
                           </a>
                         `).join('')}
                       </div>
                     ` : '';
 
                     const nextStageName = stages[sIdx + 1];
-                    const canPromote = nextStageName && st.version;
+                    const canPromote = isAdmin && canDeployVersion(app.deploy_mode) && nextStageName && st.version;
 
                     return `
                       <td>
@@ -759,11 +770,11 @@ views.releases = async () => {
                           ${ingressLinks}
                           ${st.blocker && st.blocker.reason ? `
                             <div class="cell-blocker" title="${esc(st.blocker.detail || '')}">
-                              ⛔ ${esc(st.blocker.reason)}
+                              BLOCKED · ${esc(st.blocker.reason)}
                             </div>
                           ` : ''}
                           ${canPromote ? `
-                            <div style="margin-top:0.4rem;" onclick="event.stopPropagation();">
+                            <div style="margin-top:0.4rem;">
                               <button type="button" class="btn-xs btn-action-promote" data-promote-app="${esc(app.application)}" data-promote-from="${esc(st.stage)}" data-promote-to="${esc(nextStageName)}" data-promote-version="${esc(st.version)}" title="Promote immutable artifact to ${esc(nextStageName)}">Promote → ${esc(nextStageName)}</button>
                             </div>
                           ` : ''}
@@ -880,433 +891,666 @@ views.releases = async () => {
 };
 
 // 4. Configuration View
+const CONFIG_TABS = [
+  { id: 'platform', label: 'Platform' },
+  { id: 'profiles', label: 'Profiles and tags' },
+  { id: 'groups', label: 'Groups and capacity' },
+  { id: 'credentials', label: 'Credentials' },
+];
+let configDefaultGroup = '';
+let configDefaultImage = '';
+
+function credentialNeedsAction(c) {
+  return !c.available || c.availability_status === 'inaccessible';
+}
+
+function credentialKind(c) {
+  if (c.source_type === 'uploaded') return 'Uploaded file';
+  if (c.source_type === 'pasted') return 'Stored secret';
+  return 'Host path';
+}
+
+function configFilterInput(scope, placeholder) {
+  return `<input type="search" class="config-filter" data-config-filter="${scope}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" autocomplete="off">`;
+}
+
 views.config = async () => {
-  const [cfg, credsData, profilesData, capacityData] = await Promise.all([
+  const [cfg, credsData, profilesData, capacityData, provisioning] = await Promise.all([
     api('/api/config'),
     api('/api/credentials'),
     api('/api/profiles'),
     api('/api/config/capacity'),
+    api('/api/platform/provisioning').catch(() => null),
   ]);
 
   const isAdmin = currentUserRole === 'admin';
-  const profilesList = (profilesData && profilesData.profiles) || cfg.profiles || [];
-  const credentialsList = (credsData && credsData.credentials) || [];
-  const groupsList = (cfg.configured_groups || []).map((gName) => {
-    const gObj = (cfg.groups && cfg.groups[gName]) || {};
-    const override = capacityData && capacityData.overrides && capacityData.overrides[gName];
-    return {
-      name: gName,
-      profile: gObj.profile || 'base',
-      max_runners: gObj.max_runners != null ? gObj.max_runners : 5,
-      effective_max: override ? override.max_runners : (gObj.max_runners != null ? gObj.max_runners : 5),
-      has_override: Boolean(override),
-    };
-  });
+  const profiles = (profilesData && profilesData.profiles) || cfg.profiles || [];
+  const credentials = (credsData && credsData.credentials) || [];
+  const overrides = (capacityData && capacityData.overrides) || {};
+  const groups = cfg.groups || [];
+  const defaults = cfg.defaults || {};
+  const effectiveTotal = cfg.effective_max_runners_total != null ? cfg.effective_max_runners_total : cfg.max_runners_total;
+  configDefaultGroup = cfg.default_group || '';
+  configDefaultImage = (profiles.find((p) => p.name === defaults.profile) || {}).image || '';
 
-  const activeProfiles = profilesList.filter((p) => p.is_active !== false).length;
-  const disabledProfiles = profilesList.filter((p) => p.is_active === false).length;
-  const configuredCreds = credentialsList.length;
-  const availableCreds = credentialsList.filter((c) => c.available).length;
-  const maxConcurrency = (capacityData && capacityData.overrides && capacityData.overrides['global'])
-    ? capacityData.overrides['global'].max_runners
-    : (cfg.max_runners_total || 10);
+  const credByName = new Map(credentials.map((c) => [c.name, c]));
+  const missingCredsFor = (p) => (p.required_credentials || []).filter((n) => !credByName.has(n) || !credByName.get(n).available);
+  const credIssues = credentials.filter(credentialNeedsAction);
+  const profileIssues = profiles.filter((p) => p.is_active !== false && missingCredsFor(p).length);
+  const monoList = (names) => names.map((n) => `<span class="mono">${esc(n)}</span>`).join(', ');
 
-  // Top Overview Metric Cards
-  const overviewCards = `
-    <div class="cards" style="margin-bottom:1.5rem;">
-      <div class="card card-accent">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="card-icon">⚡</span>
-          <div class="n">${activeProfiles}</div>
-        </div>
-        <div class="k">Active Profiles</div>
-      </div>
-      <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="card-icon">🏷️</span>
-          <div class="n">${groupsList.length}</div>
-        </div>
-        <div class="k">Runner Groups</div>
-      </div>
-      <div class="card card-ok">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="card-icon">📊</span>
-          <div class="n">${maxConcurrency}</div>
-        </div>
-        <div class="k">Max Concurrency</div>
-      </div>
-      <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="card-icon">🔐</span>
-          <div class="n">${configuredCreds}</div>
-        </div>
-        <div class="k">Configured Credentials</div>
-      </div>
-      <div class="card ${availableCreds === configuredCreds ? 'card-ok' : 'card-warn'}">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="card-icon">✓</span>
-          <div class="n">${availableCreds} / ${configuredCreds}</div>
-        </div>
-        <div class="k">Available on Host</div>
-      </div>
-      <div class="card ${disabledProfiles > 0 ? 'card-warn' : ''}">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="card-icon">⏸️</span>
-          <div class="n">${disabledProfiles}</div>
-        </div>
-        <div class="k">Disabled Profiles</div>
-      </div>
+  const counts = { profiles: profiles.length, groups: groups.length, credentials: credentials.length };
+  const flags = { profiles: profileIssues.length, credentials: credIssues.length };
+  const tabs = `
+    <div class="subnav-tabs config-tabs" role="group" aria-label="Configuration sections">
+      ${CONFIG_TABS.map((t) => {
+        const on = configActiveTab === t.id;
+        const flag = flags[t.id] ? `<span class="tab-flag">${flags[t.id]} need${flags[t.id] === 1 ? 's' : ''} action</span>` : '';
+        return `<button type="button" aria-pressed="${on}" class="${on ? 'active' : ''}" data-config-tab="${t.id}">${esc(t.label)}${counts[t.id] != null ? `<span class="tab-count"> (${counts[t.id]})</span>` : ''}${flag}</button>`;
+      }).join('')}
     </div>
   `;
 
-  // Subnav Tabs
-  const navTabs = `
-    <div class="subnav-tabs">
-      <button type="button" class="${configActiveTab === 'profiles' ? 'active' : ''}" data-config-tab="profiles">
-        1. Runner Profiles & Tags (${profilesList.length})
-      </button>
-      <button type="button" class="${configActiveTab === 'groups' ? 'active' : ''}" data-config-tab="groups">
-        2. Runner Groups & Capacity (${groupsList.length})
-      </button>
-      <button type="button" class="${configActiveTab === 'credentials' ? 'active' : ''}" data-config-tab="credentials">
-        3. Credentials & Mounts (${credentialsList.length})
-      </button>
-    </div>
-  `;
+  let body = '';
+  if (configActiveTab === 'platform') {
+    const paused = provisioning ? Boolean(provisioning.paused) : null;
+    let provisioningCopy = 'The controller did not report its provisioning state.';
+    if (paused === true) provisioningCopy = 'Paused. Queued jobs are held and no new runners start until provisioning is resumed. Running jobs finish normally.';
+    if (paused === false) provisioningCopy = 'Active. Each queued job that matches a profile gets a fresh ephemeral runner container.';
+    const actions = [
+      ...credIssues.map((c) => ({
+        text: `Credential <strong class="mono">${esc(c.name)}</strong> is ${c.availability_status === 'inaccessible' ? 'not readable on the host' : 'missing on the host'}${(c.used_by || []).length ? `, used by ${monoList(c.used_by)}` : ''}.`,
+        tab: 'credentials',
+        label: 'Open credentials',
+      })),
+      ...profileIssues.map((p) => ({
+        text: `Profile <strong class="mono">${esc(p.name)}</strong> requires ${monoList(missingCredsFor(p))}, which ${missingCredsFor(p).length === 1 ? 'is' : 'are'} not available.`,
+        tab: 'profiles',
+        label: 'Open profiles',
+      })),
+    ];
 
-  // Tab 1: Runner Profiles & Tags
-  let tabContent = '';
-  if (configActiveTab === 'profiles') {
-    tabContent = `
-      <div class="flow-banner">
-        <div class="flow-step">
-          <span class="flow-step-num">1</span>
-          <span class="flow-step-title">Capability Tag</span>
-          <span class="flow-step-desc">Workflow specifies <code>runs-on: [self-hosted, tag]</code></span>
+    body = `
+      <section class="config-section">
+        <div class="config-provisioning ${paused ? 'is-paused' : ''}">
+          <div>
+            <h3>Runner provisioning</h3>
+            <p class="muted">${esc(provisioningCopy)}</p>
+          </div>
+          <div class="config-provisioning-control">
+            ${paused === null ? pill('unknown') : pill(paused ? 'paused' : 'active')}
+            ${isAdmin && paused !== null ? `<button type="button" class="btn ${paused ? 'btn-primary' : 'btn-warn'} btn-sm" id="btn-toggle-provisioning" data-paused="${paused}">${paused ? 'Resume provisioning' : 'Pause provisioning'}</button>` : ''}
+          </div>
         </div>
-        <span class="flow-arrow">→</span>
-        <div class="flow-step">
-          <span class="flow-step-num">2</span>
-          <span class="flow-step-title">Runner Profile</span>
-          <span class="flow-step-desc">Resolves image, CPU, memory, credentials</span>
-        </div>
-        <span class="flow-arrow">→</span>
-        <div class="flow-step">
-          <span class="flow-step-num">3</span>
-          <span class="flow-step-title">GitHub Runner Group</span>
-          <span class="flow-step-desc">Targets configured group (e.g. <code>winfo-rg</code>)</span>
-        </div>
-        <span class="flow-arrow">→</span>
-        <div class="flow-step">
-          <span class="flow-step-num">4</span>
-          <span class="flow-step-title">Ephemeral JIT Runner</span>
-          <span class="flow-step-desc">Docker container created & reaped after job</span>
-        </div>
-      </div>
 
-      <div class="section-card">
+        <div class="config-grid">
+          <div class="config-block">
+            <h3>Capacity</h3>
+            <dl class="config-facts">
+              <div><dt>Global runner ceiling</dt><dd><strong class="config-number">${esc(effectiveTotal)}</strong>${overrides.global ? ' <span class="pill pill-warn">override</span>' : ''}</dd></div>
+              <div><dt>Platform config value</dt><dd>${esc(cfg.max_runners_total)}</dd></div>
+              <div><dt>Default limit per group</dt><dd>${esc(defaults.max_runners)}</dd></div>
+            </dl>
+            ${isAdmin ? `
+              <div class="config-block-actions">
+                <button type="button" class="ghost btn-sm edit-limit-btn" data-scope="global" data-max="${esc(effectiveTotal)}">Edit global ceiling</button>
+                ${overrides.global ? '<button type="button" class="ghost btn-sm reset-limit-btn" data-scope="global">Reset to config value</button>' : ''}
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="config-block">
+            <h3>Job routing</h3>
+            <dl class="config-facts">
+              <div><dt>Dynamic runner label</dt><dd class="mono">${esc(cfg.dynamic_label || '—')}</dd></div>
+              <div><dt>Group label prefix</dt><dd class="mono">${esc((cfg.label_prefixes && cfg.label_prefixes.group) || '—')}</dd></div>
+              <div><dt>Default runner group</dt><dd class="mono">${esc(cfg.default_group || '—')}</dd></div>
+              <div><dt>Default profile</dt><dd class="mono">${esc(defaults.profile || '—')}</dd></div>
+            </dl>
+            <p class="muted small">Routing defaults come from the controller's platform config file and change with a redeploy. Capacity limits, profiles and credentials you change here are stored in the controller database and apply without a redeploy.</p>
+          </div>
+        </div>
+
+        <div class="config-block ${actions.length ? 'config-attention' : ''}">
+          <h3>Needs action</h3>
+          ${actions.length ? `
+            <ul class="config-action-list">
+              ${actions.map((a) => `<li><span>${a.text}</span><button type="button" class="link-btn" data-config-tab="${a.tab}">${a.label}</button></li>`).join('')}
+            </ul>
+          ` : '<p class="muted">Nothing needs action. Every active profile has its required credentials available.</p>'}
+        </div>
+      </section>
+    `;
+  } else if (configActiveTab === 'profiles') {
+    const rows = [...profiles].sort((a, b) => a.name.localeCompare(b.name));
+    const columns = [
+      { label: 'Profile', key: 'name', render: (p) => `<strong class="mono">${esc(p.name)}</strong>` },
+      { label: 'Capability tags', key: 'runner_tags', render: (p) => (p.runner_tags || []).length ? p.runner_tags.map((t) => `<span class="tag-pill">${esc(t)}</span>`).join(' ') : '<span class="muted">None</span>' },
+      { label: 'Runner group', key: 'runner_group', render: (p) => `<span class="mono">${esc(p.runner_group || configDefaultGroup || '—')}</span>` },
+      { label: 'Image', key: 'image', render: (p) => `<span class="mono config-truncate" title="${esc(p.image)}">${esc(p.image)}</span>` },
+      { label: 'Resources', key: 'cpu_limit', render: (p) => `${esc(p.cpu_limit)} CPU, ${esc(p.memory_limit)}` },
+      {
+        label: 'Credentials', key: 'required_credentials', render: (p) => {
+          const missing = new Set(missingCredsFor(p));
+          const required = (p.required_credentials || []).map((n) => `<span class="tag-pill ${missing.has(n) ? 'tag-missing' : 'tag-cred'}" title="${missing.has(n) ? 'Required, not available' : 'Required'}">${esc(n)}</span>`);
+          const optional = (p.optional_credentials || []).map((n) => `<span class="tag-pill tag-optional" title="Optional">${esc(n)}</span>`);
+          return [...required, ...optional].join(' ') || '<span class="muted">None</span>';
+        },
+      },
+      {
+        label: 'Status', key: 'is_active', render: (p) => {
+          if (p.is_active === false) return pill('disabled');
+          const missing = missingCredsFor(p);
+          return missing.length ? `<span class="pill pill-warn" title="Missing ${esc(missing.join(', '))}">missing credential</span>` : pill('active');
+        },
+      },
+    ];
+    if (isAdmin) {
+      columns.push({
+        label: 'Actions', key: 'name', render: (p) => `
+          <div class="btn-group">
+            <button type="button" class="ghost btn-xs edit-prof-btn"
+              data-name="${esc(p.name)}"
+              data-group="${esc(p.runner_group || configDefaultGroup)}"
+              data-tags="${esc((p.runner_tags || []).join(', '))}"
+              data-image="${esc(p.image)}"
+              data-cpu="${esc(p.cpu_limit)}"
+              data-mem="${esc(p.memory_limit)}"
+              data-creds="${esc((p.required_credentials || []).join(', '))}"
+              data-optional-creds="${esc((p.optional_credentials || []).join(', '))}"
+              data-pids="${esc(p.pids_limit != null ? p.pids_limit : '')}"
+              data-active="${p.is_active !== false}">Edit</button>
+            <button type="button" class="ghost btn-xs toggle-prof-btn" data-name="${esc(p.name)}" data-active="${p.is_active !== false}">${p.is_active !== false ? 'Disable' : 'Enable'}</button>
+            <button type="button" class="danger btn-xs delete-prof-btn" data-name="${esc(p.name)}">Delete</button>
+          </div>
+        `,
+      });
+    }
+
+    body = `
+      <section class="config-section">
         <div class="section-card-head">
           <div>
-            <h3>Runner Profiles & Tag Catalogs</h3>
-            <p class="muted small">Workflow authors specify capability tags in <code>runs-on</code>. The controller resolves tags to the matching profile and JIT runner group deterministically.</p>
+            <h3>Runner profiles and capability tags</h3>
+            <p class="muted small">A job's <code>runs-on</code> labels select a profile by capability tag. The profile sets the image, CPU, memory and mounted credentials, and targets a runner group.</p>
           </div>
-          ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-profile">+ Add Runner Profile</button>` : ''}
+          ${isAdmin ? '<button type="button" class="primary btn-sm" id="btn-open-add-profile">Add profile</button>' : ''}
         </div>
-
-        ${table([
-          { label: 'Profile Name', key: 'name', render: (p) => `<span class="mono"><strong>${esc(p.name)}</strong></span>` },
-          { label: 'Workflow Runner Tags', key: 'runner_tags', render: (p) => (p.runner_tags && p.runner_tags.length) ? p.runner_tags.map((t) => `<span class="tag-pill">${esc(t)}</span>`).join(' ') : '<span class="muted">—</span>' },
-          { label: 'Target Runner Group', key: 'runner_group', render: (p) => `<span class="pill pill-run">${esc(p.runner_group || 'winfo-rg')}</span>` },
-          { label: 'Container Image', key: 'image', render: (p) => `<span class="mono small">${esc(p.image)}</span>` },
-          { label: 'Resources', key: 'cpu_limit', render: (p) => `${esc(p.cpu_limit || 1.0)} CPU / ${esc(p.memory_limit || '2g')}` },
-          { label: 'Required Credentials', key: 'required_credentials', render: (p) => (p.required_credentials && p.required_credentials.length) ? p.required_credentials.map((c) => `<span class="tag-pill tag-cred">${esc(c)}</span>`).join(' ') : '<span class="muted">—</span>' },
-          { label: 'Status', key: 'is_active', render: (p) => p.is_active !== false ? '<span class="pill pill-ok">Active</span>' : '<span class="pill pill-err">Disabled</span>' },
-          {
-            label: 'Actions', key: 'name', render: (p) => {
-              if (!isAdmin) return '<span class="muted">Read-Only</span>';
-              return `
-                <div class="btn-group">
-                  <button type="button" class="ghost btn-xs edit-prof-btn"
-                    data-name="${esc(p.name)}"
-                    data-group="${esc(p.runner_group || 'winfo-rg')}"
-                    data-tags="${esc((p.runner_tags || []).join(', '))}"
-                    data-image="${esc(p.image)}"
-                    data-cpu="${esc(p.cpu_limit || 1.0)}"
-                    data-mem="${esc(p.memory_limit || '2g')}"
-                    data-creds="${esc((p.required_credentials || []).join(', '))}"
-                    data-active="${p.is_active !== false}">Edit</button>
-                  <button type="button" class="ghost btn-xs toggle-prof-btn"
-                    data-name="${esc(p.name)}"
-                    data-active="${p.is_active !== false}">${p.is_active !== false ? 'Disable' : 'Enable'}</button>
-                  <button type="button" class="danger btn-xs delete-prof-btn" data-name="${esc(p.name)}">Delete</button>
-                </div>
-              `;
-            }
-          },
-        ], profilesList, null, (p) => p.name)}
-      </div>
+        ${profiles.length ? `
+          ${configFilterInput('profiles', 'Filter by name, tag, image or group')}
+          ${table(columns, rows, (p) => `data-config-row="profiles" data-search="${esc([p.name, p.image, p.runner_group, ...(p.runner_tags || [])].join(' ').toLowerCase())}"`, (p) => p.name)}
+        ` : '<div class="empty-state"><p class="muted">No runner profiles are configured. Add one so queued jobs have an image and resource limits to run with.</p></div>'}
+      </section>
     `;
   } else if (configActiveTab === 'groups') {
-    // Tab 2: Runner Groups & Capacity
-    tabContent = `
-      <div class="section-card">
+    const targeting = (name) => profiles.filter((p) => (p.runner_group || configDefaultGroup) === name).length;
+    const undefinedGroups = [...new Set(profiles.map((p) => p.runner_group).filter(Boolean))].filter((name) => !groups.some((g) => g.name === name));
+    const columns = [
+      { label: 'Runner group', key: 'name', render: (g) => `<strong class="mono">${esc(g.name)}</strong>` },
+      { label: 'Default profile', key: 'profile', render: (g) => `<span class="mono">${esc(g.profile || '—')}</span>` },
+      { label: 'Effective limit', key: 'effective_max_runners', render: (g) => `<strong>${esc(g.effective_max_runners)}</strong> ${overrides[g.name] ? '<span class="pill pill-warn">override</span>' : '<span class="config-sub">from config</span>'}` },
+      { label: 'Config value', key: 'max_runners', render: (g) => esc(g.max_runners) },
+      { label: 'Minimum', key: 'min_runners', render: (g) => esc(g.min_runners) },
+      { label: 'Profiles', key: 'name', render: (g) => esc(targeting(g.name)) },
+    ];
+    if (isAdmin) {
+      columns.push({
+        label: 'Actions', key: 'name', render: (g) => `
+          <div class="btn-group">
+            <button type="button" class="ghost btn-xs edit-limit-btn" data-scope="${esc(g.name)}" data-max="${esc(g.effective_max_runners)}">Edit limit</button>
+            ${overrides[g.name] ? `<button type="button" class="ghost btn-xs reset-limit-btn" data-scope="${esc(g.name)}">Reset</button>` : ''}
+          </div>
+        `,
+      });
+    }
+
+    body = `
+      <section class="config-section">
         <div class="section-card-head">
           <div>
-            <h3>Runner Groups & Capacity Limits</h3>
-            <p class="muted small">Manage concurrency limits per GitHub runner group. Overrides take immediate effect without redeployment.</p>
+            <h3>Runner groups and capacity</h3>
+            <p class="muted small">Each group caps how many runners it may run at once. A limit set here overrides the platform config value and applies without a redeploy. A limit of 0 stops provisioning for that group.</p>
           </div>
         </div>
-
-        <div style="margin-bottom:1.5rem; padding:1.25rem; background:var(--surface-raised); border:1px solid var(--border); border-radius:var(--radius); display:flex; justify-content:space-between; align-items:center;">
-          <div>
-            <strong>Global Platform Concurrency Limit</strong>
-            <p class="muted small" style="margin:0.25rem 0 0;">Total simultaneous dynamic runners allowed across all runner groups.</p>
-          </div>
-          <div style="display:flex; align-items:center; gap:1rem;">
-            <span style="font-size:1.4rem; font-weight:700;">${maxConcurrency}</span>
-            ${isAdmin ? `<button type="button" class="primary btn-sm edit-limit-btn" data-scope="global" data-max="${maxConcurrency}">Edit Global Limit</button>` : ''}
-          </div>
-        </div>
-
-        ${table([
-          { label: 'Runner Group', key: 'name', render: (g) => `<strong>${esc(g.name)}</strong>` },
-          { label: 'Assigned Profile', key: 'profile', render: (g) => `<span class="mono">${esc(g.profile)}</span>` },
-          { label: 'Configured Max', key: 'max_runners', render: (g) => `${esc(g.max_runners)} runners` },
-          { label: 'Effective Max Limit', key: 'effective_max', render: (g) => `<strong>${esc(g.effective_max)} runners</strong>` },
-          { label: 'Limit Source', key: 'has_override', render: (g) => g.has_override ? '<span class="pill pill-warn">Override Active</span>' : '<span class="pill pill-ok">Configured Default</span>' },
-          {
-            label: 'Actions', key: 'name', render: (g) => {
-              if (!isAdmin) return '<span class="muted">Read-Only</span>';
-              return `
-                <div class="btn-group">
-                  <button type="button" class="ghost btn-xs edit-limit-btn" data-scope="${esc(g.name)}" data-max="${esc(g.effective_max)}">Edit Limit</button>
-                  ${g.has_override ? `<button type="button" class="ghost btn-xs reset-limit-btn" data-scope="${esc(g.name)}">Reset</button>` : ''}
-                </div>
-              `;
-            }
-          },
-        ], groupsList, null, (g) => g.name)}
-      </div>
+        <p class="config-inline-note">Global ceiling: <strong>${esc(effectiveTotal)}</strong> runners across all groups. <button type="button" class="link-btn" data-config-tab="platform">Change it on the Platform tab</button></p>
+        ${groups.length ? table(columns, groups, null, (g) => g.name) : '<div class="empty-state"><p class="muted">No runner groups are defined in the platform config.</p></div>'}
+        ${undefinedGroups.length ? `<p class="muted small">Profiles also target ${monoList(undefinedGroups)}, which ${undefinedGroups.length === 1 ? 'is' : 'are'} not defined in the platform config.</p>` : ''}
+      </section>
     `;
   } else if (configActiveTab === 'credentials') {
-    // Tab 3: Credentials & Mounts (Rich visual cards with masked keys)
-    const credCardsHtml = credentialsList.length === 0 ? `
-      <div class="empty-state">
-        <p class="muted">No runner credentials configured yet. Click "+ Add Runner Credential" to configure your first mount.</p>
-      </div>
-    ` : `
-      <div class="cred-cards-grid">
-        ${credentialsList.map((c) => {
-          let typeIcon = '📁';
-          let typeBadge = 'Host Path';
-          let typePill = 'pill-unknown';
-          if (c.source_type === 'uploaded') {
-            typeIcon = '📄';
-            typeBadge = 'Uploaded File';
-            typePill = 'pill-ok';
-          } else if (c.source_type === 'pasted') {
-            typeIcon = '🔐';
-            typeBadge = 'Stored Secret';
-            typePill = 'pill-run';
-          }
-
-          let availClass = 'pill-ok';
-          let availText = c.availability_detail || 'Available';
-          if (c.source_type === 'uploaded' || c.source_type === 'pasted' || c.has_content) {
-            availClass = 'pill-ok';
-            availText = 'Secret Stored in DB';
-          } else if (c.availability_status === 'inaccessible') {
-            availClass = 'pill-warn';
-            availText = 'Restricted Permissions';
-          } else if (!c.available) {
-            availClass = 'pill-err';
-            availText = 'Missing on Host';
-          }
-
-          const maskedSecret = '●●●●●●●● (Encrypted / Masked)';
-
+    const rows = [...credentials].sort((a, b) => (Number(credentialNeedsAction(b)) - Number(credentialNeedsAction(a))) || a.name.localeCompare(b.name));
+    const columns = [
+      { label: 'Credential', key: 'name', render: (c) => `<strong class="mono">${esc(c.name)}</strong><div class="config-sub">${c.origin === 'database' ? 'Stored in database' : 'From platform config'}</div>` },
+      { label: 'Type', key: 'source_type', render: (c) => esc(credentialKind(c)) },
+      { label: 'Mounted at', key: 'target', render: (c) => `<span class="mono">${esc(c.target)}</span><div class="config-sub">${c.mode === 'rw' ? 'read-write' : 'read-only'}</div>` },
+      { label: 'Source', key: 'source', render: (c) => c.has_content ? `<span class="muted">Encrypted in database${c.file_name ? ` (${esc(c.file_name)})` : ''}</span>` : `<span class="mono config-truncate" title="${esc(c.source)}">${esc(c.source || '—')}</span>` },
+      { label: 'Readiness', key: 'availability_status', render: (c) => `${pill(c.availability_status || (c.available ? 'available' : 'missing'))}${credentialNeedsAction(c) && c.availability_detail ? `<div class="config-sub">${esc(c.availability_detail)}</div>` : ''}` },
+      { label: 'Used by', key: 'used_by', render: (c) => (c.used_by || []).length ? c.used_by.map((p) => `<span class="tag-pill">${esc(p)}</span>`).join(' ') : '<span class="muted">No profile</span>' },
+    ];
+    if (isAdmin) {
+      columns.push({
+        label: 'Actions', key: 'name', render: (c) => {
+          const preferUpload = credentialNeedsAction(c) && !c.has_content;
           return `
-            <div class="cred-card" data-row-key="${esc(c.name || c.id)}">
-              <div class="cred-card-header">
-                <div class="cred-card-title">
-                  <span>${typeIcon}</span>
-                  <span>${esc(c.name)}</span>
-                </div>
-                <span class="pill ${typePill} cred-card-badge">${esc(typeBadge)}</span>
-              </div>
-              <div class="cred-card-body">
-                <div class="cred-field-row">
-                  <span class="cred-field-label">Container Target</span>
-                  <span class="cred-field-val" title="${esc(c.target)}">${esc(c.target)}</span>
-                </div>
-                <div class="cred-field-row">
-                  <span class="cred-field-label">Host Source / Key</span>
-                  <span class="cred-field-val">${c.has_content ? maskedSecret : esc(c.source || '—')}</span>
-                </div>
-                <div class="cred-field-row">
-                  <span class="cred-field-label">Mount Mode &amp; Readiness</span>
-                  <div style="display:flex; gap:0.3rem;">
-                    <span class="pill pill-unknown" style="font-size:0.68rem;">${esc(c.mode || 'ro')}</span>
-                    <span class="pill ${availClass}" style="font-size:0.68rem;">${esc(availText)}</span>
-                  </div>
-                </div>
-                <div class="cred-field-row">
-                  <span class="cred-field-label">Assigned Profiles</span>
-                  <div style="display:flex; gap:0.25rem; flex-wrap:wrap;">
-                    ${(c.used_by && c.used_by.length) ? c.used_by.map((p) => `<span class="tag-pill" style="font-size:0.7rem;">${esc(p)}</span>`).join('') : '<span class="muted small">Unassigned</span>'}
-                  </div>
-                </div>
-              </div>
-              <div class="cred-card-actions">
-                ${isAdmin ? `
-                  <button type="button" class="ghost btn-xs edit-cred-btn"
-                    data-name="${esc(c.name)}"
-                    data-target="${esc(c.target)}"
-                    data-mode="${esc(c.mode || 'ro')}"
-                    data-source="${esc(c.source || '')}"
-                    data-source-type="${esc(c.source_type || 'host_path')}"
-                    data-has-content="${Boolean(c.has_content)}"
-                    data-env="${esc(JSON.stringify(c.env || {}))}">Edit / Replace</button>
-                  ${c.origin === 'database' ? `<button type="button" class="danger btn-xs delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : ''}
-                ` : '<span class="muted small">Read-Only</span>'}
-              </div>
+            <div class="btn-group">
+              <button type="button" class="ghost btn-xs edit-cred-btn"
+                data-name="${esc(c.name)}"
+                data-target="${esc(c.target)}"
+                data-mode="${esc(c.mode || 'ro')}"
+                data-source="${esc(c.source || '')}"
+                data-source-type="${esc(c.source_type || 'host_path')}"
+                data-has-content="${Boolean(c.has_content)}"
+                data-prefer-upload="${preferUpload}"
+                data-env="${esc(JSON.stringify(c.env || {}))}">${preferUpload ? 'Replace with upload' : 'Edit or replace'}</button>
+              ${c.origin === 'database' ? `<button type="button" class="danger btn-xs delete-cred-btn" data-name="${esc(c.name)}">Delete</button>` : ''}
             </div>
           `;
-        }).join('')}
-      </div>
-    `;
+        },
+      });
+    }
 
-    tabContent = `
-      <div class="section-card">
+    body = `
+      <section class="config-section">
         <div class="section-card-head">
           <div>
-            <h3>Runner Credentials &amp; Secret Mounts</h3>
-            <p class="muted small">Filesystem and configuration mounts securely injected into runner containers upon provisioning. Secret contents are stored securely and never shown in plain text.</p>
+            <h3>Credentials and mounts</h3>
+            <p class="muted small">Files mounted into runner containers when they start. Uploaded and pasted secrets are stored encrypted in the controller database and are never sent back to the browser. Host paths are read from the runtime host; if one is missing, replace it with an upload instead of editing the host.</p>
           </div>
-          ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-cred">+ Add Runner Credential</button>` : ''}
+          ${isAdmin ? '<button type="button" class="primary btn-sm" id="btn-open-add-cred">Add credential</button>' : ''}
         </div>
-        ${credCardsHtml}
-      </div>
+        ${credentials.length ? `
+          ${configFilterInput('credentials', 'Filter by name, mount path, source or profile')}
+          ${table(columns, rows, (c) => `data-config-row="credentials" data-search="${esc([c.name, c.target, c.source, credentialKind(c), ...(c.used_by || [])].join(' ').toLowerCase())}"`, (c) => c.name)}
+        ` : '<div class="empty-state"><p class="muted">No credentials are configured. Add one to mount a kubeconfig, cloud config or key into runner containers.</p></div>'}
+      </section>
     `;
   }
 
-  return `
-    ${overviewCards}
-    ${navTabs}
-    ${tabContent}
-  `;
+  return `${tabs}${body}`;
 };
 
 // 4b. Applications Catalog View
-views.applications = async () => {
-  const data = await api('/api/release-applications');
-  const apps = data.applications || [];
-  const isAdmin = currentUserRole === 'admin';
+const APP_FAVORITES_KEY = 'gh-dynamic-runners.app-favorites';
+const APP_RECENT_KEY = 'gh-dynamic-runners.app-recent';
+const APPS_PAGE_SIZE = 25;
+const APP_STATUS = {
+  attention: { label: 'Needs attention', rank: 0 },
+  behind: { label: 'Behind latest', rank: 1 },
+  unknown: { label: 'State unknown', rank: 2 },
+  current: { label: 'Up to date', rank: 3 },
+  inactive: { label: 'Inactive', rank: 4 },
+};
+const APP_FILTERS = [['all', 'All'], ['attention', 'Needs attention'], ['behind', 'Behind latest'], ['inactive', 'Inactive'], ['starred', 'Starred']];
+const appsView = { rows: [], note: '', isAdmin: false, query: '', status: 'all', env: '', groupBy: 'none', sort: 'attention', page: 1, expanded: new Set() };
 
-  let appsGridHtml = '';
-  if (apps.length === 0) {
-    appsGridHtml = `
-      <div class="empty-state">
-        <p class="muted">No release applications registered yet. Use the Onboarding Wizard to automatically discover and connect your GitHub repositories and Kubernetes environments.</p>
-        ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-app-wizard" style="margin-top:1rem;">⚡ Launch Onboarding Wizard</button>` : ''}
-      </div>
-    `;
-  } else {
-    appsGridHtml = `
-      <div class="app-catalog-grid">
-        ${apps.map(app => {
-          const envs = app.environments || [];
-          return `
-            <div class="app-catalog-card" data-row-key="${esc(app.app_name)}">
-              <div class="app-catalog-header">
-                <div>
-                  <div class="app-catalog-title">${esc(app.display_name || app.app_name)}</div>
-                  <div class="mono small muted">${esc(app.app_name)}</div>
-                </div>
-                <span class="pill ${app.is_active ? 'pill-ok' : 'pill-unknown'}">${app.is_active ? 'Active' : 'Disabled'}</span>
-              </div>
-              <div class="app-catalog-meta">
-                <div class="app-catalog-repo-row">
-                  <span class="muted small">Source:</span>
-                  <a href="https://github.com/${esc(app.source_repo)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;" class="mono small">
-                    📂 ${esc(app.source_repo)}
-                  </a>
-                </div>
-                <div class="app-catalog-repo-row">
-                  <span class="muted small">Deploy:</span>
-                  <a href="https://github.com/${esc(app.deploy_repo)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;" class="mono small">
-                    🚀 ${esc(app.deploy_repo)}
-                  </a>
-                </div>
-                <div style="margin-top:0.35rem;">
-                  <span class="muted small">Pipeline Stages:</span>
-                  <div class="app-stages-badge-row">
-                    ${envs.map(env => `<span class="pill pill-run" style="font-size:0.68rem;">${esc(env)}</span>`).join(' ')}
-                  </div>
-                </div>
-                <div style="margin-top:0.25rem;">
-                  <span class="muted small">Namespace:</span>
-                  <span class="mono small"><strong>${esc(app.k8s_namespace || 'default')}</strong></span>
-                </div>
-                <div style="margin-top:0.35rem;">
-                  <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <span class="muted small" style="font-weight:600;">Customer Overlays &amp; Tenants:</span>
-                    ${isAdmin ? `
-                      <button type="button" class="btn-xs ghost btn-add-customer-for-app" data-app="${esc(app.app_name)}" data-envs="${esc(envs.join(','))}" style="font-size:0.68rem; padding:0.1rem 0.4rem;" title="Add customer tenant overlay to this application">
-                        + Add Customer
-                      </button>
-                    ` : ''}
-                  </div>
-                  <div style="display:flex; flex-direction:column; gap:0.4rem; margin-top:0.35rem;">
-                    ${Object.entries(app.environment_customers || {'DEV': ['dev2', 'dev3'], 'UAT': ['qa', 'demo']}).map(([env, cList]) => `
-                      <div style="display:flex; align-items:center; gap:0.4rem; font-size:0.75rem; flex-wrap:wrap; background:rgba(255,255,255,0.02); padding:0.25rem 0.5rem; border-radius:var(--radius-sm); border:1px solid rgba(255,255,255,0.05);">
-                        <strong class="mono" style="color:var(--accent); font-size:0.72rem; min-width:35px;">${esc(env)}:</strong>
-                        ${(cList && cList.length > 0) ? cList.map(c => `
-                          <span class="release-tenant-pill" style="display:inline-flex; align-items:center; gap:0.3rem;">
-                            <span>${esc(c)}</span>
-                            ${isAdmin ? `
-                              <button type="button" class="btn-remove-customer-inline" data-app="${esc(app.app_name)}" data-env="${esc(env)}" data-customer="${esc(c)}" data-return-view="applications" style="background:none; border:none; color:var(--text-muted); cursor:pointer; padding:0 0.1rem; font-size:0.75rem; line-height:1;" title="Remove customer overlay ${esc(c)} from ${esc(env)}">✕</button>
-                            ` : ''}
-                          </span>
-                        `).join(' ') : '<span class="muted small">default only</span>'}
-                      </div>
-                    `).join('')}
-                  </div>
-                </div>
-              </div>
-              <div class="app-catalog-footer">
-                <button type="button" class="ghost btn-xs" onclick="render('releases'); setTimeout(() => openReleaseDrawer('${esc(app.app_name)}'), 100);">
-                  Inspect Releases Matrix →
-                </button>
-                ${isAdmin ? `
-                  <button type="button" class="danger btn-xs btn-delete-rel-app" data-app="${esc(app.app_name)}">
-                    Delete Application
-                  </button>
-                ` : ''}
-              </div>
+function readStoredList(key) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(value) ? value.filter((v) => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredList(key, list) {
+  try {
+    localStorage.setItem(key, JSON.stringify(list));
+  } catch {
+    return;
+  }
+}
+
+function rememberRecentApp(name) {
+  writeStoredList(APP_RECENT_KEY, [name, ...readStoredList(APP_RECENT_KEY).filter((n) => n !== name)].slice(0, 8));
+}
+
+function toggleFavoriteApp(name) {
+  const favs = readStoredList(APP_FAVORITES_KEY);
+  writeStoredList(APP_FAVORITES_KEY, favs.includes(name) ? favs.filter((n) => n !== name) : [...favs, name]);
+}
+
+function buildAppRows(apps, overview) {
+  const releases = new Map(((overview && overview.applications) || []).map((r) => [r.application, r]));
+  return apps.map((app) => {
+    const rel = releases.get(app.app_name) || null;
+    const stages = new Map(((rel && rel.stages) || []).map((s) => [String(s.stage).toUpperCase(), s]));
+    const envs = (app.environments || []).map((e) => String(e).toUpperCase());
+    const known = envs.map((e) => stages.get(e)).filter(Boolean);
+    const maxBehind = Math.max(0, ...known.map((s) => s.behind_count || 0));
+    let status = 'current';
+    if (app.is_active === false) status = 'inactive';
+    else if ((rel && rel.needs_attention) || known.some((s) => s.state === 'failed')) status = 'attention';
+    else if (maxBehind > 0) status = 'behind';
+    else if (known.length < envs.length || known.some((s) => !s.state || s.state === 'unknown')) status = 'unknown';
+    return {
+      name: app.app_name,
+      display: app.display_name || app.app_name,
+      app,
+      stages,
+      envs,
+      maxBehind,
+      status,
+      version: (rel && (rel.current_semver || rel.latest_version)) || '',
+      reasons: (rel && rel.attention_reasons) || [],
+      owner: (app.source_repo || '').split('/')[0] || '',
+      tenants: Object.values(app.environment_customers || {}).reduce((n, list) => n + ((list && list.length) || 0), 0),
+      haystack: [app.app_name, app.display_name, app.source_repo, app.deploy_repo, app.k8s_namespace, ...envs].join(' ').toLowerCase(),
+    };
+  });
+}
+
+function appGroupKey(r) {
+  if (appsView.groupBy === 'owner') return r.owner || 'No source repository';
+  if (appsView.groupBy === 'namespace') return r.app.k8s_namespace || 'No namespace';
+  if (appsView.groupBy === 'status') return APP_STATUS[r.status].label;
+  return '';
+}
+
+function compareAppRows(a, b) {
+  if (appsView.groupBy === 'status') {
+    const byStatus = APP_STATUS[a.status].rank - APP_STATUS[b.status].rank;
+    if (byStatus) return byStatus;
+  } else if (appsView.groupBy !== 'none') {
+    const byGroup = appGroupKey(a).localeCompare(appGroupKey(b));
+    if (byGroup) return byGroup;
+  }
+  const byName = a.display.localeCompare(b.display);
+  if (appsView.sort === 'name') return byName;
+  if (appsView.sort === 'behind') return (b.maxBehind - a.maxBehind) || byName;
+  return (APP_STATUS[a.status].rank - APP_STATUS[b.status].rank) || byName;
+}
+
+function renderAppEnvCell(r, env) {
+  if (!r.envs.includes(env)) return '<td class="apps-env apps-env-na"><span class="visually-hidden">Not in this pipeline</span></td>';
+  const st = r.stages.get(env);
+  if (!st) return '<td class="apps-env"><span class="muted" title="No release data reported for this environment">—</span></td>';
+  const behind = st.behind_count > 0 ? `<span class="apps-behind">${esc(st.behind_count)} behind</span>` : '';
+  return `<td class="apps-env"><div class="apps-env-cell">${st.version ? `<span class="mono">${esc(st.version)}</span>` : ''}${pill(st.state || 'unknown')}${behind}</div></td>`;
+}
+
+function renderAppDetailRow(r, colCount) {
+  const a = r.app;
+  const isAdmin = appsView.isAdmin;
+  const custMap = a.environment_customers || {};
+  const overlayEnvs = [...new Set([...(a.environments || []), ...Object.keys(custMap)])];
+  const repoLink = (repo) => repo ? `<a class="mono" href="https://github.com/${esc(repo)}" target="_blank" rel="noopener noreferrer">${esc(repo)}</a>` : '<span class="muted">—</span>';
+  const overlays = overlayEnvs.map((env) => {
+    const list = custMap[env] || [];
+    const tenants = list.length ? list.map((c) => `
+      <span class="apps-tenant">${esc(c)}${isAdmin ? `<button type="button" class="btn-remove-customer-inline" data-app="${esc(a.app_name)}" data-env="${esc(env)}" data-customer="${esc(c)}" data-return-view="applications" aria-label="Remove ${esc(c)} from ${esc(env)}">&times;</button>` : ''}</span>
+    `).join('') : '<span class="muted small">No overlays</span>';
+    return `<div class="apps-overlay-env"><span class="mono apps-overlay-env-name">${esc(env)}</span><div class="apps-overlay-list">${tenants}</div></div>`;
+  }).join('');
+
+  return `
+    <tr class="apps-detail-row" data-row-key="${esc(r.name)}::settings">
+      <td colspan="${colCount}">
+        <div class="apps-detail">
+          <dl class="apps-detail-grid">
+            <div><dt>Source repository</dt><dd>${repoLink(a.source_repo)}</dd></div>
+            <div><dt>GitOps repository</dt><dd>${repoLink(a.deploy_repo)}</dd></div>
+            <div><dt>Kubernetes namespace</dt><dd class="mono">${esc(a.k8s_namespace || '—')}</dd></div>
+            <div><dt>Cluster credential</dt><dd class="mono">${esc(a.credential_name || '—')}</dd></div>
+            <div><dt>Deploy workflow</dt><dd class="mono">${a.deploy_workflow ? `${esc(a.deploy_workflow)} on ${esc(a.deploy_ref)}` : '<span class="muted">Not configured</span>'}</dd></div>
+            <div><dt>Deploys</dt><dd>${esc(DEPLOY_MODE_LABEL[a.deploy_mode] || '—')}</dd></div>
+            <div><dt>Manifest pattern</dt><dd class="mono">${esc(a.gitops_file_pattern || '—')}</dd></div>
+            <div><dt>Pipeline</dt><dd>${(a.environments || []).map((e) => `<span class="tag-pill">${esc(e)}</span>`).join(' ') || '<span class="muted">No environments</span>'}</dd></div>
+          </dl>
+          <div class="apps-overlays">
+            <div class="apps-overlays-head">
+              <h4>Customer overlays</h4>
+              ${isAdmin ? `<button type="button" class="ghost btn-xs btn-add-customer-for-app" data-app="${esc(a.app_name)}">Add customer</button>` : ''}
             </div>
-          `;
-        }).join('')}
+            ${overlays || '<p class="muted small">No environments configured.</p>'}
+          </div>
+          ${isAdmin ? `
+            <div class="apps-detail-actions">
+              <button type="button" class="ghost btn-xs" data-edit-rel-app="${esc(a.app_name)}">Edit configuration</button>
+              <button type="button" class="danger btn-xs btn-delete-rel-app" data-app="${esc(a.app_name)}">Delete application</button>
+            </div>
+          ` : ''}
+        </div>
+      </td>
+    </tr>
+  `;
+}
+
+function renderAppRow(r, envCols, isFav, colCount) {
+  const a = r.app;
+  const expanded = appsView.expanded.has(r.name);
+  return `
+    <tr class="apps-row apps-${r.status}" data-row-key="${esc(r.name)}">
+      <td class="apps-star-cell">
+        <button type="button" class="apps-star ${isFav ? 'on' : ''}" data-app-star="${esc(r.name)}" aria-pressed="${isFav}" aria-label="${isFav ? 'Unstar' : 'Star'} ${esc(r.display)}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z"/></svg>
+        </button>
+      </td>
+      <td class="apps-identity">
+        <div class="apps-name">${esc(r.display)}</div>
+        ${r.display !== r.name ? `<div class="apps-sub mono">${esc(r.name)}</div>` : ''}
+        ${a.source_repo ? `<a class="apps-repo mono" href="https://github.com/${esc(a.source_repo)}" target="_blank" rel="noopener noreferrer">${esc(a.source_repo)}</a>` : ''}
+        ${r.status === 'attention' && r.reasons.length ? `<div class="apps-reasons">${r.reasons.map((reason) => esc(reason)).join('; ')}</div>` : ''}
+      </td>
+      <td>
+        ${r.version ? `<span class="apps-version mono">${esc(r.version)}</span>` : '<span class="muted small">No version registered</span>'}
+        <div class="apps-sub">${esc(APP_STATUS[r.status].label)}</div>
+      </td>
+      ${envCols.map((env) => renderAppEnvCell(r, env)).join('')}
+      <td>${r.tenants ? esc(r.tenants) : '<span class="muted">—</span>'}</td>
+      <td class="apps-actions">
+        <button type="button" class="ghost btn-xs" data-release-app="${esc(r.name)}">Inspect</button>
+        ${releaseActionButtons(r.name, r.app.deploy_mode, 'ghost btn-xs', false)}
+        <button type="button" class="ghost btn-xs" data-app-expand="${esc(r.name)}" aria-expanded="${expanded}">${expanded ? 'Hide settings' : 'Settings'}</button>
+      </td>
+    </tr>
+    ${expanded ? renderAppDetailRow(r, colCount) : ''}
+  `;
+}
+
+function renderAppsResults() {
+  const favs = readStoredList(APP_FAVORITES_KEY);
+  const favSet = new Set(favs);
+  const q = appsView.query.trim().toLowerCase();
+  const scoped = appsView.rows.filter((r) => (!q || r.haystack.includes(q)) && (!appsView.env || r.envs.includes(appsView.env)));
+  const counts = { all: scoped.length, attention: 0, behind: 0, inactive: 0, starred: 0 };
+  scoped.forEach((r) => {
+    if (counts[r.status] != null) counts[r.status] += 1;
+    if (favSet.has(r.name)) counts.starred += 1;
+  });
+
+  const rows = scoped
+    .filter((r) => appsView.status === 'all' || (appsView.status === 'starred' ? favSet.has(r.name) : r.status === appsView.status))
+    .sort(compareAppRows);
+  const pages = Math.max(1, Math.ceil(rows.length / APPS_PAGE_SIZE));
+  appsView.page = Math.min(Math.max(1, appsView.page), pages);
+  const start = (appsView.page - 1) * APPS_PAGE_SIZE;
+  const pageRows = rows.slice(start, start + APPS_PAGE_SIZE);
+  const envCols = appsView.env ? [appsView.env] : [...new Set(rows.flatMap((r) => r.envs))];
+  const colCount = 5 + envCols.length;
+
+  const filterHtml = `
+    <div class="apps-filter" role="group" aria-label="Filter applications by status">
+      ${APP_FILTERS.map(([id, label]) => `<button type="button" class="apps-filter-btn ${appsView.status === id ? 'active' : ''}" data-apps-status="${id}" aria-pressed="${appsView.status === id}">${label}<span class="apps-count">${counts[id]}</span></button>`).join('')}
+    </div>
+  `;
+
+  const byName = new Map(appsView.rows.map((r) => [r.name, r]));
+  const chips = (names) => names.map((n) => byName.get(n)).filter(Boolean)
+    .map((r) => `<button type="button" class="apps-chip" data-release-app="${esc(r.name)}" title="Open release details for ${esc(r.display)}">${esc(r.display)}</button>`).join('');
+  const starredChips = chips(favs);
+  const recentChips = chips(readStoredList(APP_RECENT_KEY));
+  const quickHtml = (starredChips || recentChips) ? `
+    <div class="apps-quick">
+      ${starredChips ? `<div class="apps-quick-group"><span class="apps-quick-label">Starred</span>${starredChips}</div>` : ''}
+      ${recentChips ? `<div class="apps-quick-group"><span class="apps-quick-label">Recently opened</span>${recentChips}</div>` : ''}
+    </div>
+  ` : '';
+
+  const noteHtml = appsView.note ? `<p class="apps-note">${esc(appsView.note)}</p>` : '';
+
+  if (!rows.length) {
+    return `
+      ${filterHtml}
+      ${quickHtml}
+      ${noteHtml}
+      <div class="empty-state apps-empty">
+        <p class="muted">No applications match these filters.</p>
+        <button type="button" class="ghost btn-sm" data-apps-clear>Clear filters</button>
       </div>
     `;
   }
 
-  return `
-    <div class="section-card">
-      <div class="section-card-head">
-        <div>
-          <h3>Enterprise Applications Catalog</h3>
-          <p class="muted small">Dynamic continuous delivery applications, microservices, and workload pipeline topologies.</p>
+  const groupTotals = new Map();
+  if (appsView.groupBy !== 'none') rows.forEach((r) => groupTotals.set(appGroupKey(r), (groupTotals.get(appGroupKey(r)) || 0) + 1));
+  let lastGroup = null;
+  const bodyHtml = pageRows.map((r) => {
+    let html = '';
+    if (appsView.groupBy !== 'none' && appGroupKey(r) !== lastGroup) {
+      lastGroup = appGroupKey(r);
+      html += `<tr class="apps-group-row" data-row-key="group::${esc(lastGroup)}"><th colspan="${colCount}" scope="colgroup">${esc(lastGroup)}<span class="apps-count">${groupTotals.get(lastGroup)}</span></th></tr>`;
+    }
+    return html + renderAppRow(r, envCols, favSet.has(r.name), colCount);
+  }).join('');
+
+  const pagerHtml = `
+    <div class="apps-pager">
+      <span class="muted small">Showing ${start + 1}–${start + pageRows.length} of ${rows.length}</span>
+      ${pages > 1 ? `
+        <div class="btn-group">
+          <button type="button" class="ghost btn-xs" data-apps-page="${appsView.page - 1}" ${appsView.page === 1 ? 'disabled' : ''}>Previous</button>
+          <span class="muted small">Page ${appsView.page} of ${pages}</span>
+          <button type="button" class="ghost btn-xs" data-apps-page="${appsView.page + 1}" ${appsView.page === pages ? 'disabled' : ''}>Next</button>
         </div>
-        ${isAdmin ? `
-          <div style="display:flex; gap:0.5rem;">
-            <button type="button" class="primary btn-sm" id="btn-open-app-wizard">⚡ Onboard Application (Wizard)</button>
-            <button type="button" class="ghost btn-sm" id="btn-open-add-rel-app">Manual Config</button>
-          </div>
-        ` : ''}
-      </div>
-      ${appsGridHtml}
+      ` : ''}
     </div>
+  `;
+
+  return `
+    ${filterHtml}
+    ${quickHtml}
+    ${noteHtml}
+    <div class="table-wrap apps-table-wrap">
+      <table class="apps-table">
+        <thead>
+          <tr>
+            <th class="apps-star-cell"><span class="visually-hidden">Starred</span></th>
+            <th>Application</th>
+            <th>Release</th>
+            ${envCols.map((env) => `<th>${esc(env)}</th>`).join('')}
+            <th>Tenants</th>
+            <th><span class="visually-hidden">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>${bodyHtml}</tbody>
+      </table>
+    </div>
+    ${pagerHtml}
+  `;
+}
+
+function refreshAppsResults() {
+  const el = $('#apps-results');
+  if (el) el.innerHTML = renderAppsResults();
+}
+
+let addCustomerApps = [];
+
+function fillAddCustomerEnvs() {
+  const app = addCustomerApps.find((a) => a.app_name === $('#add-cust-app-name').value);
+  const envs = (app && app.environments) || [];
+  $('#add-cust-env').innerHTML = envs.length
+    ? envs.map((env) => `<option value="${esc(env)}">${esc(env)}</option>`).join('')
+    : '<option value="">No environments configured</option>';
+}
+
+function openReleaseAppModal(app) {
+  const form = $('#release-app-modal-form');
+  const nameInput = $('#rel-app-modal-name');
+  form.reset();
+  form.dataset.isActive = String(!app || app.is_active !== false);
+  nameInput.readOnly = Boolean(app);
+  $('#release-app-modal-title').textContent = app ? `Edit ${app.display_name || app.app_name}` : 'Configure Release Application';
+  if (app) {
+    nameInput.value = app.app_name;
+    $('#rel-app-modal-disp').value = app.display_name || '';
+    $('#rel-app-modal-source').value = app.source_repo || '';
+    $('#rel-app-modal-deploy').value = app.deploy_repo || '';
+    $('#rel-app-modal-envs').value = (app.environments || []).join(', ');
+    $('#rel-app-modal-ns').value = app.k8s_namespace || '';
+    $('#rel-app-modal-cred').value = app.credential_name || '';
+    $('#rel-app-modal-pat').value = app.gitops_file_pattern || '';
+    $('#rel-app-modal-custs').value = Object.keys(app.environment_customers || {}).length ? JSON.stringify(app.environment_customers) : '';
+    $('#rel-app-modal-wf').value = app.deploy_workflow || '';
+    $('#rel-app-modal-ref').value = app.deploy_ref || '';
+    $('#rel-app-modal-inputs').value = Object.keys(app.deploy_inputs || {}).length ? JSON.stringify(app.deploy_inputs, null, 1) : '';
+  }
+  $('#release-app-modal-msg').style.display = 'none';
+  $('#release-app-modal').hidden = false;
+}
+
+views.applications = async () => {
+  const [data, overview] = await Promise.all([
+    api('/api/release-applications'),
+    api('/api/releases/overview').catch((err) => ({ loadError: err.message })),
+  ]);
+  const apps = data.applications || [];
+  appsView.isAdmin = currentUserRole === 'admin';
+  appsView.rows = buildAppRows(apps, overview.loadError ? null : overview);
+  appsView.note = overview.loadError
+    ? `Live release state could not be loaded (${overview.loadError}). Showing configuration only.`
+    : (overview.message || '');
+
+  const adminButtons = appsView.isAdmin ? `
+    <div class="btn-group">
+      <button type="button" class="primary btn-sm" id="btn-open-app-wizard">Onboard application</button>
+      <button type="button" class="ghost btn-sm" id="btn-open-add-rel-app">Add manually</button>
+    </div>
+  ` : '';
+
+  if (!apps.length) {
+    return `
+      <div class="empty-state apps-empty">
+        <h3>No applications registered</h3>
+        <p class="muted">Register an application to track its versions, environments and customer overlays here. The onboarding wizard reads your repositories and cluster to fill in the details.</p>
+        ${adminButtons}
+      </div>
+    `;
+  }
+
+  const allEnvs = [...new Set(appsView.rows.flatMap((r) => r.envs))];
+  if (appsView.env && !allEnvs.includes(appsView.env)) appsView.env = '';
+  const option = (value, label, current) => `<option value="${esc(value)}" ${value === current ? 'selected' : ''}>${esc(label)}</option>`;
+
+  return `
+    <div class="apps-toolbar">
+      <input type="search" id="apps-search-input" class="apps-search" placeholder="Search by name, repository, namespace or environment" aria-label="Search applications" value="${esc(appsView.query)}" autocomplete="off">
+      <label class="apps-select">
+        <span>Environment</span>
+        <select id="apps-env-select">
+          ${option('', 'All environments', appsView.env)}
+          ${allEnvs.map((env) => option(env, env, appsView.env)).join('')}
+        </select>
+      </label>
+      <label class="apps-select">
+        <span>Group by</span>
+        <select id="apps-group-select">
+          ${option('none', 'No grouping', appsView.groupBy)}
+          ${option('status', 'Status', appsView.groupBy)}
+          ${option('owner', 'Repository owner', appsView.groupBy)}
+          ${option('namespace', 'Namespace', appsView.groupBy)}
+        </select>
+      </label>
+      <label class="apps-select">
+        <span>Sort</span>
+        <select id="apps-sort-select">
+          ${option('attention', 'Needs attention first', appsView.sort)}
+          ${option('behind', 'Most behind', appsView.sort)}
+          ${option('name', 'Name', appsView.sort)}
+        </select>
+      </label>
+      ${adminButtons}
+    </div>
+    <div id="apps-results">${renderAppsResults()}</div>
   `;
 };
 
@@ -1869,11 +2113,11 @@ const PAGE_META = {
   },
   applications: {
     title: 'Applications',
-    desc: 'Enterprise service catalog, workload topologies, and continuous delivery configurations.',
+    desc: 'Every registered application, its current release, and where it is deployed.',
   },
   config: {
     title: 'Configuration',
-    desc: 'Manage runner profiles, capability tags, concurrency limits, and credential mounts.',
+    desc: 'Runner provisioning, profiles and capability tags, capacity limits, and credentials.',
   },
   users: {
     title: 'Users',
@@ -1895,7 +2139,7 @@ const PAGE_META = {
 
 // --- Interactive Mascot / Runner Toy Companion -------------------------
 let mascotIdleTimeout = null;
-const MASCOT_EMOJIS = ['🤖', '🏃', '⚡', '🚀', '✨', '👾', '🎯'];
+const MASCOT_GLYPHS = ['>_', '$_', '#_', '~_', '%_'];
 const MASCOT_QUOTES = ['Waiting for click...', 'I am idle!', 'Click me!', 'Ready to deploy!', 'Dynamic Runners!'];
 
 function updateMascotPosition(targetBtn, textOverride = '') {
@@ -2199,6 +2443,7 @@ async function openReleaseDrawer(appName) {
   const badge = $('#drawer-badge');
   const title = $('#drawer-title');
 
+  rememberRecentApp(appName);
   drawer.hidden = false;
   badge.textContent = 'loading';
   badge.className = 'pill pill-unknown';
@@ -2238,10 +2483,10 @@ async function openReleaseDrawer(appName) {
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem; flex-wrap:wrap; gap:0.5rem;">
           <h4 style="margin:0;">Identity &amp; Authoritative SemVer</h4>
           <div style="display:flex; gap:0.4rem;">
-            <button type="button" class="btn-xs btn-action-deploy" data-deploy-app="${esc(data.application)}">🚀 Deploy</button>
-            <button type="button" class="btn-xs btn-action-rollback" data-rollback-app="${esc(data.application)}">↺ Rollback</button>
+            ${releaseActionButtons(data.application, data.deploy_mode)}
           </div>
         </div>
+        ${DEPLOY_MODE_NOTE[data.deploy_mode] ? `<p class="muted small">${esc(DEPLOY_MODE_NOTE[data.deploy_mode])}</p>` : ''}
         <dl class="kv">
           <dt>Application</dt><dd><strong>${esc(data.application)}</strong></dd>
           <dt>Authoritative Version</dt><dd><span class="mono"><strong>${esc(curVer)}</strong></span></dd>
@@ -2251,7 +2496,7 @@ async function openReleaseDrawer(appName) {
         </dl>
 
         <!-- SemVer Next Bump Predictions -->
-        <div style="margin-top:0.75rem; padding:0.6rem 0.8rem; border-radius:var(--radius-sm); background:rgba(255,255,255,0.02); border:1px solid rgba(255,255,255,0.06);">
+        <div style="margin-top:0.75rem; padding:0.6rem 0.8rem; border-radius:var(--radius-sm); background:var(--surface-raised); border:1px solid var(--border);">
           <div style="font-size:0.72rem; text-transform:uppercase; font-weight:700; color:var(--text-muted); margin-bottom:0.4rem;">Authoritative Next SemVer Forecast</div>
           <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
             <span class="forecast-badge" title="Bug fixes, minor patches, backwards-compatible"><span style="color:var(--ok);">●</span> Patch: <strong>${esc(nextVers.patch || '—')}</strong></span>
@@ -2262,8 +2507,8 @@ async function openReleaseDrawer(appName) {
       </div>
 
       ${blocker && blocker.reason ? `
-        <div style="margin-bottom:1.5rem; padding:0.85rem; border-radius:var(--radius); background:rgba(239, 68, 68, 0.1); border:1px solid rgba(239, 68, 68, 0.25);">
-          <div style="font-weight:600; color:#fca5a5; margin-bottom:0.25rem;">⛔ Promotion Blocker: ${esc(blocker.reason)}</div>
+        <div style="margin-bottom:1.5rem; padding:0.85rem; border-radius:var(--radius); background:var(--err-bg); border:1px solid var(--err);">
+          <div style="font-weight:600; color:var(--err); margin-bottom:0.25rem;">Promotion Blocker: ${esc(blocker.reason)}</div>
           <p class="small muted" style="margin:0;">${esc(blocker.detail || 'The release pipeline cannot proceed to the next stage until this issue is addressed.')}</p>
         </div>
       ` : ''}
@@ -2383,12 +2628,30 @@ async function openReleaseDrawer(appName) {
                   <th>Commit</th>
                   <th>PR</th>
                   <th>Author</th>
-                  <th>Image</th>
+                  <th>Service Artifacts</th>
                   <th>Created</th>
                 </tr>
               </thead>
               <tbody>
-                ${versionHistory.map(vh => `
+                ${versionHistory.map(vh => {
+                  const arts = vh.artifacts || [];
+                  const artifactsCell = arts.length > 0 ? `
+                    <details>
+                      <summary class="mono small" style="cursor:pointer; color:var(--accent);">${arts.length} service${arts.length === 1 ? '' : 's'}</summary>
+                      <table class="small" style="margin-top:0.35rem;">
+                        <tbody>
+                          ${arts.map(a => `
+                            <tr>
+                              <td><strong>${esc(a.service)}</strong></td>
+                              <td class="mono" style="max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(a.image || '')}">${esc(a.image ? a.image.split('/').pop() : '—')}</td>
+                              <td class="mono" title="${esc(a.image_digest || '')}">${esc((a.image_digest || '').slice(0, 19))}</td>
+                            </tr>
+                          `).join('')}
+                        </tbody>
+                      </table>
+                    </details>
+                  ` : `<span class="muted small">${vh.image ? esc(vh.image.split('/').pop()) : 'No artifacts linked'}</span>`;
+                  return `
                   <tr>
                     <td><strong class="mono" style="color:var(--accent);">${esc(vh.version)}</strong></td>
                     <td><span class="pill ${vh.change_type === 'MAJOR' ? 'pill-err' : vh.change_type === 'MINOR' ? 'pill-run' : 'pill-ok'}">${esc(vh.change_type || 'PATCH')}</span></td>
@@ -2396,10 +2659,10 @@ async function openReleaseDrawer(appName) {
                     <td class="mono small">${esc((vh.commit_sha || '').slice(0, 7))}</td>
                     <td>${vh.pr_number ? `<span class="mono small">#${esc(vh.pr_number)}</span>` : '<span class="muted small">—</span>'}</td>
                     <td class="small">${esc(vh.author || '—')}</td>
-                    <td class="mono small" style="max-width:140px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(vh.image || '')}">${esc(vh.image ? vh.image.split('/').pop() : '—')}</td>
+                    <td>${artifactsCell}</td>
                     <td class="small muted">${when(vh.created_at)}</td>
                   </tr>
-                `).join('')}
+                `; }).join('')}
               </tbody>
             </table>
           </div>
@@ -2475,14 +2738,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       const inner = mascotEl.querySelector('.runner-mascot-inner');
       const bubble = $('#mascot-bubble');
       if (inner) {
-        const nextEmoji = MASCOT_EMOJIS[Math.floor(Math.random() * MASCOT_EMOJIS.length)];
-        inner.textContent = nextEmoji;
+        inner.textContent = MASCOT_GLYPHS[Math.floor(Math.random() * MASCOT_GLYPHS.length)];
       }
       mascotEl.classList.remove('jumping');
       void mascotEl.offsetWidth;
       mascotEl.classList.add('jumping');
       if (bubble) {
-        bubble.textContent = 'Woohoo! ⚡';
+        bubble.textContent = 'Woohoo!';
         mascotEl.classList.add('show-bubble');
         setTimeout(() => mascotEl.classList.remove('show-bubble'), 1500);
       }
@@ -2515,7 +2777,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (autoRefreshBtn) {
     autoRefreshBtn.addEventListener('click', () => {
       autoRefreshActive = !autoRefreshActive;
-      autoRefreshBtn.textContent = autoRefreshActive ? '⏸️' : '▶️';
+      autoRefreshBtn.textContent = autoRefreshActive ? '❙❙' : '▶';
       autoRefreshBtn.title = autoRefreshActive ? 'Toggle Auto-Refresh (Active)' : 'Toggle Auto-Refresh (Paused)';
       const lbl = $('#autorefresh-label');
       if (lbl) {
@@ -2612,7 +2874,7 @@ document.addEventListener('click', async (event) => {
       configActiveTab = 'credentials';
       render('config');
     } else if (target === 'config-capacity') {
-      configActiveTab = 'capacity';
+      configActiveTab = 'groups';
       render('config');
     } else if (views[target]) {
       render(target);
@@ -2622,8 +2884,53 @@ document.addEventListener('click', async (event) => {
 
   // Release app click
   const relRow = event.target.closest('[data-release-app]');
-  if (relRow && !event.target.closest('input') && !event.target.closest('select')) {
+  const nestedControl = event.target.closest('button, a, input, select, summary');
+  if (relRow && (!nestedControl || nestedControl.matches('[data-release-app]'))) {
     openReleaseDrawer(relRow.dataset.releaseApp);
+    return;
+  }
+
+  const appsStar = event.target.closest('[data-app-star]');
+  if (appsStar) {
+    toggleFavoriteApp(appsStar.dataset.appStar);
+    refreshAppsResults();
+    return;
+  }
+  const appsExpand = event.target.closest('[data-app-expand]');
+  if (appsExpand) {
+    const name = appsExpand.dataset.appExpand;
+    if (appsView.expanded.has(name)) appsView.expanded.delete(name);
+    else appsView.expanded.add(name);
+    refreshAppsResults();
+    return;
+  }
+  const appsStatusBtn = event.target.closest('[data-apps-status]');
+  if (appsStatusBtn) {
+    appsView.status = appsStatusBtn.dataset.appsStatus;
+    appsView.page = 1;
+    refreshAppsResults();
+    return;
+  }
+  const appsPageBtn = event.target.closest('[data-apps-page]');
+  if (appsPageBtn) {
+    appsView.page = Number(appsPageBtn.dataset.appsPage) || 1;
+    refreshAppsResults();
+    return;
+  }
+  if (event.target.closest('[data-apps-clear]')) {
+    appsView.query = '';
+    appsView.status = 'all';
+    appsView.env = '';
+    appsView.page = 1;
+    if ($('#apps-search-input')) $('#apps-search-input').value = '';
+    if ($('#apps-env-select')) $('#apps-env-select').value = '';
+    refreshAppsResults();
+    return;
+  }
+  const editRelAppBtn = event.target.closest('[data-edit-rel-app]');
+  if (editRelAppBtn) {
+    const row = appsView.rows.find((r) => r.name === editRelAppBtn.dataset.editRelApp);
+    if (row) openReleaseAppModal(row.app);
     return;
   }
 
@@ -2681,6 +2988,9 @@ document.addEventListener('click', async (event) => {
   // Modal open: Add Profile
   if (event.target.id === 'btn-open-add-profile') {
     $('#profile-modal-form').reset();
+    $('#profile-modal-form').dataset.pids = '';
+    $('#prof-modal-group').value = configDefaultGroup;
+    $('#prof-modal-image').value = configDefaultImage;
     $('#profile-modal-title').textContent = 'Add Runner Profile';
     $('#prof-modal-name').disabled = false;
     $('#profile-modal-msg').style.display = 'none';
@@ -2698,12 +3008,14 @@ document.addEventListener('click', async (event) => {
     $('#profile-modal-title').textContent = `Edit Runner Profile: ${editProfBtn.dataset.name}`;
     $('#prof-modal-name').value = editProfBtn.dataset.name;
     $('#prof-modal-name').disabled = true;
-    $('#prof-modal-group').value = editProfBtn.dataset.group || 'winfo-rg';
+    $('#prof-modal-group').value = editProfBtn.dataset.group || configDefaultGroup;
     $('#prof-modal-tags').value = editProfBtn.dataset.tags || '';
-    $('#prof-modal-image').value = editProfBtn.dataset.image || 'ghcr.io/winfosolutions/runner-base:latest';
+    $('#prof-modal-image').value = editProfBtn.dataset.image || '';
     $('#prof-modal-cpu').value = editProfBtn.dataset.cpu || '1.0';
     $('#prof-modal-mem').value = editProfBtn.dataset.mem || '2g';
     $('#prof-modal-creds').value = editProfBtn.dataset.creds || '';
+    $('#prof-modal-opt-creds').value = editProfBtn.dataset.optionalCreds || '';
+    $('#profile-modal-form').dataset.pids = editProfBtn.dataset.pids || '';
     $('#prof-modal-active').checked = editProfBtn.dataset.active !== 'false';
     $('#profile-modal-msg').style.display = 'none';
     $('#profile-modal').hidden = false;
@@ -2807,25 +3119,25 @@ document.addEventListener('click', async (event) => {
     const pPreset = profPresetChip.dataset.profilePreset;
     if (pPreset === 'oci-base') {
       if (!$('#prof-modal-name').disabled) $('#prof-modal-name').value = 'oci-runner';
-      $('#prof-modal-group').value = 'winfo-rg';
+      $('#prof-modal-group').value = configDefaultGroup;
       $('#prof-modal-tags').value = 'winfo-runner, oci, terraform, oci-dyn';
-      $('#prof-modal-image').value = 'ghcr.io/winfosolutions/gh-runner-base:latest';
+      $('#prof-modal-image').value = configDefaultImage;
       $('#prof-modal-cpu').value = '2.0';
       $('#prof-modal-mem').value = '4g';
       $('#prof-modal-creds').value = 'oci';
     } else if (pPreset === 'k8s-heavy') {
       if (!$('#prof-modal-name').disabled) $('#prof-modal-name').value = 'k8s-builder';
-      $('#prof-modal-group').value = 'winfo-rg';
-      $('#prof-modal-tags').value = 'winfo-runner, kube, helm, docker, winfotest-dyn';
-      $('#prof-modal-image').value = 'ghcr.io/winfosolutions/gh-runner-base:latest';
+      $('#prof-modal-group').value = configDefaultGroup;
+      $('#prof-modal-tags').value = 'winfo-runner, kube, helm, docker';
+      $('#prof-modal-image').value = configDefaultImage;
       $('#prof-modal-cpu').value = '4.0';
       $('#prof-modal-mem').value = '8g';
       $('#prof-modal-creds').value = 'kube, docker';
     } else if (pPreset === 'micro-test') {
       if (!$('#prof-modal-name').disabled) $('#prof-modal-name').value = 'light-test';
-      $('#prof-modal-group').value = 'winfo-rg';
+      $('#prof-modal-group').value = configDefaultGroup;
       $('#prof-modal-tags').value = 'winfo-runner, test';
-      $('#prof-modal-image').value = 'ghcr.io/winfosolutions/gh-runner-base:latest';
+      $('#prof-modal-image').value = configDefaultImage;
       $('#prof-modal-cpu').value = '1.0';
       $('#prof-modal-mem').value = '2g';
       $('#prof-modal-creds').value = '';
@@ -2875,8 +3187,9 @@ document.addEventListener('click', async (event) => {
 
     const hasContent = editCredBtn.dataset.hasContent === 'true';
     const source = editCredBtn.dataset.source || '';
+    const preferUpload = editCredBtn.dataset.preferUpload === 'true';
 
-    if (!hasContent && source && !source.includes('/.credentials/')) {
+    if (!preferUpload && !hasContent && source && !source.includes('/.credentials/')) {
       credInputMode = 'path';
       if ($('#cred-modal-mode-path')) $('#cred-modal-mode-path').checked = true;
       if ($('#cred-modal-source-path')) $('#cred-modal-source-path').value = source;
@@ -2891,7 +3204,9 @@ document.addEventListener('click', async (event) => {
       $('#cred-modal-paste-section').hidden = true;
       const fileStatus = $('#cred-modal-file-status');
       if (fileStatus) {
-        fileStatus.innerHTML = '<span class="pill pill-ok">Stored secret is currently configured. Select new file or switch to Paste to replace.</span>';
+        fileStatus.innerHTML = hasContent
+          ? '<span class="pill pill-ok">A stored secret is configured. Choose a new file or switch to Paste to replace it.</span>'
+          : '<span class="pill pill-warn">The host path for this credential is not available. Choose the file to store it encrypted in the controller instead.</span>';
       }
     }
 
@@ -3041,10 +3356,7 @@ document.addEventListener('click', async (event) => {
 
   // Modal open: Configure Release Application
   if (event.target.id === 'btn-open-add-rel-app') {
-    $('#release-app-modal-form').reset();
-    $('#release-app-modal-title').textContent = 'Configure Release Application';
-    $('#release-app-modal-msg').style.display = 'none';
-    $('#release-app-modal').hidden = false;
+    openReleaseAppModal(null);
     return;
   }
   if (event.target.id === 'release-app-modal-close' || event.target.id === 'release-app-modal-cancel') {
@@ -3063,7 +3375,7 @@ document.addEventListener('click', async (event) => {
       try {
         const res = await api(actionEndpoint, { method: 'POST' });
         alert(res.message || (isPaused ? 'Provisioning resumed.' : 'Provisioning paused.'));
-        render('dashboard');
+        render(currentView);
       } catch (err) {
         alert(`Failed to update provisioning state: ${err.message}`);
       }
@@ -3226,7 +3538,7 @@ document.addEventListener('click', async (event) => {
   // Remove Customer Tenant overlay button (non-destructive)
   const removeCustBtn = event.target.closest('.btn-remove-customer-inline');
   if (removeCustBtn) {
-    const appName = removeCustBtn.dataset.app || 'winfotest2.0';
+    const appName = removeCustBtn.dataset.app;
     const env = removeCustBtn.dataset.env;
     const customer = removeCustBtn.dataset.customer;
     const returnView = removeCustBtn.dataset.returnView || 'applications';
@@ -3241,7 +3553,7 @@ document.addEventListener('click', async (event) => {
       } catch (err) {
         alert(`Failed to remove customer tenant: ${err.message}`);
         removeCustBtn.disabled = false;
-        removeCustBtn.textContent = '✕';
+        removeCustBtn.textContent = '×';
       }
     }
     return;
@@ -3279,7 +3591,7 @@ document.addEventListener('click', async (event) => {
     const appName = deployBtn.dataset.deployApp;
     const env = deployBtn.dataset.deployEnv;
     const cust = deployBtn.dataset.deployCust;
-    openDeployModal(appName, env, cust);
+    openDeployModal(appName, env, cust, deployBtn.dataset.deployMode);
     return;
   }
   if (event.target.id === 'deploy-modal-close' || event.target.id === 'deploy-modal-cancel') {
@@ -3287,35 +3599,32 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
-  // Add Customer Modal Open Trigger (from Application Card or general)
   const addCustAppBtn = event.target.closest('.btn-add-customer-for-app');
-  const addCustBtn = event.target.closest('[data-add-customer-env]');
-  if (addCustAppBtn || addCustBtn) {
-    const targetApp = addCustAppBtn ? addCustAppBtn.dataset.app : null;
-    const env = addCustBtn ? addCustBtn.dataset.addCustomerEnv : 'DEV';
+  if (addCustAppBtn) {
+    const targetApp = addCustAppBtn.dataset.app;
     const modal = $('#add-customer-modal');
-    if (modal) {
-      modal.dataset.returnView = addCustAppBtn ? 'applications' : 'releases';
-      const appSelect = $('#add-cust-app-name');
-      if (appSelect) {
-        appSelect.innerHTML = '<option value="">Loading applications…</option>';
-        api('/api/release-applications').then(data => {
-          const apps = data.applications || [];
-          if (apps.length > 0) {
-            appSelect.innerHTML = apps.map(a => `<option value="${esc(a.app_name)}" ${targetApp === a.app_name ? 'selected' : ''}>${esc(a.display_name || a.app_name)} (${esc(a.app_name)})</option>`).join('');
-          } else {
-            appSelect.innerHTML = '<option value="winfotest2.0">winfotest2.0 (default)</option>';
-          }
-        }).catch(() => {
-          appSelect.innerHTML = '<option value="winfotest2.0">winfotest2.0</option>';
-        });
-      }
-      $('#add-cust-env').value = env;
-      $('#add-cust-name').value = '';
-      $('#add-customer-modal-msg').style.display = 'none';
-      const valStatus = $('#add-cust-validation-status');
-      if (valStatus) valStatus.innerHTML = '';
-      modal.hidden = false;
+    const appSelect = $('#add-cust-app-name');
+    const msg = $('#add-customer-modal-msg');
+    modal.dataset.returnView = currentView;
+    appSelect.innerHTML = '<option value="">Loading applications…</option>';
+    $('#add-cust-env').innerHTML = '';
+    $('#add-cust-name').value = '';
+    msg.style.display = 'none';
+    $('#add-cust-validation-status').innerHTML = '';
+    modal.hidden = false;
+    try {
+      const data = await api('/api/release-applications');
+      addCustomerApps = data.applications || [];
+      appSelect.innerHTML = addCustomerApps.length
+        ? addCustomerApps.map((a) => `<option value="${esc(a.app_name)}" ${targetApp === a.app_name ? 'selected' : ''}>${esc(a.display_name || a.app_name)} (${esc(a.app_name)})</option>`).join('')
+        : '<option value="">No applications registered</option>';
+      fillAddCustomerEnvs();
+    } catch (err) {
+      addCustomerApps = [];
+      appSelect.innerHTML = '<option value="">Applications could not be loaded</option>';
+      msg.className = 'msg err';
+      msg.textContent = err.message;
+      msg.style.display = 'block';
     }
     return;
   }
@@ -3329,14 +3638,18 @@ document.addEventListener('click', async (event) => {
   if (event.target.id === 'btn-validate-customer') {
     const custName = $('#add-cust-name') ? $('#add-cust-name').value.trim() : '';
     const env = $('#add-cust-env') ? $('#add-cust-env').value : '';
-    const appName = ($('#add-cust-app-name') && $('#add-cust-app-name').value) ? $('#add-cust-app-name').value : 'winfotest2.0';
-    const kubeconfig = $('#add-cust-kubeconfig') ? $('#add-cust-kubeconfig').value.trim() : 'kube';
-    const namespace = $('#add-cust-ns') ? $('#add-cust-ns').value.trim() : '';
-    const oci_profile = $('#add-cust-oci-profile') ? $('#add-cust-oci-profile').value.trim() : '';
+    const appName = $('#add-cust-app-name').value;
+    const kubeconfig = $('#add-cust-kubeconfig').value.trim();
+    const namespace = $('#add-cust-ns').value.trim();
+    const oci_profile = $('#add-cust-oci-profile').value.trim();
     const statusEl = $('#add-cust-validation-status');
 
+    if (!appName) {
+      statusEl.innerHTML = '<span class="pill pill-warn">Choose an application first.</span>';
+      return;
+    }
     if (!custName) {
-      if (statusEl) statusEl.innerHTML = '<span class="pill pill-warn">Enter a customer name first.</span>';
+      statusEl.innerHTML = '<span class="pill pill-warn">Enter a customer name first.</span>';
       return;
     }
     if (statusEl) statusEl.innerHTML = '<span class="muted small">Validating customer in live cluster (checking ingress rules, namespace &amp; kubeconfig)…</span>';
@@ -3436,8 +3749,21 @@ document.addEventListener('input', (event) => {
   }
   if (event.target.id === 'release-search-input') {
     releaseFilterQuery = event.target.value;
-    render('releases');
+    render('releases', { silent: true });
     return;
+  }
+  if (event.target.id === 'apps-search-input') {
+    appsView.query = event.target.value;
+    appsView.page = 1;
+    refreshAppsResults();
+    return;
+  }
+  const configFilter = event.target.dataset && event.target.dataset.configFilter;
+  if (configFilter) {
+    const q = event.target.value.trim().toLowerCase();
+    $$(`[data-config-row="${configFilter}"]`).forEach((row) => {
+      row.hidden = Boolean(q) && !row.dataset.search.includes(q);
+    });
   }
 });
 
@@ -3446,6 +3772,17 @@ document.addEventListener('change', (event) => {
   if (event.target.id === 'release-sort-select') {
     releaseSortBy = event.target.value;
     render('releases');
+    return;
+  }
+  const appsSelectKey = { 'apps-env-select': 'env', 'apps-group-select': 'groupBy', 'apps-sort-select': 'sort' }[event.target.id];
+  if (appsSelectKey) {
+    appsView[appsSelectKey] = event.target.value;
+    appsView.page = 1;
+    refreshAppsResults();
+    return;
+  }
+  if (event.target.id === 'add-cust-app-name') {
+    fillAddCustomerEnvs();
     return;
   }
   if (event.target.id === 'deploy-version') {
@@ -3612,23 +3949,18 @@ document.addEventListener('submit', async (event) => {
     const image = $('#prof-modal-image').value.trim();
     const cpu_limit = parseFloat($('#prof-modal-cpu').value) || 1.0;
     const memory_limit = $('#prof-modal-mem').value.trim();
-    const credsRaw = $('#prof-modal-creds').value.trim();
-    const required_credentials = credsRaw ? credsRaw.split(',').map((c) => c.trim()).filter(Boolean) : [];
+    const splitList = (raw) => raw.split(',').map((c) => c.trim()).filter(Boolean);
+    const required_credentials = splitList($('#prof-modal-creds').value);
+    const optional_credentials = splitList($('#prof-modal-opt-creds').value);
     const is_active = $('#prof-modal-active').checked;
+    const payload = { name, runner_group, runner_tags, image, cpu_limit, memory_limit, required_credentials, optional_credentials, is_active };
+    const pids = parseInt(event.target.dataset.pids, 10);
+    if (Number.isFinite(pids)) payload.pids_limit = pids;
 
     try {
       await api('/api/profiles', {
         method: 'PUT',
-        body: JSON.stringify({
-          name,
-          runner_group,
-          runner_tags,
-          image,
-          cpu_limit,
-          memory_limit,
-          required_credentials,
-          is_active,
-        }),
+        body: JSON.stringify(payload),
       });
       msg.className = 'msg ok';
       msg.textContent = `Profile "${name}" saved successfully.`;
@@ -3713,6 +4045,11 @@ document.addEventListener('submit', async (event) => {
         method: 'PUT',
         body: JSON.stringify(payload),
       });
+      selectedCredContent = null;
+      selectedCredFileName = null;
+      selectedCredFileType = null;
+      $('#cred-modal-paste-content').value = '';
+      $('#cred-modal-file-input').value = '';
       msg.className = 'msg ok';
       msg.textContent = `Credential "${name}" saved securely.`;
       setTimeout(() => {
@@ -3825,19 +4162,34 @@ document.addEventListener('submit', async (event) => {
     const display_name = $('#rel-app-modal-disp').value.trim();
     const source_repo = $('#rel-app-modal-source').value.trim();
     const deploy_repo = $('#rel-app-modal-deploy').value.trim();
-    const rawEnvs = $('#rel-app-modal-envs').value.trim();
-    const environments = rawEnvs ? rawEnvs.split(',').map(s => s.trim().toUpperCase()).filter(Boolean) : ['DEV', 'TST', 'UAT'];
-    const k8s_namespace = $('#rel-app-modal-ns').value.trim() || 'wt-os';
-    const credential_name = $('#rel-app-modal-cred').value.trim() || 'kube';
-    const gitops_file_pattern = $('#rel-app-modal-pat').value.trim() || '_env/{env}.yaml';
+    const environments = $('#rel-app-modal-envs').value.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+    const k8s_namespace = $('#rel-app-modal-ns').value.trim();
+    const credential_name = $('#rel-app-modal-cred').value.trim();
+    const gitops_file_pattern = $('#rel-app-modal-pat').value.trim();
+    if (!environments.length) {
+      msg.className = 'msg err';
+      msg.textContent = 'List at least one environment, in promotion order.';
+      return;
+    }
     const rawCusts = $('#rel-app-modal-custs') ? $('#rel-app-modal-custs').value.trim() : '';
-    let environment_customers = undefined;
+    let environment_customers = {};
     if (rawCusts) {
       try {
         environment_customers = JSON.parse(rawCusts);
       } catch (e) {
         msg.className = 'msg err';
         msg.textContent = 'Invalid JSON in customer overlays field: ' + e.message;
+        return;
+      }
+    }
+    let deploy_inputs = {};
+    const rawInputs = $('#rel-app-modal-inputs').value.trim();
+    if (rawInputs) {
+      try {
+        deploy_inputs = JSON.parse(rawInputs);
+      } catch (e) {
+        msg.className = 'msg err';
+        msg.textContent = 'Invalid JSON in workflow inputs field: ' + e.message;
         return;
       }
     }
@@ -3854,8 +4206,11 @@ document.addEventListener('submit', async (event) => {
           k8s_namespace,
           credential_name,
           gitops_file_pattern,
-          is_active: true,
+          is_active: event.target.dataset.isActive !== 'false',
           environment_customers,
+          deploy_workflow: $('#rel-app-modal-wf').value.trim(),
+          deploy_ref: $('#rel-app-modal-ref').value.trim(),
+          deploy_inputs,
         }),
       });
       msg.className = 'msg ok';
@@ -3878,13 +4233,18 @@ document.addEventListener('submit', async (event) => {
     msg.textContent = 'Adding customer tenant…';
     msg.style.display = 'block';
 
-    const app_name = $('#add-cust-app-name').value || 'winfotest2.0';
+    const app_name = $('#add-cust-app-name').value;
     const environment = $('#add-cust-env').value;
     const customer = $('#add-cust-name').value.trim();
-    const requireValidation = $('#add-cust-require-validation')?.checked;
-    const kubeconfig = $('#add-cust-kubeconfig') ? $('#add-cust-kubeconfig').value.trim() : 'kube';
-    const namespace = $('#add-cust-ns') ? $('#add-cust-ns').value.trim() : '';
-    const oci_profile = $('#add-cust-oci-profile') ? $('#add-cust-oci-profile').value.trim() : '';
+    const requireValidation = $('#add-cust-require-validation').checked;
+    const kubeconfig = $('#add-cust-kubeconfig').value.trim();
+    const namespace = $('#add-cust-ns').value.trim();
+    const oci_profile = $('#add-cust-oci-profile').value.trim();
+    if (!app_name || !environment) {
+      msg.className = 'msg err';
+      msg.textContent = 'Choose an application and one of its environments first.';
+      return;
+    }
 
     try {
       if (requireValidation) {
@@ -3925,24 +4285,23 @@ document.addEventListener('submit', async (event) => {
   // 9. Deploy Release Form Submit
   if (event.target.id === 'deploy-form') {
     const msg = $('#deploy-modal-msg');
+    const isRelease = $('#deploy-modal').dataset.mode === 'source_release';
     msg.className = 'msg';
-    msg.textContent = 'Initiating authoritative deployment…';
+    msg.textContent = isRelease ? 'Dispatching the release workflow…' : 'Dispatching the deploy workflow…';
     msg.style.display = 'block';
 
     const app_name = $('#deploy-app-name').value;
     const version = $('#deploy-version').value;
     const environment = $('#deploy-environment').value;
     const customer = $('#deploy-customer').value.trim() || undefined;
+    const payload = isRelease
+      ? { environment, customer, source_ref: $('#deploy-source-ref').value.trim(), service: $('#deploy-service').value.trim(), change_type: $('#deploy-change-type').value }
+      : { version, environment, customer, action_type: 'deploy' };
 
     try {
-      const res = await api(`/api/releases/${encodeURIComponent(app_name)}/deploy`, {
+      const res = await api(`/api/releases/${encodeURIComponent(app_name)}/${isRelease ? 'release' : 'deploy'}`, {
         method: 'POST',
-        body: JSON.stringify({
-          version,
-          environment,
-          customer,
-          action_type: 'deploy',
-        }),
+        body: JSON.stringify(payload),
       });
 
       $('#deploy-modal').hidden = true;
@@ -3950,7 +4309,7 @@ document.addEventListener('submit', async (event) => {
 
       const depId = res.deployment && res.deployment.deployment_id;
       if (depId) {
-        startDeploymentStepper(depId, app_name, environment, version, 'deploy');
+        startDeploymentStepper(depId, app_name, environment, isRelease ? '' : version, isRelease ? 'release' : 'deploy');
       } else {
         render('releases');
       }
@@ -4000,30 +4359,32 @@ document.addEventListener('submit', async (event) => {
 
 // --- Enterprise Command Palette Engine ------------------------------------
 let commandPaletteIndex = [];
+const PALETTE_GLYPHS = { Navigation: '/', Action: '+', Applications: '%', 'Live Runners': '>' };
 let paletteSelectedIndex = 0;
 
 async function buildCommandPaletteIndex() {
   commandPaletteIndex = [
     // Navigation Views
-    { title: 'Dashboard', desc: 'Overview, concurrency graph, active runners & capacity metrics', category: 'Navigation', icon: '📊', action: () => render('dashboard') },
-    { title: 'Runners', desc: 'Live ephemeral runner containers across runner groups', category: 'Navigation', icon: '⚡', action: () => render('runners') },
-    { title: 'Executions', desc: 'Workflow job execution traces and container logs', category: 'Navigation', icon: '📋', action: () => render('executions') },
-    { title: 'Releases', desc: 'GitOps promotion matrix, skew tracking, and live ingress routing', category: 'Navigation', icon: '🚀', action: () => render('releases') },
-    { title: 'Applications', desc: 'Registered continuous delivery service catalog', category: 'Navigation', icon: '📦', action: () => render('applications') },
-    { title: 'Configuration: Profiles', desc: 'Manage hardware limits, images, and runner capability tags', category: 'Navigation', icon: '⚙️', action: () => { configActiveTab = 'profiles'; render('config'); } },
-    { title: 'Configuration: Credentials', desc: 'Secure database secrets, host paths, and filesystem mounts', category: 'Navigation', icon: '🔐', action: () => { configActiveTab = 'credentials'; render('config'); } },
-    { title: 'Configuration: Capacity', desc: 'Concurrency ceilings and runner group limits', category: 'Navigation', icon: '🛡️', action: () => { configActiveTab = 'capacity'; render('config'); } },
-    { title: 'Users & RBAC', desc: 'Operator accounts, authentication, and access roles', category: 'Navigation', icon: '👥', action: () => render('users') },
-    { title: 'Cleanup Sweeper', desc: 'Reap stale runner containers and reclaim disk space', category: 'Navigation', icon: '🧹', action: () => render('cleanup') },
-    { title: 'Audit Trail', desc: 'Immutable security event history and configuration audits', category: 'Navigation', icon: '🛡️', action: () => render('audit') },
-    { title: 'Documentation & Guide', desc: 'Architecture, credential mounts, and operational shortcuts', category: 'Navigation', icon: '📖', action: () => render('docs') },
+    { title: 'Dashboard', desc: 'Overview, concurrency graph, active runners & capacity metrics', category: 'Navigation', action: () => render('dashboard') },
+    { title: 'Runners', desc: 'Live ephemeral runner containers across runner groups', category: 'Navigation', action: () => render('runners') },
+    { title: 'Executions', desc: 'Workflow job execution traces and container logs', category: 'Navigation', action: () => render('executions') },
+    { title: 'Releases', desc: 'GitOps promotion matrix, skew tracking, and live ingress routing', category: 'Navigation', action: () => render('releases') },
+    { title: 'Applications', desc: 'Registered continuous delivery service catalog', category: 'Navigation', action: () => render('applications') },
+    { title: 'Configuration: Platform', desc: 'Provisioning pause, global capacity, and routing defaults', category: 'Navigation', action: () => { configActiveTab = 'platform'; render('config'); } },
+    { title: 'Configuration: Profiles', desc: 'Manage hardware limits, images, and runner capability tags', category: 'Navigation', action: () => { configActiveTab = 'profiles'; render('config'); } },
+    { title: 'Configuration: Credentials', desc: 'Secure database secrets, host paths, and filesystem mounts', category: 'Navigation', action: () => { configActiveTab = 'credentials'; render('config'); } },
+    { title: 'Configuration: Groups and capacity', desc: 'Concurrency ceilings and runner group limits', category: 'Navigation', action: () => { configActiveTab = 'groups'; render('config'); } },
+    { title: 'Users & RBAC', desc: 'Operator accounts, authentication, and access roles', category: 'Navigation', action: () => render('users') },
+    { title: 'Cleanup Sweeper', desc: 'Reap stale runner containers and reclaim disk space', category: 'Navigation', action: () => render('cleanup') },
+    { title: 'Audit Trail', desc: 'Immutable security event history and configuration audits', category: 'Navigation', action: () => render('audit') },
+    { title: 'Documentation & Guide', desc: 'Architecture, credential mounts, and operational shortcuts', category: 'Navigation', action: () => render('docs') },
 
     // Quick Actions
-    { title: 'Onboard New Application (Wizard)', desc: 'Auto-discover repositories, environments, and Kubernetes ingress', category: 'Action', icon: '⚡', badge: 'Wizard', action: () => openAppWizard() },
-    { title: 'Add Runner Profile', desc: 'Configure a new container profile with CPU/memory limits and tags', category: 'Action', icon: '➕', badge: 'Config', action: () => { $('#btn-open-add-profile')?.click(); } },
-    { title: 'Add Runner Credential', desc: 'Configure a new secret mount, host path, or uploaded file', category: 'Action', icon: '🔑', badge: 'Config', action: () => { $('#btn-open-add-cred')?.click(); } },
-    { title: 'Toggle Theme', desc: 'Switch between light and dark glassmorphic themes', category: 'Action', icon: '🌓', badge: 'Display', action: () => toggleTheme() },
-    { title: 'Run Storage Cleanup', desc: 'Prune dangling Docker images and stopped containers', category: 'Action', icon: '🧹', badge: 'Maintenance', action: () => { $('#btn-cleanup-storage')?.click(); } },
+    { title: 'Onboard New Application (Wizard)', desc: 'Auto-discover repositories, environments, and Kubernetes ingress', category: 'Action', badge: 'Wizard', action: () => openAppWizard() },
+    { title: 'Add Runner Profile', desc: 'Configure a new container profile with CPU/memory limits and tags', category: 'Action', badge: 'Config', action: () => { $('#btn-open-add-profile')?.click(); } },
+    { title: 'Add Runner Credential', desc: 'Configure a new secret mount, host path, or uploaded file', category: 'Action', badge: 'Config', action: () => { $('#btn-open-add-cred')?.click(); } },
+    { title: 'Toggle Theme', desc: 'Switch between light and dark themes', category: 'Action', badge: 'Display', action: () => toggleTheme() },
+    { title: 'Run Storage Cleanup', desc: 'Prune dangling Docker images and stopped containers', category: 'Action', badge: 'Maintenance', action: () => { $('#btn-cleanup-storage')?.click(); } },
   ];
 
   // Dynamically index registered release applications
@@ -4034,7 +4395,7 @@ async function buildCommandPaletteIndex() {
         title: `Release Matrix: ${app.display_name || app.app_name}`,
         desc: `Inspect promotion matrix & ingress for ${app.source_repo} (${(app.environments || []).join(', ')})`,
         category: 'Applications',
-        icon: '🚀',
+       
         badge: app.app_name,
         action: () => {
           render('releases');
@@ -4052,7 +4413,7 @@ async function buildCommandPaletteIndex() {
         title: `Runner: ${r.name}`,
         desc: `Status: ${r.status} | Requester: ${r.actor || 'system'} | Repo: ${r.repository || 'unknown'}`,
         category: 'Live Runners',
-        icon: '⚡',
+       
         badge: r.status,
         action: () => {
           if (r.execution_id) openExecutionDrawer(r.execution_id);
@@ -4125,7 +4486,7 @@ function filterCommandPalette(query) {
       const isSel = renderIdx === paletteSelectedIndex;
       html += `
         <div class="palette-item ${isSel ? 'selected' : ''}" data-palette-index="${renderIdx}" role="option" aria-selected="${isSel}">
-          <span class="palette-item-icon">${item.icon || '•'}</span>
+          <span class="palette-item-icon" aria-hidden="true">${PALETTE_GLYPHS[item.category] || '·'}</span>
           <div class="palette-item-content">
             <div class="palette-item-title">${esc(item.title)}</div>
             <div class="palette-item-desc">${esc(item.desc)}</div>
@@ -4279,16 +4640,17 @@ function wizardNextStep() {
       msg.textContent = 'Both source and deploy repositories are required.';
       return;
     }
+    if (!$('#wiz-k8s-ns').value.trim()) {
+      msg.className = 'msg err';
+      msg.textContent = 'Kubernetes namespace is required. Discovery uses it to find ingress hosts.';
+      return;
+    }
     wizardCurrentStep = 3;
     updateWizardUI();
     return;
   }
 
   if (wizardCurrentStep === 3) {
-    // If user clicks next without discovery, pre-populate default stages
-    if (!wizardDiscoveredData) {
-      $('#wiz-discovered-envs').value = 'DEV, TST, UAT';
-    }
     wizardCurrentStep = 4;
     updateWizardUI();
     return;
@@ -4321,7 +4683,7 @@ async function runWizardDiscovery() {
   const source_repo = $('#wiz-source-repo').value.trim();
   const deploy_repo = $('#wiz-deploy-repo').value.trim();
   const pattern = $('#wiz-manifest-pat').value.trim() || '_env/{env}.yaml';
-  const k8s_namespace = $('#wiz-k8s-ns').value.trim() || 'wt-os';
+  const k8s_namespace = $('#wiz-k8s-ns').value.trim();
 
   if (!source_repo || !deploy_repo) {
     statusEl.innerHTML = '<span class="pill pill-err">Source and deploy repositories must be configured in Step 2.</span>';
@@ -4329,7 +4691,7 @@ async function runWizardDiscovery() {
   }
 
   btn.disabled = true;
-  btn.textContent = '⏳ Querying GitHub & Kubernetes…';
+  btn.textContent = 'Querying GitHub and Kubernetes…';
   statusEl.innerHTML = '<div class="loading-state" style="padding:1rem 0;"><div class="spinner"></div><p class="muted small">Inspecting manifest paths, tags, and cluster ingress hosts…</p></div>';
 
   try {
@@ -4345,22 +4707,22 @@ async function runWizardDiscovery() {
 
     wizardDiscoveredData = res;
     btn.disabled = false;
-    btn.textContent = '✓ Discovery Complete (Run Again)';
+    btn.textContent = 'Run discovery again';
 
     const envs = (res.discovered_environments || []).map(e => e.toUpperCase());
     const ingress = res.discovered_ingress || {};
     const commits = res.recent_commits || [];
     const workloads = res.workload_images || {};
 
-    $('#wiz-discovered-envs').value = envs.length ? envs.join(', ') : 'DEV, TST, UAT';
+    if (envs.length) $('#wiz-discovered-envs').value = envs.join(', ');
 
     statusEl.innerHTML = `
       <div class="card card-ok" style="margin-top:1rem; padding:1rem;">
         <div style="font-weight:700; color:var(--ok); margin-bottom:0.25rem;">
-          ✓ Auto-Discovery Engine Successful
+          Discovery finished
         </div>
         <div class="muted small" style="margin-bottom:0.5rem;">
-          Detected <strong>${envs.length}</strong> environment manifest(s) and <strong>${Object.keys(ingress).length}</strong> live cluster ingress host(s).
+          Found <strong>${envs.length}</strong> environment manifest(s) and <strong>${Object.keys(ingress).length}</strong> live cluster ingress host(s).${envs.length ? '' : ' Enter the environments yourself in the next step.'}
         </div>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
           ${envs.map(e => `<span class="pill pill-run">Stage: ${esc(e)}</span>`).join(' ')}
@@ -4380,7 +4742,7 @@ async function runWizardDiscovery() {
           <td class="mono small">${esc(pattern.replace('{env}', env.toLowerCase()))}</td>
           <td>${imgCount > 0 ? `<span class="pill pill-ok">${imgCount} container service(s)</span>` : '<span class="pill pill-unknown">Template based</span>'}</td>
           <td>
-            ${hostList.length > 0 ? hostList.map(h => `<a href="https://${esc(h)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); display:block;" class="mono small">🔗 ${esc(h)}</a>`).join('') : '<span class="muted small">—</span>'}
+            ${hostList.length > 0 ? hostList.map(h => `<a href="https://${esc(h)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-text); display:block;" class="mono small">${esc(h)}</a>`).join('') : '<span class="muted small">—</span>'}
           </td>
         </tr>
       `;
@@ -4404,15 +4766,14 @@ async function runWizardDiscovery() {
 
   } catch (err) {
     btn.disabled = false;
-    btn.textContent = '⚡ Run Auto-Discovery Engine';
+    btn.textContent = 'Run discovery';
     statusEl.innerHTML = `
       <div class="card card-warn" style="margin-top:1rem; padding:1rem;">
         <div style="font-weight:600; color:var(--warn); margin-bottom:0.25rem;">Discovery Notice</div>
         <p class="muted small" style="margin:0 0 0.5rem 0;">${esc(err.message)}</p>
-        <p class="muted small" style="margin:0;">Default environments (DEV, TST, UAT) have been pre-populated so you can continue onboarding.</p>
+        <p class="muted small" style="margin:0;">You can continue and enter the environments yourself in the next step.</p>
       </div>
     `;
-    $('#wiz-discovered-envs').value = 'DEV, TST, UAT';
   }
 }
 
@@ -4423,7 +4784,7 @@ function prepareWizardSummary() {
   const deploy_repo = $('#wiz-deploy-repo').value.trim();
   const pattern = $('#wiz-manifest-pat').value.trim() || '_env/{env}.yaml';
   const credential_name = $('#wiz-cred-name').value.trim() || 'kube';
-  const k8s_namespace = $('#wiz-k8s-ns').value.trim() || 'wt-os';
+  const k8s_namespace = $('#wiz-k8s-ns').value.trim();
   const rawEnvs = $('#wiz-discovered-envs').value.trim();
   const environments = rawEnvs.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
 
@@ -4459,9 +4820,8 @@ document.addEventListener('submit', async (e) => {
     const deploy_repo = $('#wiz-deploy-repo').value.trim();
     const gitops_file_pattern = $('#wiz-manifest-pat').value.trim() || '_env/{env}.yaml';
     const credential_name = $('#wiz-cred-name').value.trim() || 'kube';
-    const k8s_namespace = $('#wiz-k8s-ns').value.trim() || 'wt-os';
-    const rawEnvs = $('#wiz-discovered-envs').value.trim();
-    const environments = rawEnvs ? rawEnvs.split(',').map(s => s.trim().toUpperCase()).filter(Boolean) : ['DEV', 'TST', 'UAT'];
+    const k8s_namespace = $('#wiz-k8s-ns').value.trim();
+    const environments = $('#wiz-discovered-envs').value.split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
     const is_active = $('#wiz-activate-now')?.checked ?? true;
 
     try {
@@ -4481,7 +4841,7 @@ document.addEventListener('submit', async (e) => {
       });
 
       msg.className = 'msg ok';
-      msg.textContent = `Application "${app_name}" onboarded and activated successfully!`;
+      msg.textContent = `Application "${app_name}" onboarded and activated. Set its deploy workflow under Settings, Edit configuration to enable releases.`;
       setTimeout(() => {
         closeAppWizard();
         render('applications');
@@ -4498,163 +4858,186 @@ document.addEventListener('submit', async (e) => {
 let currentDeployVersions = [];
 let deploymentStepperTimer = null;
 
-async function openDeployModal(appName, prefillEnv, prefillCustomer) {
+function fillEnvironmentSelect(select, environments, preferred) {
+  const envs = (environments || []).map((e) => String(e).toUpperCase());
+  select.innerHTML = envs.length
+    ? envs.map((env) => `<option value="${esc(env)}">${esc(env)}</option>`).join('')
+    : '<option value="">No environments configured</option>';
+  select.disabled = !envs.length;
+  if (preferred && envs.includes(String(preferred).toUpperCase())) select.value = String(preferred).toUpperCase();
+  return envs;
+}
+
+async function openDeployModal(appName, prefillEnv, prefillCustomer, requestedMode) {
   const modal = $('#deploy-modal');
-  const title = $('#deploy-modal-title');
-  const appInput = $('#deploy-app-name');
   const verSelect = $('#deploy-version');
   const envSelect = $('#deploy-environment');
   const custSelect = $('#deploy-customer-select');
   const custInput = $('#deploy-customer');
+  const submitBtn = $('#deploy-modal-submit-btn');
   const msg = $('#deploy-modal-msg');
-
-  if (!modal || !verSelect) return;
-
-  appInput.value = appName;
-  title.textContent = `Deploy ${appName}`;
-  msg.style.display = 'none';
-  verSelect.innerHTML = '<option value="">Loading versions…</option>';
-  verSelect.disabled = true;
-  modal.hidden = false;
-
-  if (prefillEnv && envSelect) {
-    envSelect.value = prefillEnv.toUpperCase();
-  }
-  if (custInput) {
-    custInput.value = prefillCustomer || '';
-  }
-
-  let appDetail = null;
-  try {
-    const [curRes, histRes, appRes] = await Promise.all([
-      api(`/api/releases/${encodeURIComponent(appName)}/versions/current`),
-      api(`/api/releases/${encodeURIComponent(appName)}/versions`),
-      api(`/api/release-applications/${encodeURIComponent(appName)}`).catch(() => null),
-    ]);
-
-    appDetail = appRes;
-    currentDeployVersions = (histRes && histRes.versions) || [];
-    const curVer = (curRes && curRes.current_version) || '1.0.0';
-    const nextVers = (curRes && curRes.next_versions) || {};
-
-    let optionsHtml = '';
-    // Next version bumps
-    if (nextVers.patch) {
-      optionsHtml += `<option value="${esc(nextVers.patch)}" selected>v${esc(nextVers.patch)} (Next Patch Bump - Recommended)</option>`;
-    }
-    if (nextVers.minor) {
-      optionsHtml += `<option value="${esc(nextVers.minor)}">v${esc(nextVers.minor)} (Next Minor Bump - Feature)</option>`;
-    }
-    if (nextVers.major) {
-      optionsHtml += `<option value="${esc(nextVers.major)}">v${esc(nextVers.major)} (Next Major Bump - Breaking)</option>`;
-    }
-    // Current authoritative version
-    optionsHtml += `<option value="${esc(curVer)}">v${esc(curVer)} (Current Authoritative Version)</option>`;
-
-    // Existing historical immutable versions
-    currentDeployVersions.forEach((v) => {
-      if (v.version !== curVer && v.version !== nextVers.patch) {
-        optionsHtml += `<option value="${esc(v.version)}">v${esc(v.version)} (${esc(v.change_type || 'PATCH')})</option>`;
-      }
-    });
-
-    verSelect.innerHTML = optionsHtml;
-    verSelect.disabled = false;
-    updateDeployPreview();
-  } catch (err) {
-    verSelect.innerHTML = `<option value="1.5.3">v1.5.3 (Default)</option>`;
-    verSelect.disabled = false;
-    updateDeployPreview();
-  }
-
-  // Populate dynamic customers list for the current environment
-  const updateCustomerDropdown = () => {
-    if (!custSelect) return;
-    const curEnv = (envSelect ? envSelect.value : 'DEV').toUpperCase();
-    const envCustMap = (appDetail && appDetail.environment_customers) || {
-      'DEV': ['dev2', 'dev3'],
-      'UAT': ['qa', 'demo'],
-      'TST': []
-    };
-    const custs = envCustMap[curEnv] || [];
-    let cOpts = '<option value="">Default Environment Application</option>';
-    custs.forEach(c => {
-      const isSel = (prefillCustomer && prefillCustomer.toLowerCase() === c.toLowerCase()) ? 'selected' : '';
-      cOpts += `<option value="${esc(c)}" ${isSel}>${esc(c)} (Customer Tenant)</option>`;
-    });
-    custSelect.innerHTML = cOpts;
-    if (prefillCustomer && custs.includes(prefillCustomer)) {
-      custSelect.value = prefillCustomer;
-    }
+  const showError = (text) => {
+    msg.className = 'msg err';
+    msg.textContent = text;
+    msg.style.display = 'block';
   };
 
+  $('#deploy-app-name').value = appName;
+  $('#deploy-modal-title').textContent = `Deploy ${appName}`;
+  submitBtn.textContent = '> Dispatch Deployment';
+  msg.style.display = 'none';
+  verSelect.innerHTML = '<option value="">Loading registered versions…</option>';
+  verSelect.disabled = true;
+  verSelect.required = false;
+  envSelect.innerHTML = '<option value="">Loading environments…</option>';
+  envSelect.disabled = true;
+  submitBtn.disabled = true;
+  $('#deploy-version-group').hidden = false;
+  $('#deploy-artifact-preview').hidden = false;
+  $('#deploy-release-fields').hidden = true;
+  custInput.value = prefillCustomer || '';
+  currentDeployVersions = [];
+  updateDeployPreview();
+  modal.hidden = false;
+
+  let appDetail = null;
+  let loadFailed = false;
+  try {
+    appDetail = await api(`/api/release-applications/${encodeURIComponent(appName)}`);
+  } catch (err) {
+    loadFailed = true;
+    showError(`Application settings could not be loaded: ${err.message}`);
+  }
+  const appMode = (appDetail && appDetail.deploy_mode) || 'unconfigured';
+  const wantsRelease = requestedMode === 'release' || (!requestedMode && appMode === 'source_release');
+  let mode = 'existing_version';
+  if (wantsRelease) mode = 'source_release';
+  const supported = wantsRelease ? canReleaseFromSource(appMode) : canDeployVersion(appMode);
+  if (!supported) mode = 'unconfigured';
+  modal.dataset.mode = mode;
+  const envs = fillEnvironmentSelect(envSelect, appDetail && appDetail.environments, prefillEnv);
+
+  const updateCustomerDropdown = () => {
+    const custs = ((appDetail && appDetail.environment_customers) || {})[envSelect.value] || [];
+    custSelect.innerHTML = '<option value="">Environment default (no overlay)</option>'
+      + custs.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    if (prefillCustomer && custs.includes(prefillCustomer)) custSelect.value = prefillCustomer;
+  };
   updateCustomerDropdown();
-  if (envSelect) {
-    envSelect.onchange = updateCustomerDropdown;
+  envSelect.onchange = updateCustomerDropdown;
+  custSelect.onchange = () => {
+    custInput.value = custSelect.value;
+  };
+
+  if (mode === 'source_release') {
+    $('#deploy-modal-title').textContent = `Release ${appName} from source`;
+    submitBtn.textContent = '> Dispatch Release';
+    $('#deploy-version-group').hidden = true;
+    $('#deploy-artifact-preview').hidden = true;
+    $('#deploy-release-fields').hidden = false;
+    verSelect.innerHTML = '';
+    $('#deploy-release-note').textContent = `${appDetail.deploy_workflow} builds this application from source and the workflow registers the new version; no version is chosen here.`;
+    submitBtn.disabled = !envs.length;
+    return;
   }
-  if (custSelect && custInput) {
-    custSelect.onchange = () => {
-      if (custSelect.value) {
-        custInput.value = custSelect.value;
-      }
-    };
+  if (mode !== 'existing_version') {
+    $('#deploy-version-group').hidden = true;
+    $('#deploy-artifact-preview').hidden = true;
+    verSelect.innerHTML = '';
+    if (!loadFailed) {
+      showError(appMode === 'unconfigured'
+        ? `${DEPLOY_MODE_NOTE.unconfigured} Set the deploy workflow, ref and inputs under Applications, Settings, Edit configuration.`
+        : `This action is not available. ${DEPLOY_MODE_NOTE[appMode]}`);
+    }
+    return;
   }
+
+  try {
+    const histRes = await api(`/api/releases/${encodeURIComponent(appName)}/versions`);
+    currentDeployVersions = (histRes && histRes.versions) || [];
+  } catch (err) {
+    showError(`Registered versions could not be loaded: ${err.message}`);
+  }
+  verSelect.innerHTML = currentDeployVersions.length
+    ? currentDeployVersions.map((v, idx) => `<option value="${esc(v.version)}">v${esc(v.version)}${idx === 0 ? ' (latest)' : ''}${v.change_type ? ` ${esc(v.change_type)}` : ''}</option>`).join('')
+    : '<option value="">No registered versions</option>';
+  verSelect.disabled = !currentDeployVersions.length;
+  verSelect.required = true;
+  submitBtn.disabled = !(currentDeployVersions.length && envs.length);
+  updateDeployPreview();
 }
 
 function updateDeployPreview() {
-  const verSelect = $('#deploy-version');
-  const appInput = $('#deploy-app-name');
-  const imgEl = $('#deploy-preview-image');
-  const digEl = $('#deploy-preview-digest');
-  if (!verSelect || !imgEl) return;
-
-  const selVer = verSelect.value;
-  const appName = appInput ? appInput.value : 'app';
-  const found = currentDeployVersions.find((v) => v.version === selVer);
-
-  if (found && found.image) {
-    imgEl.textContent = found.image;
-    digEl.textContent = found.image_digest || (found.commit_sha ? `git: ${found.commit_sha.slice(0, 7)}` : 'sha256: verified immutable');
+  const list = $('#deploy-artifact-list');
+  const badge = $('#deploy-artifact-badge');
+  if (!list || !badge) return;
+  const found = currentDeployVersions.find((v) => v.version === $('#deploy-version').value);
+  const artifacts = (found && found.artifacts) || [];
+  if (!found) {
+    badge.className = 'pill pill-unknown';
+    badge.textContent = 'no version selected';
+    list.innerHTML = '<p class="muted small">Select a registered version to see the images it contains.</p>';
+  } else if (artifacts.length) {
+    badge.className = 'pill pill-ok';
+    badge.textContent = `${artifacts.length} service${artifacts.length === 1 ? '' : 's'}`;
+    list.innerHTML = artifacts.map((a) => `
+      <div class="deploy-artifact-row">
+        <span class="mono">${esc(a.service)}</span>
+        <span class="mono small config-truncate" title="${esc(a.image)}">${esc((a.image || '').split('/').pop())}</span>
+        <span class="mono small muted" title="${esc(a.image_digest)}">${esc((a.image_digest || '').slice(0, 19))}</span>
+      </div>
+    `).join('');
+  } else if (found.image) {
+    badge.className = 'pill pill-warn';
+    badge.textContent = 'single image record';
+    list.innerHTML = `
+      <div class="deploy-artifact-row">
+        <span class="mono">image</span>
+        <span class="mono small config-truncate" title="${esc(found.image)}">${esc(found.image.split('/').pop())}</span>
+        <span class="mono small muted" title="${esc(found.image_digest || '')}">${found.image_digest ? esc(found.image_digest.slice(0, 19)) : 'no digest recorded'}</span>
+      </div>
+    `;
   } else {
-    imgEl.textContent = `ghcr.io/winfosolutions/${appName}:${selVer || 'latest'}`;
-    digEl.textContent = 'sha256: immutable build tag';
+    badge.className = 'pill pill-warn';
+    badge.textContent = 'no artifacts linked';
+    list.innerHTML = '<p class="muted small">No build artifacts are linked to this version, so there is nothing verified to deploy.</p>';
   }
 }
 
 async function openRollbackModal(appName) {
   const modal = $('#rollback-modal');
-  const title = $('#rollback-modal-title');
-  const appInput = $('#rollback-app-name');
   const verSelect = $('#rollback-target-version');
+  const envSelect = $('#rollback-environment');
+  const submitBtn = $('#rollback-modal-submit-btn');
   const msg = $('#rollback-modal-msg');
 
-  if (!modal || !verSelect) return;
-
-  appInput.value = appName;
-  title.textContent = `Rollback ${appName}`;
+  $('#rollback-app-name').value = appName;
+  $('#rollback-modal-title').textContent = `Rollback ${appName}`;
   msg.style.display = 'none';
   verSelect.innerHTML = '<option value="">Loading prior versions…</option>';
   verSelect.disabled = true;
+  envSelect.innerHTML = '<option value="">Loading environments…</option>';
+  envSelect.disabled = true;
+  submitBtn.disabled = true;
   modal.hidden = false;
 
   try {
-    const histRes = await api(`/api/releases/${encodeURIComponent(appName)}/versions`);
-    const versions = (histRes && histRes.versions) || [];
-
-    if (versions.length === 0) {
-      verSelect.innerHTML = '<option value="">No previous releases available</option>';
-      verSelect.disabled = true;
+    const appRes = await api(`/api/release-applications/${encodeURIComponent(appName)}`);
+    const envs = fillEnvironmentSelect(envSelect, appRes && appRes.environments);
+    if (!canDeployVersion(appRes.deploy_mode)) {
+      verSelect.innerHTML = '';
+      msg.className = 'msg err';
+      msg.textContent = `Rollback is not available. ${DEPLOY_MODE_NOTE[appRes.deploy_mode] || DEPLOY_MODE_NOTE.unconfigured}`;
+      msg.style.display = 'block';
       return;
     }
-
-    let optionsHtml = '';
-    versions.forEach((v, idx) => {
-      const isPrior = idx === 1 ? ' (Previous Stable)' : '';
-      optionsHtml += `<option value="${esc(v.version)}">v${esc(v.version)}${isPrior} · ${esc(v.change_type || 'PATCH')} · ${when(v.created_at)}</option>`;
-    });
-
-    verSelect.innerHTML = optionsHtml;
-    verSelect.disabled = false;
+    const histRes = await api(`/api/releases/${encodeURIComponent(appName)}/versions`);
+    const versions = (histRes && histRes.versions) || [];
+    verSelect.innerHTML = versions.length
+      ? versions.map((v, idx) => `<option value="${esc(v.version)}">v${esc(v.version)}${idx === 1 ? ' (previous)' : ''} ${esc(v.change_type || '')} ${when(v.created_at)}</option>`).join('')
+      : '<option value="">No registered versions</option>';
+    verSelect.disabled = !versions.length;
+    submitBtn.disabled = !(versions.length && envs.length);
   } catch (err) {
     msg.className = 'msg err';
     msg.textContent = `Failed to load versions: ${err.message}`;
@@ -4698,12 +5081,12 @@ function startDeploymentStepper(deploymentId, appName, environment, version, act
 
   if (!modal) return;
 
-  const actionName = actionType === 'promote' ? 'Promotion' : actionType === 'rollback' ? 'Rollback' : 'Deployment';
+  const actionName = actionType === 'promote' ? 'Promotion' : actionType === 'rollback' ? 'Rollback' : actionType === 'release' ? 'Release' : 'Deployment';
   title.textContent = `${actionName}: ${appName} → ${environment}`;
-  subtitle.textContent = `Artifact v${version} · Authoritative GHA GitOps Execution`;
+  subtitle.textContent = version ? `Registered version v${version}` : 'The workflow registers the new version when it runs';
   if (depIdEl) depIdEl.textContent = `ID: ${deploymentId}`;
   if (dot) dot.className = 'status-pulse-dot';
-  if (logsEl) logsEl.textContent = `[${new Date().toLocaleTimeString()}] Initializing ${actionName.toLowerCase()} execution stream for ${appName} v${version} (${environment})...\n`;
+  if (logsEl) logsEl.textContent = `[${new Date().toLocaleTimeString()}] Waiting for ${actionName.toLowerCase()} of ${appName}${version ? ` v${version}` : ''} to ${environment}...\n`;
   const propCard = $('#stepper-propagate-card');
   if (propCard) propCard.hidden = true;
 
@@ -4721,19 +5104,20 @@ function startDeploymentStepper(deploymentId, appName, environment, version, act
         logsEl.scrollTop = logsEl.scrollHeight;
       }
 
+      const shownVersion = dep.version || version;
       if (dot) {
         if (dep.status === 'completed') {
           dot.className = 'status-pulse-dot ok';
-          title.textContent = `✓ ${actionName} Complete: ${appName} (${environment})`;
+          title.textContent = `${actionName} complete: ${appName} (${environment})`;
           // Show propagation prompt if completed successfully
-          if (propCard) {
+          if (propCard && shownVersion) {
             const cust = dep.customer || '';
             const descEl = $('#stepper-propagate-desc');
             const propBtn = $('#btn-propagate-next-cust');
             if (descEl) {
               descEl.textContent = cust
-                ? `Version v${version} was deployed for customer '${cust}'. Would you like to deploy v${version} to other ${environment} customers?`
-                : `Version v${version} was deployed to ${environment}. Would you like to deploy to specific customer overlays?`;
+                ? `Version v${shownVersion} was deployed for customer '${cust}'. Would you like to deploy v${shownVersion} to other ${environment} customers?`
+                : `Version v${shownVersion} was deployed to ${environment}. Would you like to deploy to specific customer overlays?`;
             }
             if (propBtn) {
               propBtn.onclick = () => {
@@ -4741,7 +5125,7 @@ function startDeploymentStepper(deploymentId, appName, environment, version, act
                 openDeployModal(appName, environment);
                 setTimeout(() => {
                   const vSel = $('#deploy-version');
-                  if (vSel) vSel.value = version;
+                  if (vSel) vSel.value = shownVersion;
                 }, 200);
               };
             }
@@ -4749,7 +5133,7 @@ function startDeploymentStepper(deploymentId, appName, environment, version, act
           }
         } else if (dep.status === 'failed') {
           dot.className = 'status-pulse-dot err';
-          title.textContent = `⛔ ${actionName} Failed: ${appName} (${environment})`;
+          title.textContent = `${actionName} failed: ${appName} (${environment})`;
         } else {
           dot.className = 'status-pulse-dot';
         }
@@ -4794,7 +5178,7 @@ function renderStepperSteps(steps) {
 
     let iconText = `${idx + 1}`;
     if (isCompleted) iconText = '✓';
-    else if (isInProgress) iconText = '⏳';
+    else if (isInProgress) iconText = '…';
     else if (isFailed) iconText = '✕';
 
     return `

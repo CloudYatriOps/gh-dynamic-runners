@@ -403,6 +403,41 @@ MIGRATIONS: List[tuple] = [
     SET environment_customers = '{"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}'::jsonb
     WHERE app_name = 'winfotest2.0' AND (environment_customers IS NULL OR environment_customers = '{}'::jsonb);
     """),
+    (17, "per-service release artifacts for multi-service releases", """
+    CREATE TABLE IF NOT EXISTS release_artifacts (
+        id           BIGSERIAL PRIMARY KEY,
+        app_name     TEXT NOT NULL,
+        version      TEXT NOT NULL,
+        service      TEXT NOT NULL,
+        image        TEXT NOT NULL,
+        image_digest TEXT NOT NULL,
+        created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (app_name, version, service)
+    );
+    CREATE INDEX IF NOT EXISTS release_artifacts_version_idx ON release_artifacts (app_name, version);
+    """),
+    (18, "per-application deploy workflow dispatch config; remove fabricated overlay and namespace defaults", """
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS deploy_workflow TEXT NOT NULL DEFAULT '';
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS deploy_ref TEXT NOT NULL DEFAULT '';
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS deploy_inputs JSONB NOT NULL DEFAULT '{}'::jsonb;
+    ALTER TABLE release_applications ALTER COLUMN environment_customers SET DEFAULT '{}'::jsonb;
+    ALTER TABLE release_applications ALTER COLUMN k8s_namespace SET DEFAULT '';
+    UPDATE release_applications
+    SET deploy_workflow = 'winfotest-deploy-dev.yaml',
+        deploy_ref = 'Dev2_Master',
+        deploy_inputs = '{"deploy_env": "{target}", "source_ref": "{source_ref}", "service": "{service}", "change_type": "{change_type}"}'::jsonb
+    WHERE app_name = 'winfotest2.0' AND deploy_workflow = '';
+    """),
+    (19, "winfotest2.0 dispatch passes the registered version and deployment id to the Dev2 workflow", """
+    UPDATE release_applications
+    SET deploy_inputs = '{"deploy_env": "{target}", "version": "{version}", "deployment_id": "{deployment_id}", "source_ref": "{source_ref}", "service": "{service}", "change_type": "{change_type}"}'::jsonb
+    WHERE app_name = 'winfotest2.0' AND deploy_workflow = 'winfotest-deploy-dev.yaml'
+      AND deploy_inputs = '{"deploy_env": "{target}", "source_ref": "{source_ref}", "service": "{service}", "change_type": "{change_type}"}'::jsonb;
+    """),
+    (20, "record the source ref a release version was built from", """
+    ALTER TABLE release_versions ADD COLUMN IF NOT EXISTS source_ref TEXT NOT NULL DEFAULT '';
+    """),
 ]
 
 
@@ -436,6 +471,7 @@ def migrate() -> Dict[str, object]:
     """Apply pending migrations. Idempotent and additive only."""
     applied = []
     with pool().connection() as conn:
+        conn.row_factory = dict_row
         with conn.cursor() as cur:
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -446,7 +482,7 @@ def migrate() -> Dict[str, object]:
             """)
             conn.commit()
             cur.execute("SELECT version FROM schema_migrations")
-            done = {row[0] for row in cur.fetchall()}
+            done = {row["version"] for row in cur.fetchall()}
             for version, description, ddl in MIGRATIONS:
                 if version in done:
                     continue
@@ -1357,6 +1393,20 @@ def delete_runner_profile(name: str) -> bool:
 # --------------------------------------------------------------------------
 
 
+def _release_app_row(r) -> Dict:
+    row = dict(r)
+    for key, empty in (("environments", []), ("environment_customers", {}), ("deploy_inputs", {})):
+        value = row.get(key)
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except Exception:
+                value = empty
+        row[key] = value or empty
+    row["is_active"] = bool(row.get("is_active", True))
+    return row
+
+
 def list_release_applications(active_only: bool = False) -> List[Dict]:
     if not available():
         return []
@@ -1365,6 +1415,7 @@ def list_release_applications(active_only: bool = False) -> List[Dict]:
             query = """
                 SELECT id, app_name, display_name, source_repo, deploy_repo,
                        environments, environment_customers, k8s_namespace, credential_name, gitops_file_pattern,
+                       deploy_workflow, deploy_ref, deploy_inputs,
                        is_active, created_at, updated_at
                 FROM release_applications
             """
@@ -1372,23 +1423,7 @@ def list_release_applications(active_only: bool = False) -> List[Dict]:
                 query += " WHERE is_active = true"
             query += " ORDER BY id ASC"
             cur.execute(query)
-            rows = []
-            for r in cur.fetchall():
-                row = dict(r)
-                if isinstance(row.get("environments"), str):
-                    try:
-                        row["environments"] = json.loads(row["environments"])
-                    except Exception:
-                        row["environments"] = ["DEV", "TST", "UAT"]
-                if isinstance(row.get("environment_customers"), str):
-                    try:
-                        row["environment_customers"] = json.loads(row["environment_customers"])
-                    except Exception:
-                        row["environment_customers"] = {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
-                elif not row.get("environment_customers"):
-                    row["environment_customers"] = {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
-                row["is_active"] = bool(row.get("is_active", True))
-                rows.append(row)
+            rows = [_release_app_row(r) for r in cur.fetchall()]
             return rows
     except Exception:
         logger.exception("list_release_applications_failed", extra={"component": "database"})
@@ -1403,6 +1438,7 @@ def get_release_application(app_name: str) -> Optional[Dict]:
             cur.execute("""
                 SELECT id, app_name, display_name, source_repo, deploy_repo,
                        environments, environment_customers, k8s_namespace, credential_name, gitops_file_pattern,
+                       deploy_workflow, deploy_ref, deploy_inputs,
                        is_active, created_at, updated_at
                 FROM release_applications
                 WHERE app_name = %s
@@ -1410,21 +1446,7 @@ def get_release_application(app_name: str) -> Optional[Dict]:
             r = cur.fetchone()
             if not r:
                 return None
-            row = dict(r)
-            if isinstance(row.get("environments"), str):
-                try:
-                    row["environments"] = json.loads(row["environments"])
-                except Exception:
-                    row["environments"] = ["DEV", "TST", "UAT"]
-            if isinstance(row.get("environment_customers"), str):
-                try:
-                    row["environment_customers"] = json.loads(row["environment_customers"])
-                except Exception:
-                    row["environment_customers"] = {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
-            elif not row.get("environment_customers"):
-                row["environment_customers"] = {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
-            row["is_active"] = bool(row.get("is_active", True))
-            return row
+            return _release_app_row(r)
     except Exception:
         logger.exception("get_release_application_failed", extra={"component": "database"})
         return None
@@ -1436,25 +1458,29 @@ def upsert_release_application(
     deploy_repo: str,
     environments: Optional[List[str]] = None,
     display_name: str = "",
-    k8s_namespace: str = "wt-os",
+    k8s_namespace: str = "",
     credential_name: str = "kube",
     gitops_file_pattern: str = "_env/{env}.yaml",
     is_active: bool = True,
     environment_customers: Optional[Dict[str, List[str]]] = None,
+    deploy_workflow: str = "",
+    deploy_ref: str = "",
+    deploy_inputs: Optional[Dict[str, str]] = None,
 ) -> None:
     if not available() or not app_name:
         return
-    envs = environments or ["DEV", "TST", "UAT"]
-    env_custs = environment_customers if environment_customers is not None else {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}
+    envs = environments or []
+    env_custs = environment_customers or {}
     with cursor(commit=True) as cur:
         cur.execute(
             """
             INSERT INTO release_applications (
                 app_name, display_name, source_repo, deploy_repo,
                 environments, environment_customers, k8s_namespace, credential_name, gitops_file_pattern,
+                deploy_workflow, deploy_ref, deploy_inputs,
                 is_active, updated_at
             )
-            VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, now())
+            VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s, now())
             ON CONFLICT (app_name) DO UPDATE SET
                 display_name = EXCLUDED.display_name,
                 source_repo = EXCLUDED.source_repo,
@@ -1464,14 +1490,25 @@ def upsert_release_application(
                 k8s_namespace = EXCLUDED.k8s_namespace,
                 credential_name = EXCLUDED.credential_name,
                 gitops_file_pattern = EXCLUDED.gitops_file_pattern,
+                deploy_workflow = EXCLUDED.deploy_workflow,
+                deploy_ref = EXCLUDED.deploy_ref,
+                deploy_inputs = EXCLUDED.deploy_inputs,
                 is_active = EXCLUDED.is_active,
                 updated_at = now()
             """,
             (
                 app_name, display_name or app_name, source_repo, deploy_repo,
                 json.dumps(envs), json.dumps(env_custs), k8s_namespace, credential_name,
-                gitops_file_pattern, is_active,
+                gitops_file_pattern, deploy_workflow, deploy_ref, json.dumps(deploy_inputs or {}), is_active,
             ),
+        )
+
+
+def set_environment_customers(app_name: str, environment_customers: Dict[str, List[str]]) -> None:
+    with cursor(commit=True) as cur:
+        cur.execute(
+            "UPDATE release_applications SET environment_customers = %s::jsonb, updated_at = now() WHERE app_name = %s",
+            (json.dumps(environment_customers), app_name),
         )
 
 
@@ -1497,14 +1534,18 @@ def get_current_release_version(app_name: str) -> Optional[Dict]:
                 SELECT id, app_name, version, major, minor, patch, change_type,
                        commit_sha, source_repo, deploy_repo, pr_number, pr_title,
                        author, release_summary, image, image_digest, previous_version,
-                       classification_source, created_at
+                       classification_source, source_ref, created_at
                 FROM release_versions
                 WHERE app_name = %s
                 ORDER BY major DESC, minor DESC, patch DESC, id DESC
                 LIMIT 1
             """, (app_name,))
             r = cur.fetchone()
-            return dict(r) if r else None
+            if not r:
+                return None
+            rec = dict(r)
+            rec["artifacts"] = get_release_artifacts(app_name, rec["version"])
+            return rec
     except Exception:
         logger.exception("get_current_release_version_failed", extra={"component": "database"})
         return None
@@ -1520,13 +1561,16 @@ def get_version_history(app_name: str, limit: int = 50) -> List[Dict]:
                 SELECT id, app_name, version, major, minor, patch, change_type,
                        commit_sha, source_repo, deploy_repo, pr_number, pr_title,
                        author, release_summary, image, image_digest, previous_version,
-                       classification_source, created_at
+                       classification_source, source_ref, created_at
                 FROM release_versions
                 WHERE app_name = %s
                 ORDER BY major DESC, minor DESC, patch DESC, id DESC
                 LIMIT %s
             """, (app_name, limit))
-            return [dict(r) for r in cur.fetchall()]
+            versions = [dict(r) for r in cur.fetchall()]
+            for v in versions:
+                v["artifacts"] = get_release_artifacts(app_name, v["version"])
+            return versions
     except Exception:
         logger.exception("get_version_history_failed", extra={"component": "database"})
         return []
@@ -1543,16 +1587,57 @@ def get_version_by_name(app_name: str, version: str) -> Optional[Dict]:
                 SELECT id, app_name, version, major, minor, patch, change_type,
                        commit_sha, source_repo, deploy_repo, pr_number, pr_title,
                        author, release_summary, image, image_digest, previous_version,
-                       classification_source, created_at
+                       classification_source, source_ref, created_at
                 FROM release_versions
                 WHERE app_name = %s AND (version = %s OR version = %s)
                 LIMIT 1
             """, (app_name, v, f"v{v}"))
             r = cur.fetchone()
-            return dict(r) if r else None
+            if not r:
+                return None
+            rec = dict(r)
+            rec["artifacts"] = get_release_artifacts(app_name, rec["version"])
+            return rec
     except Exception:
         logger.exception("get_version_by_name_failed", extra={"component": "database"})
         return None
+
+
+def get_release_artifacts(app_name: str, version: str) -> List[Dict]:
+    """Fetch every per-service artifact (image + digest) recorded for one release version."""
+    if not available() or not app_name or not version:
+        return []
+    v = version.lstrip("v")
+    try:
+        with cursor() as cur:
+            cur.execute("""
+                SELECT service, image, image_digest, created_at, updated_at
+                FROM release_artifacts
+                WHERE app_name = %s AND version = %s
+                ORDER BY service
+            """, (app_name, v))
+            return [dict(r) for r in cur.fetchall()]
+    except Exception:
+        logger.exception("get_release_artifacts_failed", extra={"component": "database"})
+        return []
+
+
+def record_release_artifact(app_name: str, version: str, service: str, image: str, image_digest: str) -> Dict:
+    """Upsert one service's immutable artifact identity onto an already-registered release version."""
+    if not available():
+        raise RuntimeError("Database not available")
+    v = version.lstrip("v")
+    with cursor(commit=True) as cur:
+        cur.execute("""
+            INSERT INTO release_artifacts (app_name, version, service, image, image_digest, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, now(), now())
+            ON CONFLICT (app_name, version, service) DO UPDATE SET
+                image = EXCLUDED.image,
+                image_digest = EXCLUDED.image_digest,
+                updated_at = now()
+            RETURNING service, image, image_digest, created_at, updated_at
+        """, (app_name, v, service, image, image_digest))
+        return dict(cur.fetchone())
 
 
 def register_release_version(
@@ -1569,6 +1654,7 @@ def register_release_version(
     image_digest: str = "",
     explicit_version: Optional[str] = None,
     classification_source: str = "conventional_commit",
+    source_ref: str = "",
 ) -> Dict:
     """Calculate and register the next authoritative semantic version or store explicit version."""
     if not available():
@@ -1585,7 +1671,7 @@ def register_release_version(
             SELECT id, app_name, version, major, minor, patch, change_type,
                    commit_sha, source_repo, deploy_repo, pr_number, pr_title,
                    author, release_summary, image, image_digest, previous_version,
-                   classification_source, created_at
+                   classification_source, source_ref, created_at
             FROM release_versions
             WHERE app_name = %s
             ORDER BY major DESC, minor DESC, patch DESC, id DESC
@@ -1629,9 +1715,9 @@ def register_release_version(
                 app_name, version, major, minor, patch, change_type,
                 commit_sha, source_repo, deploy_repo, pr_number, pr_title,
                 author, release_summary, image, image_digest, previous_version,
-                classification_source, created_at
+                classification_source, source_ref, created_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
             ON CONFLICT (app_name, version) DO UPDATE SET
                 commit_sha = EXCLUDED.commit_sha,
                 pr_number = EXCLUDED.pr_number,
@@ -1644,12 +1730,12 @@ def register_release_version(
             RETURNING id, app_name, version, major, minor, patch, change_type,
                       commit_sha, source_repo, deploy_repo, pr_number, pr_title,
                       author, release_summary, image, image_digest, previous_version,
-                      classification_source, created_at
+                      classification_source, source_ref, created_at
         """, (
             app_name, new_v_str, new_major, new_minor, new_patch, c_type,
             commit_sha, source_repo, deploy_repo, pr_number, pr_title,
             author, release_summary, image, image_digest, prev_v_str,
-            classification_source
+            classification_source, source_ref
         ))
         row = cur.fetchone()
         return dict(row)
@@ -1793,6 +1879,14 @@ def update_deployment_step(
         ))
         row = cur.fetchone()
         return dict(row) if row else None
+
+
+def set_deployment_version(deployment_id: str, version: str) -> None:
+    with cursor(commit=True) as cur:
+        cur.execute(
+            "UPDATE release_deployments SET version = %s WHERE deployment_id = %s AND version = ''",
+            (version, deployment_id),
+        )
 
 
 def list_deployments(app_name: Optional[str] = None, limit: int = 50) -> List[Dict]:

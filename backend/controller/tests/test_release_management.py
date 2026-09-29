@@ -69,6 +69,25 @@ def test_release_management_unconfigured_by_default():
         assert overview["integrations"]["argocd"]["state"] == IntegrationState.NOT_CONFIGURED.value
 
 
+def test_standby_overview_reports_unknown_state_not_invented_health(monkeypatch):
+    from app import database
+    monkeypatch.setattr(database, "available", lambda: True)
+    monkeypatch.setattr(database, "list_release_applications", lambda active_only=False: [
+        {"app_name": "svc-a", "source_repo": "org/svc-a", "environments": ["DEV", "PROD"], "environment_customers": None},
+    ])
+    monkeypatch.setattr(database, "get_current_release_version", lambda name: None)
+    with patch.dict(os.environ, {"KARGO_ENABLED": "false", "ARGOCD_ENABLED": "false", "K8S_ENABLED": "false"}, clear=False):
+        overview = CompositeReleaseProvider(ReleaseConfig.from_env()).get_overview()
+
+    app = overview["applications"][0]
+    assert app["latest_version"] == ""
+    assert app["environment_customers"] == {}
+    assert {s["state"] for s in app["stages"]} == {"unknown"}
+    assert all(s["version"] == "" and s["behind_count"] is None for s in app["stages"])
+    assert overview["summary"]["healthy"] == 0
+    assert "unknown" in overview["message"]
+
+
 def test_api_releases_overview_unconfigured(client):
     """GET /api/releases/overview returns 200 with zero fake data when unconfigured."""
     with patch.dict(os.environ, {"KARGO_ENABLED": "false", "ARGOCD_ENABLED": "false"}, clear=False):
@@ -478,3 +497,50 @@ def test_timeline_grouping_clusters_service_updates():
 
 
 
+
+
+def test_database_application_without_namespace_or_overlays_is_not_probed_or_padded(tmp_path, monkeypatch):
+    from app import database
+
+    kubeconfig_file = tmp_path / "kubeconfig"
+    kubeconfig_file.write_text("clusters:\n- cluster:\n    server: https://10.0.0.1:6443\n  name: k8s-test\n")
+    probed = []
+    monkeypatch.setattr(database, "available", lambda: True)
+    monkeypatch.setattr(database, "list_release_applications", lambda active_only=False: [
+        {"app_name": "svc", "source_repo": "acme/svc", "deploy_repo": "acme/svc-deploy", "environments": ["DEV"],
+         "environment_customers": {}, "k8s_namespace": "", "credential_name": "kube", "gitops_file_pattern": "_env/{env}.yaml"},
+    ])
+    monkeypatch.setattr(KubernetesReleaseProvider, "_fetch_ingress_hosts", lambda self, namespace="", credential_name="kube": probed.append(namespace) or [])
+    monkeypatch.setattr(KubernetesReleaseProvider, "_fetch_gitops_env_tags", lambda self, env, *a, **k: {"services": {"api": {"image": {"tag": "v1", "repository": "r/api"}}}})
+    monkeypatch.setattr(KubernetesReleaseProvider, "_compare_commits", lambda self, base, head, *a, **k: {"status": "identical", "ahead_by": 0, "behind_by": 0, "commits": []})
+    monkeypatch.setattr(KubernetesReleaseProvider, "_fetch_recent_deploy_commits", lambda self, *a, **k: [])
+    with patch.dict(os.environ, {"K8S_ENABLED": "true", "KUBECONFIG": str(kubeconfig_file), "RELEASE_ENVIRONMENTS": ""}, clear=False):
+        overview = KubernetesReleaseProvider(ReleaseConfig.from_env()).get_overview()
+    assert probed == [], f"probed namespaces {probed}"
+    app = overview.applications[0]
+    assert app.environment_customers == {}
+    assert [s.customers for s in app.stages] == [[]]
+
+
+def test_standby_database_failure_is_reported_not_shown_as_an_empty_system(monkeypatch):
+    from app import database
+
+    def boom(active_only=False):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(database, "available", lambda: True)
+    monkeypatch.setattr(database, "list_release_applications", boom)
+    with patch.dict(os.environ, {"KARGO_ENABLED": "false", "ARGOCD_ENABLED": "false", "K8S_ENABLED": "false", "RELEASE_APP": ""}, clear=False):
+        overview = CompositeReleaseProvider(ReleaseConfig.from_env()).get_overview()
+    assert overview["applications"] == []
+    assert "db down" in overview["message"]
+
+
+def test_provider_invents_no_application_when_none_is_registered_or_configured(monkeypatch):
+    from app import database
+
+    monkeypatch.setattr(database, "available", lambda: True)
+    monkeypatch.setattr(database, "list_release_applications", lambda active_only=False: [])
+    with patch.dict(os.environ, {"K8S_ENABLED": "true", "KUBECONFIG": "", "RELEASE_APP": "", "RELEASE_DEPLOY_REPO": "acme/deploy"}, clear=False):
+        overview = KubernetesReleaseProvider(ReleaseConfig.from_env()).get_overview()
+    assert overview is None or overview.applications == []
