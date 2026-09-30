@@ -313,6 +313,9 @@ jobs:
               },
               method="POST"
           )
+          if not token or gha_url.startswith("http://127.0.0.1"):
+              print(f"::warning::Standalone mode: no externally reachable GHA controller is configured (set the CONTROLLER_API_URL variable and CONTROLLER_ADMIN_API_TOKEN secret). Image {os.environ.get('IMAGE', '')} was pushed, but version {version} was NOT registered with the control plane.")
+              sys.exit(0)
           try:
               with urllib.request.urlopen(req, timeout=15) as resp:
                   print("Control plane successfully updated with verified container image and immutable digest.")

@@ -1,4 +1,7 @@
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -44,3 +47,33 @@ def test_gha_cache_export_cannot_fail_the_build():
             cache_to = _with_value(step, "cache-to")
             if cache_to and "type=gha" in cache_to:
                 assert "ignore-error=true" in cache_to, f"{workflow.name}: a cache export failure would fail the image build"
+
+
+def _embedded_script(step_name, filename):
+    text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    start = text.index(f"cat << 'EOF' > {filename}")
+    body = text[start:text.index("\n          EOF\n", start)].split("\n")[1:]
+    return "\n".join(line[10:] for line in body)
+
+
+def _run_embedded(script, tmp_path, **env):
+    path = tmp_path / "step.py"
+    path.write_text(script, encoding="utf-8")
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("GHA_", "ADMIN_"))}
+    base.update(APP_NAME="app", VERSION="0.0.8", IMAGE="ghcr.io/o/app:0.0.8", DIGEST="sha256:abc", **env)
+    return subprocess.run([sys.executable, str(path)], env=base, capture_output=True, text=True, timeout=60)
+
+
+def test_artifact_registration_skips_without_a_reachable_controller(tmp_path):
+    script = _embedded_script("Update GHA Control Plane", "update_artifact.py")
+    for env in ({"GHA_URL": "http://127.0.0.1:8889", "ADMIN_TOKEN": "t"}, {"GHA_URL": "https://controller.invalid", "ADMIN_TOKEN": ""}):
+        result = _run_embedded(script, tmp_path, **env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "was NOT registered" in result.stdout
+
+
+def test_artifact_registration_still_fails_when_a_configured_controller_is_unreachable(tmp_path):
+    script = _embedded_script("Update GHA Control Plane", "update_artifact.py")
+    result = _run_embedded(script, tmp_path, GHA_URL="https://controller.invalid", ADMIN_TOKEN="t")
+    assert result.returncode == 1
+    assert "Failed to update GHA control plane" in result.stdout
