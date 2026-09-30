@@ -14,13 +14,24 @@
 
 <!-- Login Screen (Shown when unauthenticated) -->
 <div id="login-view" class="login-wrapper">
-  <div class="login-panel">
-    <div class="login-brand">
-      <span class="brand-logo" aria-hidden="true"><svg class="icon"><use href="#i-brand"/></svg></span>
-      <h1>Dynamic Runners</h1>
-      <p class="login-tagline">OCI Ephemeral GitHub Actions Control Plane</p>
-    </div>
-    
+  <button type="button" class="icon-btn login-theme" id="login-theme-btn" aria-label="Switch theme"></button>
+  <div class="login-shell">
+    <aside class="login-aside">
+      <div class="login-mark">
+        <span class="brand-logo" aria-hidden="true"><svg class="icon"><use href="#i-brand"/></svg></span>
+        <span class="login-name">Dynamic Runners</span>
+      </div>
+      <div class="login-aside-body">
+        <h1>Ephemeral runner control plane</h1>
+        <p>Every queued GitHub Actions job gets its own single-use runner. This console routes jobs, manages runner profiles and credentials, and tracks releases and deployments.</p>
+        <ul class="login-points">
+          <li>One runner per job, removed when the job ends</li>
+          <li>Routing by capability tag and runner profile</li>
+          <li>Releases and deployments across environments</li>
+        </ul>
+      </div>
+    </aside>
+    <main class="login-main">
     <!-- First Run Initial Setup (shown only when no admin exists) -->
     <div id="bootstrap-card" class="login-card" hidden>
       <h2>First-Run Admin Setup</h2>
@@ -46,34 +57,30 @@
       </form>
     </div>
 
-    <!-- Regular Sign In Card -->
     <div id="signin-card" class="login-card">
-      <h2>Sign in to platform</h2>
-      <p class="muted">Enter your administrator credentials or email to access the control plane. Sessions expire automatically after 1 hour.</p>
-      
+      <h2>Sign in</h2>
+      <p class="muted">Use your console account. Sessions expire after 1 hour.</p>
+
       <form id="login-form">
         <div class="field-group">
-          <label for="login-username">Username or Email</label>
-          <input id="login-username" name="username" type="text" autocomplete="username" placeholder="name@example.com" required autofocus>
+          <label for="login-username">Username or email</label>
+          <input id="login-username" name="username" type="text" autocomplete="username" required autofocus>
         </div>
         <div class="field-group">
           <label for="login-password">Password</label>
-          <input id="login-password" name="password" type="password" autocomplete="current-password"  required>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
         </div>
-        
+
         <div id="login-msg" class="msg" role="alert"></div>
-        
-        <button type="submit" class="primary full-width" id="login-submit-btn">Sign In</button>
+
+        <button type="submit" class="primary full-width" id="login-submit-btn">Sign in</button>
       </form>
-      
+
       <div class="login-links">
-        <button type="button" class="link-btn" id="forgot-password-trigger">Forgot or regenerate password?</button>
+        <button type="button" class="link-btn" id="forgot-password-trigger">Forgot your password?</button>
       </div>
     </div>
-    
-    <div class="login-foot">
-      <span>Self-hosted ephemeral runner console</span>
-    </div>
+    </main>
   </div>
 </div>
 

@@ -32,6 +32,7 @@ function initTheme() {
   }
   document.documentElement.setAttribute('data-theme', currentTheme);
   paintThemeButton();
+  paintLoginThemeButton();
 }
 
 function icon(name, cls = '') {
@@ -45,6 +46,14 @@ function paintThemeButton() {
   btn.title = currentTheme === 'light' ? 'Switch to dark theme' : 'Switch to light theme';
 }
 
+function paintLoginThemeButton() {
+  const btn = $('#login-theme-btn');
+  if (!btn) return;
+  btn.innerHTML = icon(currentTheme === 'light' ? 'moon' : 'sun');
+  btn.title = currentTheme === 'light' ? 'Switch to dark theme' : 'Switch to light theme';
+  btn.setAttribute('aria-label', btn.title);
+}
+
 function toggleTheme() {
   currentTheme = currentTheme === 'light' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', currentTheme);
@@ -52,6 +61,7 @@ function toggleTheme() {
     localStorage.setItem('gh-dynamic-runners.theme', currentTheme);
   } catch {}
   paintThemeButton();
+  paintLoginThemeButton();
 }
 
 function getToken() {
@@ -94,7 +104,18 @@ async function api(path, options = {}) {
   const t = getToken();
   if (t) headers['Authorization'] = `Bearer ${t}`;
 
-  const response = await fetch(path, Object.assign({}, options, { headers }));
+  let response;
+  try {
+    response = await fetch(path, Object.assign({}, options, { headers }));
+  } catch (cause) {
+    const err = new Error(navigator.onLine === false
+      ? 'Your browser is offline. Check your network connection and try again.'
+      : 'The console could not reach the controller. Check your network or VPN connection. If it persists, the service may be restarting or unavailable; try again in a minute.');
+    err.status = 0;
+    err.network = true;
+    err.cause = cause;
+    throw err;
+  }
   const text = await response.text();
   let body = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text }; }
@@ -109,7 +130,9 @@ async function api(path, options = {}) {
         showLoginView('Your session has expired. Please sign in again.');
       }
     }
-    const err = new Error((body && (body.detail || body.message || body.error)) || `HTTP ${response.status}`);
+    const gateway = [502, 503, 504].includes(response.status);
+    const err = new Error((body && !body.raw && (body.detail || body.message || body.error))
+      || (gateway ? `The controller is temporarily unavailable (HTTP ${response.status}). It may be restarting; try again in a minute.` : `HTTP ${response.status}`));
     err.status = response.status;
     err.body = body;
     throw err;
@@ -2969,6 +2992,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     render(currentView);
   });
 
+  const loginThemeBtn = $('#login-theme-btn');
+  if (loginThemeBtn) loginThemeBtn.addEventListener('click', toggleTheme);
+
   // Theme switcher button
   const themeBtn = $('#theme-toggle-btn');
   if (themeBtn) {
@@ -4061,6 +4087,8 @@ document.addEventListener('submit', async (event) => {
 
     const username = $('#login-username').value.trim();
     const password = $('#login-password').value;
+    const loginBtn = $('#login-submit-btn');
+    loginBtn.disabled = true;
 
     try {
       const res = await api('/api/auth/login', {
@@ -4068,10 +4096,13 @@ document.addEventListener('submit', async (event) => {
         body: JSON.stringify({ username, password }),
       });
       setSession(res.token, res.username, res.role);
+      $('#login-password').value = '';
       showAppView();
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message || 'Invalid username or password.';
+    } finally {
+      loginBtn.disabled = false;
     }
     return;
   }
