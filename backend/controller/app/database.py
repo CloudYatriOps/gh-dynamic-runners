@@ -1204,11 +1204,20 @@ def get_credential_config(name: str, include_secret: bool = False) -> Optional[D
 def upsert_credential_config(name: str, source: str, target: str, mode: str = "ro",
                              env: Optional[Dict] = None, is_active: bool = True,
                              content: Optional[str] = None, file_name: Optional[str] = None,
-                             file_type: Optional[str] = None) -> None:
+                             file_type: Optional[str] = None, keep_content: bool = False) -> None:
     if not available():
         return
     with cursor(commit=True) as cur:
-        if content is not None:
+        if content is None and keep_content:
+            cur.execute(
+                """
+                UPDATE credential_configs
+                SET target = %s, mode = %s, env = %s, is_active = %s, updated_at = now()
+                WHERE name = %s
+                """,
+                (target, mode, json.dumps(env or {}), is_active, name),
+            )
+        elif content is not None:
             cur.execute(
                 """
                 INSERT INTO credential_configs (name, source, target, mode, env, is_active, content, file_name, file_type, updated_at)

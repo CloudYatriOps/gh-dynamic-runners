@@ -406,3 +406,40 @@ def test_register_passes_the_source_ref_and_rejects_an_unsafe_one(env, monkeypat
 def test_the_registered_version_endpoint_exposes_source_ref_for_the_workflow_guard(env, monkeypatch):
     monkeypatch.setitem(VERSIONS, ("svc", "1.7.0"), {"version": "1.7.0", "source_ref": "multi-tenants", "artifacts": []})
     assert env.client.get("/api/releases/svc/versions/1.7.0").get_json()["release"]["source_ref"] == "multi-tenants"
+
+
+def test_editing_a_stored_credential_without_new_content_keeps_the_stored_secret(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(db, "get_credential_config", lambda name: {"name": name, "source": "/home/runner/.credentials/k", "has_content": True})
+    monkeypatch.setattr(db, "upsert_credential_config", lambda **kw: calls.append(kw))
+    ok = env.client.put("/api/credentials", json={"name": "k", "target": "/home/runner/.k", "mode": "rw", "env": {}})
+    assert ok.status_code == 200 and calls[-1]["keep_content"] is True and calls[-1]["content"] is None
+    assert ok.get_json()["has_content"] is True
+    env.client.put("/api/credentials", json={"name": "k", "target": "/t", "content": "new-secret", "file_name": "k.txt"})
+    assert calls[-1]["keep_content"] is False and calls[-1]["content"] == "new-secret"
+    env.client.put("/api/credentials", json={"name": "k", "target": "/t", "source": "/home/runner/.k"})
+    assert calls[-1]["keep_content"] is False
+    env.client.put("/api/credentials", json={"name": "k", "target": "/t", "clear_content": True, "source": "/home/runner/.k"})
+    assert calls[-1]["keep_content"] is False
+
+
+def test_recent_deployments_endpoint_lists_across_applications_and_is_read_only_accessible(env, monkeypatch):
+    seen = {}
+
+    def fake_list(app_name=None, limit=50):
+        seen.update(app_name=app_name, limit=limit)
+        return [{"deployment_id": "dep-9", "app_name": "svc", "status": "failed"}]
+
+    monkeypatch.setattr(db, "list_deployments", fake_list)
+    env.role["is_admin"] = False
+    res = env.client.get("/api/releases/deployments?limit=500")
+    assert res.status_code == 200 and res.get_json()["deployments"][0]["deployment_id"] == "dep-9"
+    assert seen == {"app_name": None, "limit": 100}
+    assert env.client.get("/api/releases/deployments/dep-1").status_code == 404
+
+
+def test_provider_reports_no_version_instead_of_inventing_one(monkeypatch):
+    import inspect
+    from app import release_management
+
+    assert '"1.0.0"' not in inspect.getsource(release_management.KubernetesReleaseProvider)

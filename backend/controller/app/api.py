@@ -1099,9 +1099,12 @@ def put_credential():
     if source_err:
         return jsonify({"error": "invalid_source", "detail": source_err}), 400
 
+    existing_cfg = database.get_credential_config(name)
+    keep_content = content is None and not clear_content and not str(body.get("source", "")).strip() and bool(existing_cfg and existing_cfg.get("has_content"))
     database.upsert_credential_config(
         name=name, source=source, target=target, mode=mode, env=env,
-        is_active=is_active, content=content, file_name=file_name, file_type=file_type
+        is_active=is_active, content=content, file_name=file_name, file_type=file_type,
+        keep_content=keep_content,
     )
     # Mask secrets in audit trail: never log plaintext content
     database.audit("admin_api", "credential_configured", target=name,
@@ -1109,7 +1112,7 @@ def put_credential():
                            "has_content": bool(content), "file_name": file_name, "is_active": is_active})
     return jsonify({
         "name": name, "source": source, "target": target, "mode": mode,
-        "is_active": is_active, "has_content": bool(content), "file_name": file_name
+        "is_active": is_active, "has_content": bool(content) or keep_content, "file_name": file_name
     })
 
 
@@ -1754,6 +1757,14 @@ def post_release_from_source(app_name):
     if error:
         return error
     return _start_release_action(app_cfg, environment, None, "release", customer, {"source_ref": source_ref, "service": service, "change_type": change_type})
+
+
+@bp.get("/api/releases/deployments")
+@require_auth
+def get_recent_deployments():
+    limit = min(max(request.args.get("limit", default=25, type=int), 1), 100)
+    deps = database.list_deployments(app_name=None, limit=limit)
+    return jsonify({"total": len(deps), "deployments": deps})
 
 
 @bp.get("/api/releases/deployments/<deployment_id>")

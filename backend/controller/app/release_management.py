@@ -967,7 +967,7 @@ class KubernetesReleaseProvider:
 
             app = ApplicationRelease(
                 application=app_name,
-                latest_version=auth_semver or (lead_sha[:7] if (lead_sha and lead_sha != "unavailable") else "1.0.0"),
+                latest_version=auth_semver,
                 latest_revision=lead_sha,
                 current_semver=auth_semver,
                 latest_artifacts={
