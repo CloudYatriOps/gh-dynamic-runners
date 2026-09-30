@@ -47,7 +47,7 @@ jobs:
             ${{ env.REGISTRY }}/${{ steps.ns.outputs.value }}/gh-runner-${{ matrix.profile }}:latest
             ${{ env.REGISTRY }}/${{ steps.ns.outputs.value }}/gh-runner-${{ matrix.profile }}:${{ github.sha }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
 
       - name: Report image size
         run: |

@@ -36,3 +36,11 @@ def test_release_build_context_contains_what_the_controller_dockerfile_copies():
     dockerfile = (REPO / _with_value(step, "file")).read_text(encoding="utf-8")
     for source in re.findall(r"^COPY\s+(?!--)(\S+)\s+\S+\s*$", dockerfile, re.M):
         assert (context / source).exists(), f"COPY {source} is not inside build context {context}"
+
+
+def test_gha_cache_export_cannot_fail_the_build():
+    for workflow in sorted(WORKFLOWS.glob("*.y*ml")):
+        for step in _build_steps(workflow.read_text(encoding="utf-8")):
+            cache_to = _with_value(step, "cache-to")
+            if cache_to and "type=gha" in cache_to:
+                assert "ignore-error=true" in cache_to, f"{workflow.name}: a cache export failure would fail the image build"
