@@ -625,6 +625,8 @@ def test_validate_path_endpoint_validation_and_rbac(monkeypatch, tmp_path):
     admin_user = {"username": "admin", "role": "admin", "is_admin": True}
     monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
 
+    monkeypatch.setenv("HOST_HOME", str(tmp_path))
+
     # 1. Reject missing / empty source
     res_empty = client.post("/api/credentials/validate-path", json={})
     assert res_empty.status_code == 400
@@ -758,11 +760,13 @@ def test_remote_credential_directory_and_file_mounted_into_runner_container(monk
         def list(self, **kwargs):
             return []
 
-        def run(self, **kwargs):
+        def create(self, **kwargs):
             captured_run_kwargs.update(kwargs)
             class MockContainer:
                 id = "mock_container_123"
                 name = kwargs.get("name")
+                def start(self):
+                    captured_run_kwargs["started"] = True
             return MockContainer()
 
     class MockImages:
@@ -801,6 +805,7 @@ def test_remote_credential_directory_and_file_mounted_into_runner_container(monk
     environment = captured_run_kwargs.get("environment", {})
     assert environment.get("KUBECONFIG") == "/home/runner/.kube/config"
     assert "JIT_CONFIG" in environment
+    assert captured_run_kwargs["started"] is True
 
 
 def test_no_github_webhook_endpoint_exposed():
@@ -814,7 +819,7 @@ def test_no_github_webhook_endpoint_exposed():
 
 
 def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
-    """Verify short-lived GH_TOKEN/GITHUB_TOKEN is injected for headless CLI auth without persistence."""
+    """A profile that opts in gets the short-lived GH_TOKEN/GITHUB_TOKEN, and it is never persisted."""
     from app.runners import start_runner
     import app.database as db
     import app.runners as rn
@@ -835,6 +840,7 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
         "optional_credentials": [],
         "env": {},
         "is_active": True,
+        "app_token": True,
     }])
     monkeypatch.setattr(db, "get_capacity_overrides", lambda: {})
     monkeypatch.setattr(rn, "api_token", lambda: "ghs_test_shortlived_app_token_12345")
@@ -846,11 +852,13 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
     class FakeContainers:
         def list(self, **kwargs):
             return []
-        def run(self, *args, **kwargs):
+        def create(self, *args, **kwargs):
             captured_env.update(kwargs.get("environment", {}))
             class FakeContainer:
                 id = "cid-gh-token-test"
                 name = kwargs.get("name")
+                def start(self):
+                    pass
             return FakeContainer()
 
     class FakeClient:
@@ -870,7 +878,6 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
     res = start_runner(job_payload, delivery="deliv-999", repository="WinfoSolutions/gh-dynamic-runners")
     assert res.get("started") is not False
 
-    # 1. Environment in Docker container MUST contain GH_TOKEN and GITHUB_TOKEN for headless gh CLI auth
     assert captured_env.get("GH_TOKEN") == "ghs_test_shortlived_app_token_12345"
     assert captured_env.get("GITHUB_TOKEN") == "ghs_test_shortlived_app_token_12345"
 
@@ -942,6 +949,11 @@ def test_poller_stuck_queued_job_reconciliation_bounded(monkeypatch):
     assert len(dispatched) == 0
 
 
+def cookie_call(client, method, path, token):
+    client.set_cookie("ui_session", token)
+    return getattr(client, method)(path, headers={"X-Requested-With": "gh-dynamic-runners"})
+
+
 def test_provisioning_pause_and_resume_controls_and_rbac(monkeypatch):
     """Test pause/resume endpoints: requires admin, rejects read/audit, persists state, and audits."""
     from app.main import create_app
@@ -962,29 +974,29 @@ def test_provisioning_pause_and_resume_controls_and_rbac(monkeypatch):
     monkeypatch.setattr(db, "get_session", lambda tok: {"username": "reader", "expires_at": "2026-12-31T00:00:00Z"})
     monkeypatch.setattr(db, "get_user_by_username_or_email", lambda u: {"username": "reader", "role": "read", "is_active": True})
 
-    res = client.post("/api/platform/provisioning/pause", headers={"Authorization": "Bearer reader-tok"})
+    res = cookie_call(client, "post", "/api/platform/provisioning/pause", "reader-tok")
     assert res.status_code == 403
 
-    res = client.post("/api/platform/provisioning/resume", headers={"Authorization": "Bearer reader-tok"})
+    res = cookie_call(client, "post", "/api/platform/provisioning/resume", "reader-tok")
     assert res.status_code == 403
 
     # 2. Admin user can pause and resume
     monkeypatch.setattr(db, "get_user_by_username_or_email", lambda u: {"username": "adminuser", "role": "admin", "is_active": True})
 
     # Pause
-    res = client.post("/api/platform/provisioning/pause", headers={"Authorization": "Bearer admin-tok"})
+    res = cookie_call(client, "post", "/api/platform/provisioning/pause", "admin-tok")
     assert res.status_code == 200
     assert res.get_json()["paused"] is True
     assert paused_state["val"] is True
     assert audits[-1][1] == "provisioning_paused"
 
     # Status check
-    res = client.get("/api/platform/provisioning", headers={"Authorization": "Bearer reader-tok"})
+    res = cookie_call(client, "get", "/api/platform/provisioning", "reader-tok")
     assert res.status_code == 200
     assert res.get_json()["paused"] is True
 
     # Resume
-    res = client.post("/api/platform/provisioning/resume", headers={"Authorization": "Bearer admin-tok"})
+    res = cookie_call(client, "post", "/api/platform/provisioning/resume", "admin-tok")
     assert res.status_code == 200
     assert res.get_json()["paused"] is False
     assert paused_state["val"] is False

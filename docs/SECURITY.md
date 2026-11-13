@@ -51,12 +51,12 @@ Frontend container       <- serves static files and proxies /api with the
   JWTs and hex signatures are stripped from execution logs, the audit log,
   and every API response - including raw container stdout, which routinely
   echoes tokens, before it's archived.
-- **Secrets never reach Git, an image, or a build arg.** `deploy.yml` writes
-  them straight to `infra/docker/secrets/` and `infra/docker/.env` on the
-  host (`docs/GITHUB_APP.md` §4); `infra/scripts/render-env.sh` passes
-  values through the environment, never argv, so they don't appear in `ps`
-  on a runner other jobs might share.
+- **Secrets never reach Git, an image, or a build arg.** The Deploy workflow
+  streams them to the server over SSH as command input, never as arguments,
+  and `infra/scripts/remote-deploy.sh` writes them to `<DEPLOY_PATH>/.env`
+  and `<DEPLOY_PATH>/secrets/` with mode 600/400 (see `docs/DEPLOYMENT.md`,
+  section 8).
 - **PostgreSQL migrations are additive only.** No `DROP` anywhere in
   `app/database.py`; a redeploy is a no-op against an up-to-date schema.
-- **GitOps & Release Integration Credentials**: All Kargo and Argo CD API tokens remain strictly server-side. They are never rendered in frontend state, never returned in GET responses, and never stored in localStorage.
+- **Stored credential content is encrypted at rest** (AES-256-GCM, per-purpose keys derived from `APP_MASTER_KEY` with HKDF) and is never returned by any API. Console sessions are HttpOnly cookies; nothing is kept in browser storage. See `docs/DEPLOYMENT.md`, sections 16 and 19, for key backup.
 

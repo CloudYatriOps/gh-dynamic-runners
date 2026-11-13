@@ -62,11 +62,11 @@ Release Management configuration is managed via environment variables in `infra/
 | Environment Variable | Default | Purpose |
 |---|---|---|
 | `RELEASE_ENVIRONMENTS` | *(empty/dynamic)* | Comma-separated list of ordered environments (e.g. `DEV,TST,UAT` or `DEV,QA,STAGE,PROD`). |
-| `RELEASE_APP` | `winfotest2.0` | Target application name for release discovery. |
+| `RELEASE_APP` | *(empty)* | Target application name for release discovery. Empty disables the dashboard. |
 | `RELEASE_REFRESH_INTERVAL` | `30` | Auto-refresh interval in seconds for the web console. |
 | `K8S_ENABLED` | `false` | Enable direct Kubernetes/GitOps workload visibility provider. |
-| `KUBECONFIG` | *(auto-discovered)* | Path to kubeconfig (auto-detects from `$HOST_HOME/.kube/config`, `~/.kube/config`, or `/home/oci/.kube/config`). |
-| `K8S_NAMESPACE` | *(all / wt-os)* | Target namespace filter for workload resolution. |
+| `KUBECONFIG` | *(auto-discovered)* | Path to kubeconfig (auto-detects from `$HOST_HOME/.kube/config` or `~/.kube/config`). |
+| `K8S_NAMESPACE` | *(all)* | Target namespace filter for workload resolution. |
 | `KARGO_ENABLED` | `false` | Enable Kargo integration adapter. |
 | `KARGO_API_URL` | *(empty)* | Kargo REST API endpoint URL. |
 | `KARGO_TOKEN` | *(empty)* | Bearer token for Kargo API (held server-side only). |
@@ -99,44 +99,15 @@ When Kargo is deployed in the environment, connect it seamlessly:
 
 The release management lifecycle connects GitHub Actions with the GHA Dynamic Runner control plane:
 
-### 7.1. Workflow Summary
+### 7.1. Workflows
 
-| Workflow File | Trigger | Purpose |
-|---|---|---|
-| `.github/workflows/winfotest-version-management.yml` | `pull_request` [closed & merged] on `Dev3_Master` or `workflow_dispatch` | Classifies SemVer bump from PR labels/title, registers authoritative version in control plane (`POST /api/releases/winfotest2.0/versions/register`), creates immutable Git tag, and notifies `winfotest-deploy`. |
-| `.github/workflows/release.yml` | `pull_request` [closed & merged] on `main` | Releases the GHA dynamic runners controller image and pushes immutable tags with SHA digests. |
-| `.github/workflows/deploy.yml` | `push` on `main` | Deploys controller container and frontend to `winfodevops01`. |
+This repository's own build and deployment are the two workflows described in `docs/DEPLOYMENT.md`; neither registers versions in the control plane. Other applications register their versions by calling `POST /api/releases/<app>/versions/register` with the admin API token from their own release workflows.
 
-### 7.2. PR Merge to `Dev3_Master` Flow (Requirement 3)
-
-```text
-Feature Branch PR ──► Merge into Dev3_Master
-                              │
-                              ▼
-           winfotest-version-management.yml triggers
-                              │
-               ┌──────────────┴──────────────┐
-               ▼                             ▼
-       Classify SemVer             Register in Controller API
-  (Labels: major/minor/patch,   (POST /api/releases/<app>/versions/register)
-   Conventional Commits)                     │
-               │                             ▼
-               └──────────────┬──────────────┘
-                              ▼
-                    Create Git Tag (vX.Y.Z)
-                              │
-                              ▼
-           Propagate to winfotest-deploy repository
-          (Dispatches deployment event for target customer)
-```
-
-### 7.3. Required Repository Secrets & Variables
+### 7.2. Credentials
 
 | Secret / Variable | Type | Purpose |
 |---|---|---|
-| `CONTROLLER_ADMIN_API_TOKEN` | Secret | Bearer token to authorize version registration and deployment API calls. |
-| `WINFO_GH_PAT` | Secret | GitHub PAT with repo scope to dispatch events to `winfotest-deploy`. |
-| `CONTROLLER_API_URL` | Variable | Controller base URL (e.g. `http://winfodevops01:8889` or reverse proxy URL). |
+| `ADMIN_API_TOKEN` | Server-side, `<DEPLOY_PATH>/state/secrets.env` | Bearer token an application's release workflow uses to register versions and deployments. |
 
 ---
 
@@ -145,7 +116,7 @@ Feature Branch PR ──► Merge into Dev3_Master
 Applications and customer overlays are linked across infrastructure components:
 
 ### 8.1. Data Relationship Model
-- **Application**: Represents the software service (e.g. `winfotest2.0`). Contains source repo, deploy repo, namespace (`wt-os`), and default cluster credential.
+- **Application**: Represents the software service. Contains source repo, deploy repo, namespace (`wt-os`), and default cluster credential.
 - **Environment**: Progression stages (e.g. `DEV`, `TST`, `UAT`).
 - **Customer Tenant Overlay**: Specific customer deployments running in the environment (e.g. `DEV` has `dev2`, `dev3`; `UAT` has `qa`, `demo`).
 - **Kubeconfig & OCI CLI Profile**: Bound to cluster credentials to verify actual cluster ingress routes.
@@ -160,7 +131,7 @@ When adding or validating a customer tenant:
    - **OCI CLI Profile** (optional, e.g. `DEFAULT`)
 2. Clicking **"Validate in Cluster"** calls `POST /api/release-applications/<app>/customers/validate`:
    - Executes `kubectl get ingress -A -o json` via the configured kubeconfig.
-   - Searches all namespaces for an ingress host matching the customer name (e.g. `dev3.dev.winfotest.com` or `dev3.*`).
+   - Searches all namespaces for an ingress host matching the customer name (e.g. `dev3.dev.example.com` or `dev3.*`).
    - If an OCI profile is provided, verifies `oci os ns get --profile <profile>`.
    - **Rejection**: If the customer name does not exist in any cluster ingress rule, validation returns a clear error: `"Customer '<name>' does not exist: no matching ingress host found across all namespaces"`, preventing dummy customer entries.
 

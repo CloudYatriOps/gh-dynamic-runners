@@ -23,21 +23,20 @@ which every job paid to pull regardless of whether it used any of them.
 
 1. `runner/image/<name>/Dockerfile` - keep it narrow. A profile per toolchain
    beats one image carrying every CLI.
-2. Add `<name>` to the matrix in `.github/workflows/build-runner-images.yml`.
+2. Add a build step for it in `.github/workflows/build.yml` (copy the runner base image step) and an entry in the build manifest, or publish the image elsewhere and reference it by digest.
 3. Add a `profiles.<name>` entry in `config/runners.yml`, listing exactly the
    credentials that profile needs (`required_credentials` fails the job
    cleanly if absent; `optional_credentials` is mounted only if present).
 4. Point a `groups.<name>.profile` entry at it, or leave a group unconfigured
    to keep using `defaults.profile`.
 
-`validate.yml` enforces the reverse direction automatically: every profile
-named in `config/runners.example.yml` must have a matching
-`runner/image/<name>/Dockerfile`, so config and images can't drift apart.
+`build.yml` loads `config/runners.example.yml` with the real loader on every
+run, so a profile entry that does not parse fails the build.
 
 ## Sizing discipline
 
 Priority order, in case of conflict: **security > correctness > startup
 reliability > image size > convenience.** Within that, minimize aggressively
 - every layer is pull time on the critical path between a job queuing and a
-runner picking it up. `build-runner-images.yml` reports uncompressed size and
-layer count in the job summary on every build; watch it, don't guess.
+runner picking it up. Inspect the published image's size with
+`docker buildx imagetools inspect`; don't guess.

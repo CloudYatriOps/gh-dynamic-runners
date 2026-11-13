@@ -6,8 +6,8 @@ The GitHub Dynamic Runner platform uses the **Admin UI / Database Catalog** as t
 
 | Concept | Managed In | Description |
 |---|---|---|
-| **Capability Tags** | Admin UI (`/api/profiles`) | Labels requested by workflows (e.g. `oci`, `oci-dyn`, `winfotest`, `winfotest-dyn`, `winfo-runner`). |
-| **Runner Group** | Admin UI (`/api/profiles`) | Target GitHub runner group (e.g. `winfo-rg`). The controller places the ephemeral runner directly into the group configured for the matching profile. |
+| **Capability Tags** | Admin UI (`/api/profiles`) | Labels requested by workflows (e.g. `dynamic-runner`, `build`, `gpu`). |
+| **Runner Group** | Admin UI (`/api/profiles`) | Target GitHub runner group (e.g. `Default`). The controller places the ephemeral runner directly into the group configured for the matching profile. |
 | **Runner Profiles** | Admin UI (`/api/profiles`) | Container image (GHCR), CPU/Memory/PIDs limits, active/disabled state, and required/optional credentials. |
 | **Credentials & Mounts** | Admin UI (`/api/credentials`) | Host source paths (`~/.oci`, `~/.kube`, `~/.aws`, `~/.docker`) mounted read-only (`ro`) into container. |
 
@@ -29,7 +29,7 @@ jobs:
 # Automated Testing Workload
 jobs:
   test:
-    runs-on: [winfotest-dyn]
+    runs-on: [self-hosted, test]
     steps:
       - uses: actions/checkout@v4
       - run: pytest
@@ -37,7 +37,7 @@ jobs:
 # General DevOps Workload
 jobs:
   deploy:
-    runs-on: [winfo-runner]
+    runs-on: [self-hosted, dynamic-runner]
     steps:
       - uses: actions/checkout@v4
       - run: gh auth status
@@ -50,10 +50,10 @@ Generic labels (`self-hosted`, `linux`, `x64`) are completely ignored for routin
 ## Dynamic Profile Configuration (Admin UI)
 
 Each runner profile defines:
-- **Profile Name**: Identifier (e.g., `oci`, `winfotest`, `base`).
+- **Profile Name**: Identifier (e.g., `base`, `build`).
 - **Capability Tags**: List of tags that trigger this profile (e.g., `["oci", "oci-dyn"]`).
-- **Target Runner Group**: GitHub runner group (e.g., `winfo-rg`).
-- **Runner Image**: Container image (e.g., `ghcr.io/winfosolutions/gh-runner-base:latest`).
+- **Target Runner Group**: GitHub runner group (e.g., `Default`).
+- **Runner Image**: Container image; the deployment sets `ghcr.io/<owner>/<repository>-runner@sha256:…` from the Build manifest.
 - **Resource Limits**: CPU Limit (e.g. `1.0`), Memory Limit (e.g. `2g`), PIDs Limit (e.g. `512`).
 - **Credential Mounts**: List of required and optional credentials.
 - **Active State**: Toggle active / disabled. Disabled profiles reject queued jobs without provisioning.
@@ -64,8 +64,8 @@ Each runner profile defines:
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `GITHUB_ORG` | Yes | - | GitHub Organization name (`WinfoSolutions`) |
-| `GITHUB_ORG_URL` | Yes | - | Organization URL (`https://github.com/WinfoSolutions`) |
+| `GITHUB_ORG` | Yes | - | GitHub organization name; set by the deploy script from the fork owner |
+| `GITHUB_ORG_URL` | Yes | - | Organization URL; set by the deploy script |
 | `GITHUB_APP_ID` | Yes | - | GitHub App ID for authentication |
 | `GITHUB_APP_INSTALLATION_ID` | Yes | - | GitHub App Installation ID |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | Yes | `/run/secrets/github-app.pem` | Path to RSA private key PEM file |

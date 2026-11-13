@@ -81,7 +81,7 @@ def resolve(
 
     CORE ROUTING CONTRACT:
     The Admin UI Runner Profiles / Tag Catalog is the ONLY source of truth.
-    There are NO special or hardcoded tags (winfo-runner, self-hosted, OCI, winfotest, etc.).
+    There are NO special or hardcoded tags (for example self-hosted or any organisation-specific name).
     Generic labels like 'self-hosted' are ignored for capability matching.
 
     A job is eligible for dynamic provisioning ONLY when at least one of its requested labels
@@ -90,38 +90,23 @@ def resolve(
     The runner group is determined strictly by profile.runner_group from the matched profile.
     """
     # 1. Extract capability candidate tags from job labels (ignoring generic labels like self-hosted)
-    generic_labels = {"self-hosted"}
+    generic_labels = {"self-hosted", "linux", "windows", "macos", "x64", "x86", "arm", "arm64"}
     job_tags = set(lbl for lbl in labels if lbl not in generic_labels and not (cfg.group_prefix and lbl.startswith(cfg.group_prefix)))
 
     if not job_tags:
         return Rejection("no_matching_capability_tag", {"labels": labels, "reason": "no_capability_tags_in_job"})
 
-    # 2. Match against ACTIVE profiles
-    matching_profiles = []
-    for prof in cfg.profiles.values():
-        if not getattr(prof, "is_active", True):
-            continue
-        p_tags = set(getattr(prof, "runner_tags", None) or [])
-        if not p_tags:
-            continue
+    active = [(prof, set(getattr(prof, "runner_tags", None) or [])) for prof in cfg.profiles.values() if getattr(prof, "is_active", True)]
+    active = [(prof, tags) for prof, tags in active if tags]
+    known_tags = set().union(*[tags for _, tags in active]) if active else set()
+    unknown = sorted(job_tags - known_tags)
+    if unknown:
+        return Rejection("no_matching_capability_tag", {"requested_tags": sorted(job_tags), "unknown_tags": unknown, "labels": labels})
 
-        overlap = p_tags.intersection(job_tags)
-        if overlap:
-            if p_tags == job_tags:
-                score = 1000 + len(overlap)
-            elif p_tags.issubset(job_tags):
-                score = 500 + len(overlap)
-            else:
-                score = len(overlap)
-            matching_profiles.append((prof, score))
-
-    if not matching_profiles:
-        return Rejection("no_matching_capability_tag", {"requested_tags": sorted(job_tags), "labels": labels})
-
-    # Sort descending by score (specificity)
-    matching_profiles.sort(key=lambda item: item[1], reverse=True)
-    max_score = matching_profiles[0][1]
-    top_candidates = [p for p, s in matching_profiles if s == max_score]
+    top_candidates = [prof for prof, tags in active if job_tags <= tags]
+    if not top_candidates:
+        return Rejection("conflicting_capabilities", {"requested_tags": sorted(job_tags), "labels": labels,
+                                                      "profiles": sorted(prof.name for prof, tags in active if tags & job_tags)})
 
     if len(top_candidates) > 1:
         return Rejection("ambiguous_profile_match", {

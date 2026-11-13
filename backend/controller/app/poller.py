@@ -110,6 +110,7 @@ def poll_once() -> dict:
                         "head_branch": job.get("head_branch") or head_branch,
                         "head_sha": job.get("head_sha") or head_sha,
                         "queued_at": job.get("created_at") or run_created_at,
+                        "retry_count": int(existing.get("retry_count") or 0) + 1 if existing else 0,
                     }
                     logger.info("poll_dispatching_runner", extra={
                         "component": "poller", "repository": full_name, "github_job_id": job_id, "labels": job.get("labels"),

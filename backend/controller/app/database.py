@@ -21,6 +21,7 @@ from typing import Dict, List, Optional, Tuple
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
+from app import secrets_store
 from app.platform_config import logger, settings
 
 _pool: Optional[ConnectionPool] = None
@@ -28,6 +29,60 @@ _pool_lock = threading.Lock()
 
 # Forward-only. Append; never edit a shipped statement. Every statement must be
 # safe to re-run (IF NOT EXISTS), because a partially-applied version re-runs.
+_RELEASE_CONTROL_PLANE_DDL = """
+    CREATE TABLE IF NOT EXISTS release_versions (
+        id               BIGSERIAL PRIMARY KEY,
+        app_name         TEXT NOT NULL,
+        version          TEXT NOT NULL,
+        major            INTEGER NOT NULL,
+        minor            INTEGER NOT NULL,
+        patch            INTEGER NOT NULL,
+        change_type      TEXT NOT NULL,
+        commit_sha       TEXT NOT NULL,
+        source_repo      TEXT NOT NULL,
+        deploy_repo      TEXT NOT NULL,
+        pr_number        INTEGER,
+        pr_title         TEXT,
+        author           TEXT,
+        release_summary  TEXT,
+        image            TEXT,
+        image_digest     TEXT,
+        previous_version TEXT,
+        classification_source TEXT DEFAULT 'conventional_commit',
+        created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (app_name, version)
+    );
+    CREATE INDEX IF NOT EXISTS release_versions_app_idx ON release_versions (app_name, created_at DESC);
+    CREATE INDEX IF NOT EXISTS release_versions_commit_idx ON release_versions (commit_sha);
+
+    CREATE TABLE IF NOT EXISTS release_deployments (
+        id               BIGSERIAL PRIMARY KEY,
+        deployment_id    TEXT UNIQUE NOT NULL,
+        app_name         TEXT NOT NULL,
+        version          TEXT NOT NULL,
+        environment      TEXT NOT NULL,
+        customer         TEXT,
+        status           TEXT NOT NULL,
+        current_step     TEXT,
+        elapsed_seconds  INTEGER DEFAULT 0,
+        commit_sha       TEXT NOT NULL,
+        image            TEXT,
+        image_digest     TEXT,
+        initiated_by     TEXT NOT NULL,
+        action_type      TEXT NOT NULL DEFAULT 'deploy',
+        workflow_run_id  BIGINT,
+        workflow_url     TEXT,
+        steps            JSONB NOT NULL DEFAULT '[]'::jsonb,
+        logs             TEXT,
+        started_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+        completed_at     TIMESTAMPTZ,
+        error_message    TEXT
+    );
+    CREATE INDEX IF NOT EXISTS release_deployments_app_idx ON release_deployments (app_name, started_at DESC);
+    CREATE INDEX IF NOT EXISTS release_deployments_status_idx ON release_deployments (status);
+    """
+
+
 MIGRATIONS: List[tuple] = [
     (1, "core tables", """
     CREATE TABLE IF NOT EXISTS executions (
@@ -166,7 +221,7 @@ MIGRATIONS: List[tuple] = [
 
     CREATE TABLE IF NOT EXISTS runner_profiles (
         name                 TEXT PRIMARY KEY,
-        runner_group         TEXT NOT NULL DEFAULT 'winfo-rg',
+        runner_group         TEXT NOT NULL DEFAULT 'Default',
         runner_tags          JSONB NOT NULL DEFAULT '[]'::jsonb,
         image                TEXT NOT NULL,
         cpu_limit            NUMERIC(4, 2) NOT NULL DEFAULT 1.0,
@@ -180,72 +235,8 @@ MIGRATIONS: List[tuple] = [
     );
     CREATE INDEX IF NOT EXISTS runner_profiles_group_idx ON runner_profiles (runner_group);
     """),
-    (5, "runner profile active flag and initial seed", """
+    (5, "runner profile active flag for dynamic enablement", """
     ALTER TABLE runner_profiles ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
-    INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, updated_at)
-    VALUES ('base', 'winfo-rg', '["winfo-runner"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git"]'::jsonb, '{}'::jsonb, TRUE, now())
-    ON CONFLICT (name) DO UPDATE SET
-        runner_group = EXCLUDED.runner_group,
-        runner_tags = EXCLUDED.runner_tags;
-    """),
-    (6, "fix default runner profile required credentials and ensure optional credentials", """
-    UPDATE runner_profiles
-    SET required_credentials = '[]'::jsonb,
-        optional_credentials = '["oci", "kube", "git", "aws", "azure", "docker", "argocd"]'::jsonb
-    WHERE name = 'base';
-    """),
-    (7, "seed active capability profiles for oci and winfotest", """
-    INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, updated_at)
-    VALUES 
-        ('oci', 'winfo-rg', '["oci", "oci-dyn"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now()),
-        ('winfotest', 'winfo-rg', '["winfotest", "winfotest-dyn"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now())
-    ON CONFLICT (name) DO UPDATE SET
-        runner_group = EXCLUDED.runner_group,
-        runner_tags = EXCLUDED.runner_tags,
-        is_active = TRUE;
-    """),
-    (8, "unconditionally sync active capability tags for oci, winfotest, and winfo-runner", """
-    INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, updated_at)
-    VALUES 
-        ('oci', 'winfo-rg', '["oci", "oci-dyn"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now()),
-        ('winfotest', 'winfo-rg', '["winfotest", "winfotest-dyn"]'::jsonb, 'ghcr.io/winfosolutions/gh-runner-base:latest', 1.0, '2g', 512, '[]'::jsonb, '["git", "oci", "kube"]'::jsonb, '{}'::jsonb, TRUE, now())
-    ON CONFLICT (name) DO UPDATE SET
-        runner_group = 'winfo-rg',
-        runner_tags = EXCLUDED.runner_tags,
-        is_active = TRUE;
-
-    UPDATE runner_profiles
-    SET runner_tags = '["oci", "oci-dyn"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
-    WHERE name = 'oci';
-
-    UPDATE runner_profiles
-    SET runner_tags = '["winfotest", "winfotest-dyn"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
-    WHERE name = 'winfotest';
-
-    UPDATE runner_profiles
-    SET runner_tags = '["winfo-runner"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
-    WHERE name = 'base';
-    """),
-    (9, "increase winfo-rg capacity to 20 and add tag aliases", """
-    INSERT INTO capacity_overrides (scope, min_runners, max_runners, updated_at)
-    VALUES 
-        ('winfo-rg', 0, 20, now()),
-        ('global', 0, 20, now())
-    ON CONFLICT (scope) DO UPDATE SET
-        max_runners = 20,
-        updated_at = now();
-
-    UPDATE runner_profiles
-    SET runner_tags = '["oci", "oci-dyn", "OCI"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
-    WHERE name = 'oci';
-
-    UPDATE runner_profiles
-    SET runner_tags = '["winfotest", "winfotest-dyn", "WINFOTEST"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
-    WHERE name = 'winfotest';
-
-    UPDATE runner_profiles
-    SET runner_tags = '["winfo-runner"]'::jsonb, is_active = TRUE, runner_group = 'winfo-rg'
-    WHERE name = 'base';
     """),
     (10, "queued job reconciliation and retry tracking", """
     ALTER TABLE executions ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
@@ -265,7 +256,7 @@ MIGRATIONS: List[tuple] = [
     (12, "assign all credentials across standard profiles and ensure default credential configs", """
     UPDATE runner_profiles
     SET optional_credentials = '["git", "oci", "kube", "aws", "azure", "docker", "argocd"]'::jsonb
-    WHERE name IN ('base', 'oci', 'winfotest');
+    WHERE name = 'base';
 
     INSERT INTO credential_configs (name, source, target, mode, env, is_active, updated_at)
     VALUES
@@ -296,112 +287,15 @@ MIGRATIONS: List[tuple] = [
     );
     CREATE INDEX IF NOT EXISTS release_applications_app_name_idx ON release_applications (app_name);
 
-    INSERT INTO release_applications (app_name, display_name, source_repo, deploy_repo, environments, k8s_namespace, credential_name, gitops_file_pattern, is_active, updated_at)
-    VALUES ('winfotest2.0', 'WinfoTest Platform 2.0', 'WinfoSolutions/winfotest2.0', 'WinfoSolutions/winfotest-deploy', '["DEV", "TST", "UAT"]'::jsonb, 'wt-os', 'kube', '_env/{env}.yaml', TRUE, now())
-    ON CONFLICT (app_name) DO NOTHING;
     """),
-    (14, "semantic versions, release control plane, and deployment history", """
-    CREATE TABLE IF NOT EXISTS release_versions (
-        id               BIGSERIAL PRIMARY KEY,
-        app_name         TEXT NOT NULL,
-        version          TEXT NOT NULL,
-        major            INTEGER NOT NULL,
-        minor            INTEGER NOT NULL,
-        patch            INTEGER NOT NULL,
-        change_type      TEXT NOT NULL,
-        commit_sha       TEXT NOT NULL,
-        source_repo      TEXT NOT NULL,
-        deploy_repo      TEXT NOT NULL,
-        pr_number        INTEGER,
-        pr_title         TEXT,
-        author           TEXT,
-        release_summary  TEXT,
-        image            TEXT,
-        image_digest     TEXT,
-        previous_version TEXT,
-        classification_source TEXT DEFAULT 'conventional_commit',
-        created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-        UNIQUE (app_name, version)
-    );
-    CREATE INDEX IF NOT EXISTS release_versions_app_idx ON release_versions (app_name, created_at DESC);
-    CREATE INDEX IF NOT EXISTS release_versions_commit_idx ON release_versions (commit_sha);
-
-    CREATE TABLE IF NOT EXISTS release_deployments (
-        id               BIGSERIAL PRIMARY KEY,
-        deployment_id    TEXT UNIQUE NOT NULL,
-        app_name         TEXT NOT NULL,
-        version          TEXT NOT NULL,
-        environment      TEXT NOT NULL,
-        customer         TEXT,
-        status           TEXT NOT NULL,
-        current_step     TEXT,
-        elapsed_seconds  INTEGER DEFAULT 0,
-        commit_sha       TEXT NOT NULL,
-        image            TEXT,
-        image_digest     TEXT,
-        initiated_by     TEXT NOT NULL,
-        action_type      TEXT NOT NULL DEFAULT 'deploy',
-        workflow_run_id  BIGINT,
-        workflow_url     TEXT,
-        steps            JSONB NOT NULL DEFAULT '[]'::jsonb,
-        logs             TEXT,
-        started_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-        completed_at     TIMESTAMPTZ,
-        error_message    TEXT
-    );
-    CREATE INDEX IF NOT EXISTS release_deployments_app_idx ON release_deployments (app_name, started_at DESC);
-    CREATE INDEX IF NOT EXISTS release_deployments_status_idx ON release_deployments (status);
-
-    -- Seed authoritative initial version for winfotest2.0
-    INSERT INTO release_versions (
-        app_name, version, major, minor, patch, change_type, commit_sha,
-        source_repo, deploy_repo, pr_number, author, release_summary,
-        image, previous_version, classification_source, created_at
-    )
-    VALUES (
-        'winfotest2.0', '1.5.3', 1, 5, 3, 'PATCH', 'fbaf868b4efc',
-        'WinfoSolutions/winfotest2.0', 'WinfoSolutions/winfotest-deploy', 42, 'karan.parmar',
-        'Automated runner orchestration and release management stability updates',
-        'ghcr.io/winfosolutions/winfotest:1.5.3', '1.5.2', 'conventional_commit', now()
-    )
-    ON CONFLICT (app_name, version) DO NOTHING;
-
-    -- Seed baseline deployment state for winfotest2.0 across DEV, TST, UAT
-    INSERT INTO release_deployments (
-        deployment_id, app_name, version, environment, status, current_step,
-        commit_sha, image, initiated_by, action_type, steps, started_at, completed_at
-    )
-    VALUES 
-    (
-        'dep-seed-winfotest-dev', 'winfotest2.0', '1.5.3', 'DEV', 'completed', 'Deployment complete',
-        'fbaf868b4efc', 'ghcr.io/winfosolutions/winfotest:1.5.3', 'system', 'deploy',
-        '[{"name": "Preparing release", "status": "completed"}, {"name": "Semantic version", "status": "completed"}, {"name": "Build image", "status": "completed"}, {"name": "Push image", "status": "completed"}, {"name": "Deploy DEV", "status": "completed"}, {"name": "Health check", "status": "completed"}, {"name": "Deployment complete", "status": "completed"}]'::jsonb,
-        now() - INTERVAL '2 hours', now() - INTERVAL '1 hour 55 minutes'
-    ),
-    (
-        'dep-seed-winfotest-tst', 'winfotest2.0', '1.5.2', 'TST', 'completed', 'Deployment complete',
-        '3a12bcd456ef', 'ghcr.io/winfosolutions/winfotest:1.5.2', 'system', 'deploy',
-        '[{"name": "Preparing release", "status": "completed"}, {"name": "Semantic version", "status": "completed"}, {"name": "Deploy TST", "status": "completed"}, {"name": "Health check", "status": "completed"}, {"name": "Deployment complete", "status": "completed"}]'::jsonb,
-        now() - INTERVAL '1 day', now() - INTERVAL '23 hours 55 minutes'
-    ),
-    (
-        'dep-seed-winfotest-uat', 'winfotest2.0', '1.4.9', 'UAT', 'completed', 'Deployment complete',
-        '9c88ffe1234a', 'ghcr.io/winfosolutions/winfotest:1.4.9', 'system', 'deploy',
-        '[{"name": "Preparing release", "status": "completed"}, {"name": "Semantic version", "status": "completed"}, {"name": "Deploy UAT", "status": "completed"}, {"name": "Health check", "status": "completed"}, {"name": "Deployment complete", "status": "completed"}]'::jsonb,
-        now() - INTERVAL '3 days', now() - INTERVAL '2 days 23 hours 55 minutes'
-    )
-    ON CONFLICT (deployment_id) DO NOTHING;
-    """),
+    (14, "semantic versions, release control plane, and deployment history", _RELEASE_CONTROL_PLANE_DDL),
     (15, "set docker credential mount mode to rw to allow docker login and credential saving", """
     UPDATE credential_configs
     SET mode = 'rw', updated_at = now()
     WHERE name = 'docker';
     """),
     (16, "multi-tenant customer overlays per environment in release applications", """
-    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS environment_customers JSONB NOT NULL DEFAULT '{"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}'::jsonb;
-    UPDATE release_applications
-    SET environment_customers = '{"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []}'::jsonb
-    WHERE app_name = 'winfotest2.0' AND (environment_customers IS NULL OR environment_customers = '{}'::jsonb);
+    ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS environment_customers JSONB NOT NULL DEFAULT '{}'::jsonb;
     """),
     (17, "per-service release artifacts for multi-service releases", """
     CREATE TABLE IF NOT EXISTS release_artifacts (
@@ -423,20 +317,56 @@ MIGRATIONS: List[tuple] = [
     ALTER TABLE release_applications ADD COLUMN IF NOT EXISTS deploy_inputs JSONB NOT NULL DEFAULT '{}'::jsonb;
     ALTER TABLE release_applications ALTER COLUMN environment_customers SET DEFAULT '{}'::jsonb;
     ALTER TABLE release_applications ALTER COLUMN k8s_namespace SET DEFAULT '';
-    UPDATE release_applications
-    SET deploy_workflow = 'winfotest-deploy-dev.yaml',
-        deploy_ref = 'Dev2_Master',
-        deploy_inputs = '{"deploy_env": "{target}", "source_ref": "{source_ref}", "service": "{service}", "change_type": "{change_type}"}'::jsonb
-    WHERE app_name = 'winfotest2.0' AND deploy_workflow = '';
     """),
-    (19, "winfotest2.0 dispatch passes the registered version and deployment id to the Dev2 workflow", """
-    UPDATE release_applications
-    SET deploy_inputs = '{"deploy_env": "{target}", "version": "{version}", "deployment_id": "{deployment_id}", "source_ref": "{source_ref}", "service": "{service}", "change_type": "{change_type}"}'::jsonb
-    WHERE app_name = 'winfotest2.0' AND deploy_workflow = 'winfotest-deploy-dev.yaml'
-      AND deploy_inputs = '{"deploy_env": "{target}", "source_ref": "{source_ref}", "service": "{service}", "change_type": "{change_type}"}'::jsonb;
-    """),
+    (19, "reserved", "SELECT 1;"),
     (20, "record the source ref a release version was built from", """
+    ALTER TABLE IF EXISTS release_versions ADD COLUMN IF NOT EXISTS source_ref TEXT NOT NULL DEFAULT '';
+    """),
+    (21, "create the release control plane where an earlier revision of migration 14 was applied, carry the registered version forward", _RELEASE_CONTROL_PLANE_DDL + """
     ALTER TABLE release_versions ADD COLUMN IF NOT EXISTS source_ref TEXT NOT NULL DEFAULT '';
+
+    DO $$
+    BEGIN
+        IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'release_applications' AND column_name = 'current_version'
+        ) THEN
+            EXECUTE $q$
+                INSERT INTO release_versions (
+                    app_name, version, major, minor, patch, change_type, commit_sha,
+                    source_repo, deploy_repo, previous_version, release_summary, classification_source
+                )
+                SELECT a.app_name, a.current_version,
+                       split_part(a.current_version, '.', 1)::int,
+                       split_part(a.current_version, '.', 2)::int,
+                       split_part(a.current_version, '.', 3)::int,
+                       'BASELINE', COALESCE(a.last_release_sha, ''), a.source_repo, a.deploy_repo,
+                       a.previous_version, 'Carried forward from the previous version registry', 'migrated'
+                FROM release_applications a
+                WHERE a.current_version ~ '^[0-9]+[.][0-9]+[.][0-9]+$'
+                  AND NOT EXISTS (SELECT 1 FROM release_versions v WHERE v.app_name = a.app_name)
+            $q$;
+        END IF;
+    END $$;
+    """),
+    (22, "per-profile opt-in for host Docker access and the controller GitHub token; existing profiles keep the access they had", """
+    ALTER TABLE runner_profiles ADD COLUMN IF NOT EXISTS docker_socket BOOLEAN NOT NULL DEFAULT FALSE;
+    ALTER TABLE runner_profiles ADD COLUMN IF NOT EXISTS app_token BOOLEAN NOT NULL DEFAULT FALSE;
+    UPDATE runner_profiles SET docker_socket = TRUE, app_token = TRUE;
+    """),
+    (23, "store only the SHA-256 of session tokens; record failed sign-ins for rate limiting", """
+    UPDATE ui_sessions SET session_token = encode(sha256(convert_to(session_token, 'UTF8')), 'hex');
+    CREATE TABLE IF NOT EXISTS login_attempts (
+        id           BIGSERIAL PRIMARY KEY,
+        identifier   TEXT NOT NULL,
+        ip           TEXT NOT NULL,
+        attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS login_attempts_identifier_idx ON login_attempts (identifier, attempted_at);
+    CREATE INDEX IF NOT EXISTS login_attempts_ip_idx ON login_attempts (ip, attempted_at);
+    """),
+    (24, "record the runner exit code on executions", """
+    ALTER TABLE executions ADD COLUMN IF NOT EXISTS exit_code INTEGER;
     """),
 ]
 
@@ -498,6 +428,41 @@ def migrate() -> Dict[str, object]:
     return {"applied": applied, "current_version": max([m[0] for m in MIGRATIONS], default=0)}
 
 
+def encrypt_stored_credentials() -> Dict[str, int]:
+    result = {"encrypted": 0, "plaintext_remaining": 0}
+    if not available():
+        return result
+    with cursor() as cur:
+        cur.execute("SELECT name, content FROM credential_configs WHERE content IS NOT NULL AND content <> '' AND content NOT LIKE 'enc:v1:%%'")
+        legacy = list(cur.fetchall())
+    if not legacy:
+        return result
+    if not secrets_store.configured():
+        result["plaintext_remaining"] = len(legacy)
+        logger.warning("credential_content_unencrypted", extra={"component": "database", "count": len(legacy)})
+        return result
+    for row in legacy:
+        sealed = secrets_store.encrypt(secrets_store.CREDENTIAL_CONTENT, row["name"], row["content"])
+        with cursor(commit=True) as cur:
+            cur.execute("UPDATE credential_configs SET content = %s WHERE name = %s AND content = %s", (sealed, row["name"], row["content"]))
+        result["encrypted"] += 1
+    return result
+
+
+def seed_initial_admin() -> bool:
+    password = os.getenv("INITIAL_ADMIN_PASSWORD", "")
+    if not available() or has_admin_users() or not password:
+        return False
+    if len(password) < 12:
+        logger.error("initial_admin_password_too_short", extra={"component": "database"})
+        return False
+    username = os.getenv("INITIAL_ADMIN_USERNAME", "admin").strip() or "admin"
+    email = os.getenv("INITIAL_ADMIN_EMAIL", "").strip().lower() or f"{username}@localhost"
+    upsert_user(username=username, password=password, email=email, role="admin", is_active=True, force_reset=True, expires_in_seconds=7 * 86400)
+    audit("system", "initial_admin_seeded", target=username, detail={"role": "admin", "force_reset": True})
+    return True
+
+
 def schema_version() -> int:
     try:
         with cursor() as cur:
@@ -515,7 +480,12 @@ def health() -> Dict[str, object]:
         with cursor() as cur:
             cur.execute("SELECT 1")
             cur.fetchone()
-        return {"configured": True, "connected": True, "schema_version": schema_version()}
+        version = schema_version()
+        expected = max(m[0] for m in MIGRATIONS)
+        return {
+            "configured": True, "connected": True, "schema_version": version,
+            "expected_schema_version": expected, "migrated": version >= expected,
+        }
     except Exception as exc:
         return {"configured": True, "connected": False, "error": type(exc).__name__}
 
@@ -543,27 +513,24 @@ def is_provisioning_paused() -> bool:
             return False
     except Exception:
         logger.exception("is_provisioning_paused_failed", extra={"component": "database"})
-        return False
+        return True
 
 
 def set_provisioning_paused(paused: bool, updated_by: str = "admin") -> None:
     if not available():
-        return
-    try:
-        with cursor(commit=True) as cur:
-            cur.execute(
-                """
-                INSERT INTO platform_settings (key, value, updated_by, updated_at)
-                VALUES ('provisioning_paused', %s::jsonb, %s, now())
-                ON CONFLICT (key) DO UPDATE SET
-                    value = EXCLUDED.value,
-                    updated_by = EXCLUDED.updated_by,
-                    updated_at = EXCLUDED.updated_at
-                """,
-                (json.dumps(bool(paused)), updated_by),
-            )
-    except Exception:
-        logger.exception("set_provisioning_paused_failed", extra={"component": "database"})
+        raise RuntimeError("Database not available")
+    with cursor(commit=True) as cur:
+        cur.execute(
+            """
+            INSERT INTO platform_settings (key, value, updated_by, updated_at)
+            VALUES ('provisioning_paused', %s::jsonb, %s, now())
+            ON CONFLICT (key) DO UPDATE SET
+                value = EXCLUDED.value,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = EXCLUDED.updated_at
+            """,
+            (json.dumps(bool(paused)), updated_by),
+        )
 
 
 # --------------------------------------------------------------------------
@@ -877,7 +844,7 @@ def has_admin_users() -> bool:
         return True  # If DB unavailable, don't allow bootstrap
     try:
         with cursor() as cur:
-            cur.execute("SELECT COUNT(*) AS c FROM ui_users WHERE role = 'admin' AND is_active = true")
+            cur.execute("SELECT COUNT(*) AS c FROM ui_users WHERE role = 'admin'")
             row = cur.fetchone()
             return int(row["c"]) > 0 if row else False
     except Exception:
@@ -956,6 +923,7 @@ def delete_user(username: str) -> bool:
     if not available() or not username:
         return False
     with cursor(commit=True) as cur:
+        cur.execute("DELETE FROM ui_sessions WHERE LOWER(username) = LOWER(%s)", (username,))
         cur.execute("DELETE FROM ui_users WHERE LOWER(username) = LOWER(%s)", (username,))
         return (cur.rowcount or 0) > 0
 
@@ -1006,8 +974,6 @@ def verify_user_credentials(identifier: str, password: str) -> Tuple[bool, Optio
 
     user = get_user_by_username_or_email(identifier)
     if not user:
-        if admin_tok and hmac.compare_digest(password, admin_tok):
-            return True, {"username": identifier, "role": "admin", "force_reset": False}, None
         return False, None, "invalid_credentials"
 
     if not user.get("is_active", True):
@@ -1016,11 +982,9 @@ def verify_user_credentials(identifier: str, password: str) -> Tuple[bool, Optio
     if not verify_password(password, user["password_hash"]):
         return False, None, "invalid_credentials"
 
-    # Password expiry check paused per Priority 50
-    # if user.get("password_expires_at"):
-    #     now = datetime.now(timezone.utc)
-    #     if now > user["password_expires_at"]:
-    #         return False, user, "password_expired"
+    expires_at = user.get("password_expires_at")
+    if user.get("force_reset") and expires_at and datetime.now(timezone.utc) > expires_at:
+        return False, user, "password_expired"
 
     record_user_login(user["username"])
     return True, user, None
@@ -1104,10 +1068,10 @@ def create_session(username: str, ttl_seconds: int = 3600) -> Dict:
                 "INSERT INTO ui_sessions (session_token, username, created_at, expires_at)"
                 " VALUES (%s, %s, now(), now() + make_interval(secs => %s))"
                 " RETURNING session_token, username, created_at, expires_at",
-                (token, username, ttl_seconds),
+                (hash_token(token), username, ttl_seconds),
             )
             row = cur.fetchone()
-            return dict(row) if row else {"session_token": token, "username": username}
+            return {**dict(row), "session_token": token} if row else {"session_token": token, "username": username}
     except Exception:
         logger.exception("session_create_failed", extra={"component": "database"})
         return {"session_token": token, "username": username}
@@ -1120,14 +1084,14 @@ def get_session(session_token: str) -> Optional[Dict]:
         with cursor(commit=True) as cur:
             cur.execute(
                 "SELECT * FROM ui_sessions WHERE session_token = %s",
-                (session_token,),
+                (hash_token(session_token),),
             )
             row = cur.fetchone()
             if not row:
                 return None
             now = datetime.now(timezone.utc)
             if row["expires_at"] <= now:
-                cur.execute("DELETE FROM ui_sessions WHERE session_token = %s", (session_token,))
+                cur.execute("DELETE FROM ui_sessions WHERE session_token = %s", (hash_token(session_token),))
                 return None
             return dict(row)
     except Exception:
@@ -1140,18 +1104,21 @@ def delete_session(session_token: str) -> None:
         return
     try:
         with cursor(commit=True) as cur:
-            cur.execute("DELETE FROM ui_sessions WHERE session_token = %s", (session_token,))
+            cur.execute("DELETE FROM ui_sessions WHERE session_token = %s", (hash_token(session_token),))
     except Exception:
         logger.exception("session_delete_failed", extra={"component": "database"})
 
 
-def delete_sessions_for_user(username: str) -> int:
-    """Invalidates all active sessions for a given user."""
+def delete_sessions_for_user(username: str, except_token: str = "") -> int:
+    """Invalidates all active sessions for a given user, optionally keeping the caller's own."""
     if not available() or not username:
         return 0
     try:
         with cursor(commit=True) as cur:
-            cur.execute("DELETE FROM ui_sessions WHERE LOWER(username) = LOWER(%s)", (username,))
+            cur.execute(
+                "DELETE FROM ui_sessions WHERE LOWER(username) = LOWER(%s) AND session_token <> %s",
+                (username, hash_token(except_token) if except_token else ""),
+            )
             return cur.rowcount or 0
     except Exception:
         logger.exception("delete_sessions_for_user_failed", extra={"component": "database"})
@@ -1164,9 +1131,78 @@ def cleanup_expired_sessions() -> int:
     try:
         with cursor(commit=True) as cur:
             cur.execute("DELETE FROM ui_sessions WHERE expires_at <= now()")
-            return cur.rowcount or 0
+            removed = cur.rowcount or 0
+            cur.execute("DELETE FROM login_attempts WHERE attempted_at < now() - interval '1 day'")
+            return removed
     except Exception:
         return 0
+
+
+LOGIN_WINDOW_SECONDS = 900
+LOGIN_PAIR_LIMIT = 5
+LOGIN_IDENTIFIER_LIMIT = 25
+LOGIN_IP_LIMIT = 30
+
+
+def login_retry_after(identifier: str, ip: str) -> int:
+    if not available():
+        return 0
+    identifier = (identifier or "").strip().lower()[:200]
+    ip = (ip or "unknown")[:64]
+    try:
+        with cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*) FILTER (WHERE identifier = %(i)s AND ip = %(p)s) AS pair_count,
+                    COUNT(*) FILTER (WHERE identifier = %(i)s) AS identifier_count,
+                    COUNT(*) FILTER (WHERE ip = %(p)s) AS ip_count,
+                    COALESCE(EXTRACT(EPOCH FROM (MIN(attempted_at) FILTER (WHERE identifier = %(i)s AND ip = %(p)s) + make_interval(secs => %(w)s) - now())), 0) AS pair_wait,
+                    COALESCE(EXTRACT(EPOCH FROM (MIN(attempted_at) FILTER (WHERE identifier = %(i)s) + make_interval(secs => %(w)s) - now())), 0) AS identifier_wait,
+                    COALESCE(EXTRACT(EPOCH FROM (MIN(attempted_at) FILTER (WHERE ip = %(p)s) + make_interval(secs => %(w)s) - now())), 0) AS ip_wait
+                FROM login_attempts
+                WHERE attempted_at > now() - make_interval(secs => %(w)s) AND (identifier = %(i)s OR ip = %(p)s)
+                """,
+                {"i": identifier, "p": ip, "w": LOGIN_WINDOW_SECONDS},
+            )
+            row = cur.fetchone() or {}
+    except Exception:
+        logger.exception("login_throttle_read_failed", extra={"component": "database"})
+        return 0
+    waits = []
+    if row.get("pair_count", 0) >= LOGIN_PAIR_LIMIT:
+        waits.append(row["pair_wait"])
+    if row.get("identifier_count", 0) >= LOGIN_IDENTIFIER_LIMIT:
+        waits.append(row["identifier_wait"])
+    if row.get("ip_count", 0) >= LOGIN_IP_LIMIT:
+        waits.append(row["ip_wait"])
+    return max(1, int(max(waits))) if waits else 0
+
+
+def record_login_failure(identifier: str, ip: str) -> None:
+    if not available():
+        return
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute(
+                "INSERT INTO login_attempts (identifier, ip) VALUES (%s, %s)",
+                ((identifier or "").strip().lower()[:200], (ip or "unknown")[:64]),
+            )
+    except Exception:
+        logger.exception("login_failure_record_failed", extra={"component": "database"})
+
+
+def clear_login_failures(identifier: str, ip: str) -> None:
+    if not available():
+        return
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute(
+                "DELETE FROM login_attempts WHERE identifier = %s AND ip = %s",
+                ((identifier or "").strip().lower()[:200], (ip or "unknown")[:64]),
+            )
+    except Exception:
+        logger.exception("login_failure_clear_failed", extra={"component": "database"})
 
 
 # --------------------------------------------------------------------------
@@ -1195,10 +1231,14 @@ def get_credential_config(name: str, include_secret: bool = False) -> Optional[D
                 cur.execute("SELECT name, source, target, mode, env, is_active, file_name, file_type, content, updated_at FROM credential_configs WHERE name = %s", (name,))
             else:
                 cur.execute("SELECT name, source, target, mode, env, is_active, file_name, file_type, (content IS NOT NULL AND content != '') AS has_content, updated_at FROM credential_configs WHERE name = %s", (name,))
-            return cur.fetchone()
+            row = cur.fetchone()
     except Exception:
         logger.exception("credential_config_read_failed", extra={"component": "database"})
         return None
+    if row and include_secret and row.get("content"):
+        row = dict(row)
+        row["content"] = secrets_store.decrypt(secrets_store.CREDENTIAL_CONTENT, name, row["content"])
+    return row
 
 
 def upsert_credential_config(name: str, source: str, target: str, mode: str = "ro",
@@ -1207,6 +1247,8 @@ def upsert_credential_config(name: str, source: str, target: str, mode: str = "r
                              file_type: Optional[str] = None, keep_content: bool = False) -> None:
     if not available():
         return
+    if content:
+        content = secrets_store.encrypt(secrets_store.CREDENTIAL_CONTENT, name, content)
     with cursor(commit=True) as cur:
         if content is None and keep_content:
             cur.execute(
@@ -1273,7 +1315,7 @@ def list_runner_profiles() -> List[Dict]:
         return []
     try:
         with cursor() as cur:
-            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, created_at, updated_at FROM runner_profiles ORDER BY name")
+            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, docker_socket, app_token, created_at, updated_at FROM runner_profiles ORDER BY name")
             rows = []
             for r in cur.fetchall():
                 row = dict(r)
@@ -1311,7 +1353,7 @@ def get_runner_profile(name: str) -> Optional[Dict]:
         return None
     try:
         with cursor() as cur:
-            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, created_at, updated_at FROM runner_profiles WHERE name = %s", (name,))
+            cur.execute("SELECT name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, docker_socket, app_token, created_at, updated_at FROM runner_profiles WHERE name = %s", (name,))
             r = cur.fetchone()
             if not r:
                 return None
@@ -1349,15 +1391,19 @@ def upsert_runner_profile(name: str, runner_group: str, runner_tags: List[str], 
                           required_credentials: Optional[List[str]] = None,
                           optional_credentials: Optional[List[str]] = None,
                           env: Optional[Dict] = None,
-                          is_active: bool = True) -> None:
+                          is_active: bool = True,
+                          docker_socket: bool = False,
+                          app_token: bool = False) -> None:
     if not available():
         return
     with cursor(commit=True) as cur:
         cur.execute(
             """
-            INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+            INSERT INTO runner_profiles (name, runner_group, runner_tags, image, cpu_limit, memory_limit, pids_limit, required_credentials, optional_credentials, env, is_active, docker_socket, app_token, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
             ON CONFLICT (name) DO UPDATE SET
+                docker_socket = EXCLUDED.docker_socket,
+                app_token = EXCLUDED.app_token,
                 runner_group = EXCLUDED.runner_group,
                 runner_tags = EXCLUDED.runner_tags,
                 image = EXCLUDED.image,
@@ -1377,6 +1423,8 @@ def upsert_runner_profile(name: str, runner_group: str, runner_tags: List[str], 
                 json.dumps(optional_credentials or []),
                 json.dumps(env or {}),
                 is_active,
+                bool(docker_socket),
+                bool(app_token),
             ),
         )
 
@@ -1631,22 +1679,40 @@ def get_release_artifacts(app_name: str, version: str) -> List[Dict]:
         return []
 
 
+class VersionNotRegistered(Exception):
+    pass
+
+
+class VersionConflict(Exception):
+    pass
+
+
 def record_release_artifact(app_name: str, version: str, service: str, image: str, image_digest: str) -> Dict:
-    """Upsert one service's immutable artifact identity onto an already-registered release version."""
+    """Link one service's immutable artifact to a registered release version. Never replaces a recorded digest."""
     if not available():
         raise RuntimeError("Database not available")
     v = version.lstrip("v")
     with cursor(commit=True) as cur:
+        cur.execute("SELECT 1 FROM release_versions WHERE app_name = %s AND version = %s", (app_name, v))
+        if not cur.fetchone():
+            raise VersionNotRegistered(f"Version {v} is not registered for {app_name}.")
         cur.execute("""
             INSERT INTO release_artifacts (app_name, version, service, image, image_digest, created_at, updated_at)
             VALUES (%s, %s, %s, %s, %s, now(), now())
-            ON CONFLICT (app_name, version, service) DO UPDATE SET
-                image = EXCLUDED.image,
-                image_digest = EXCLUDED.image_digest,
-                updated_at = now()
-            RETURNING service, image, image_digest, created_at, updated_at
+            ON CONFLICT (app_name, version, service) DO NOTHING
         """, (app_name, v, service, image, image_digest))
-        return dict(cur.fetchone())
+        cur.execute("""
+            SELECT service, image, image_digest, created_at, updated_at
+            FROM release_artifacts
+            WHERE app_name = %s AND version = %s AND service = %s
+        """, (app_name, v, service))
+        row = dict(cur.fetchone())
+        if row["image_digest"] != image_digest:
+            raise VersionConflict(
+                f"The {service} artifact of {app_name} {v} is already registered with digest "
+                f"{row['image_digest']} and cannot be replaced."
+            )
+        return row
 
 
 def register_release_version(
@@ -1675,7 +1741,7 @@ def register_release_version(
         c_type = "PATCH"
 
     with cursor(commit=True) as cur:
-        # Concurrency safety: Lock the latest version row for this application during transaction
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"release:{app_name}",))
         cur.execute("""
             SELECT id, app_name, version, major, minor, patch, change_type,
                    commit_sha, source_repo, deploy_repo, pr_number, pr_title,
@@ -1685,7 +1751,6 @@ def register_release_version(
             WHERE app_name = %s
             ORDER BY major DESC, minor DESC, patch DESC, id DESC
             LIMIT 1
-            FOR UPDATE
         """, (app_name,))
         current = cur.fetchone()
         if current:
@@ -1703,6 +1768,23 @@ def register_release_version(
             new_minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else prev_minor
             new_patch = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else prev_patch
             new_v_str = f"{new_major}.{new_minor}.{new_patch}"
+            cur.execute(
+                "SELECT commit_sha, image_digest FROM release_versions WHERE app_name = %s AND version = %s",
+                (app_name, new_v_str),
+            )
+            existing = cur.fetchone()
+            if existing:
+                placeholders = ("", "latest")
+                if commit_sha not in placeholders and existing["commit_sha"] not in placeholders and existing["commit_sha"] != commit_sha:
+                    raise VersionConflict(
+                        f"{app_name} {new_v_str} is already registered for commit {existing['commit_sha']} "
+                        f"and cannot be re-registered for {commit_sha}."
+                    )
+                if image_digest and existing["image_digest"] and existing["image_digest"] != image_digest:
+                    raise VersionConflict(
+                        f"{app_name} {new_v_str} is already registered with digest {existing['image_digest']} "
+                        f"and cannot be replaced."
+                    )
         else:
             # Automatic semantic bump calculation
             if c_type == "MAJOR":
@@ -1728,14 +1810,13 @@ def register_release_version(
             )
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
             ON CONFLICT (app_name, version) DO UPDATE SET
-                commit_sha = EXCLUDED.commit_sha,
-                pr_number = EXCLUDED.pr_number,
-                pr_title = EXCLUDED.pr_title,
-                author = EXCLUDED.author,
-                release_summary = EXCLUDED.release_summary,
-                image = EXCLUDED.image,
-                image_digest = EXCLUDED.image_digest,
-                classification_source = EXCLUDED.classification_source
+                commit_sha = CASE WHEN EXCLUDED.commit_sha IN ('', 'latest') THEN release_versions.commit_sha ELSE EXCLUDED.commit_sha END,
+                pr_number = COALESCE(EXCLUDED.pr_number, release_versions.pr_number),
+                pr_title = COALESCE(NULLIF(EXCLUDED.pr_title, ''), release_versions.pr_title),
+                author = COALESCE(NULLIF(EXCLUDED.author, ''), release_versions.author),
+                release_summary = COALESCE(NULLIF(EXCLUDED.release_summary, ''), release_versions.release_summary),
+                image = COALESCE(NULLIF(EXCLUDED.image, ''), release_versions.image),
+                image_digest = COALESCE(NULLIF(EXCLUDED.image_digest, ''), release_versions.image_digest)
             RETURNING id, app_name, version, major, minor, patch, change_type,
                       commit_sha, source_repo, deploy_repo, pr_number, pr_title,
                       author, release_summary, image, image_digest, previous_version,

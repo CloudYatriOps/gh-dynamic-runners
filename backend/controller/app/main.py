@@ -43,6 +43,9 @@ def create_app() -> Flask:
         try:
             result = database.migrate()
             logger.info("database_ready", extra={"component": "database", **result})
+            logger.info("credential_encryption", extra={"component": "database", **database.encrypt_stored_credentials()})
+            if database.seed_initial_admin():
+                logger.info("initial_admin_seeded", extra={"component": "database"})
         except Exception:
             logger.exception("database_migration_failed", extra={"component": "database"})
     else:

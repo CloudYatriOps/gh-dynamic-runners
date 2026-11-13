@@ -1,292 +1,204 @@
-name: Deploy Platform to winfodevops01
+name: Deploy
+
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'backend/controller/**'
-      - 'frontend/**'
-      - 'runner/image/**'
-      - 'config/**'
-      - 'infra/docker/**'
-      - 'infra/scripts/**'
-      - '.github/workflows/deploy.yml'
-concurrency: {group: deploy-platform, cancel-in-progress: false}
+    inputs:
+      build_run_id:
+        description: Run ID of a successful Build workflow run that published images
+        type: string
+        required: true
+      e2e_label:
+        description: Optional capability tag of a profile; when set, runs a smoke job on a runner provisioned for that tag after deployment
+        type: string
+        required: false
+        default: ''
 
-env:
-  DEPLOY_ROOT: /opt/winfo-github-dynamic-runners
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    # The existing static bootstrap runner on winfodevops01. It is NOT a
-    # dynamic-runner target: start_runner() only provisions for jobs carrying
-    # the configured dynamic opt-in label, and this job never sets it.
-    runs-on: [self-hosted, Actions]
+    name: Deploy
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+      APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+      ACME_EMAIL: ${{ vars.ACME_EMAIL }}
+      GH_APP_ID: ${{ vars.GH_APP_ID }}
+      GH_APP_INSTALLATION_ID: ${{ vars.GH_APP_INSTALLATION_ID }}
+      RUNNER_GROUP: ${{ vars.RUNNER_GROUP || 'Default' }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Validate required secrets are present
+      - name: Validate configuration
         env:
-          APP_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
-          APP_ID: ${{ vars.CONTROLLER_GITHUB_APP_ID }}
-          INSTALL_ID: ${{ vars.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
-          WEBHOOK_SECRET: ${{ secrets.CONTROLLER_WEBHOOK_SECRET }}
-          DB_PASSWORD: ${{ secrets.CONTROLLER_DATABASE_PASSWORD }}
-          GHCR_PAT: ${{ secrets.WINFO_GH_PAT }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          INITIAL_ADMIN_PASSWORD: ${{ secrets.INITIAL_ADMIN_PASSWORD }}
         run: |
-          fail=0
-          for name in APP_KEY APP_ID INSTALL_ID WEBHOOK_SECRET DB_PASSWORD GHCR_PAT; do
-            if [ -z "${!name}" ]; then echo "::error::secret for $name is not set"; fail=1; fi
+          missing=""
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH APP_DOMAIN ACME_EMAIL GH_APP_ID GH_APP_INSTALLATION_ID DEPLOY_SSH_PRIVATE_KEY DEPLOY_KNOWN_HOSTS GH_APP_PRIVATE_KEY INITIAL_ADMIN_PASSWORD; do
+            [ -n "${!name}" ] || missing="$missing $name"
           done
-          [ "$fail" -eq 0 ] || { echo "See docs/GITHUB_APP.md section 3."; exit 1; }
-
-      - name: Deploy files
-        run: |
-          sudo mkdir -p "$DEPLOY_ROOT"
-          sudo chown -R "$(id -u):$(id -g)" "$DEPLOY_ROOT"
-          # Never overwrite live secrets, live config, or persisted logs.
-          rsync -a --delete --exclude .git \
-            --exclude /infra/docker/.env \
-            --exclude /infra/docker/logs \
-            --exclude /infra/docker/secrets \
-            --exclude /config/runners.yml \
-            ./ "$DEPLOY_ROOT/"
-
-      - name: Provision runtime secrets and configuration
-        working-directory: ${{ env.DEPLOY_ROOT }}
-        env:
-          AUTH_MODE: github_app
-          GITHUB_APP_PRIVATE_KEY: ${{ secrets.CONTROLLER_GITHUB_APP_PRIVATE_KEY }}
-          GITHUB_APP_ID: ${{ vars.CONTROLLER_GITHUB_APP_ID }}
-          GITHUB_APP_INSTALLATION_ID: ${{ vars.CONTROLLER_GITHUB_APP_INSTALLATION_ID }}
-          WEBHOOK_SECRET: ${{ secrets.CONTROLLER_WEBHOOK_SECRET }}
-          DATABASE_PASSWORD: ${{ secrets.CONTROLLER_DATABASE_PASSWORD }}
-          ADMIN_API_TOKEN: ${{ secrets.CONTROLLER_ADMIN_API_TOKEN }}
-          GHCR_PAT: ${{ secrets.WINFO_GH_PAT }}
-          GITHUB_ORG: ${{ github.repository_owner }}
-          CONTROLLER_GIT_SHA: ${{ github.sha }}
-          CONTROLLER_PORT: "8889"
-          FRONTEND_PORT: "8888"
-          METRICS_PORT: "9999"
-        run: |
-          mkdir -p infra/docker/secrets infra/docker/logs
-          chmod 711 infra/docker/secrets
-          # Bind-mounted into the controller at /app/logs; the controller
-          # runs as uid 10001 and needs write access to log executions.
-          sudo chown -R 10001:10001 infra/docker/logs
-          printf '%s' "$GITHUB_APP_PRIVATE_KEY" > infra/docker/secrets/github-app.pem
-          chmod 600 infra/docker/secrets/github-app.pem
-          sudo chown 10001:10001 infra/docker/secrets/github-app.pem
-
-          # docker-py's `docker.from_env()` (used by runners.py to launch
-          # runner containers) resolves registry auth from
-          # $HOME/.docker/config.json inside the controller container, not
-          # from any `docker login` run on the host. Render it here so the
-          # controller can pull private ghcr.io/winfosolutions/* images.
-          ghcr_auth=$(printf '%s:%s' "productit-winfo" "$GHCR_PAT" | base64 -w0)
-          printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$ghcr_auth" > infra/docker/secrets/docker-config.json
-          chmod 600 infra/docker/secrets/docker-config.json
-          sudo chown 10001:10001 infra/docker/secrets/docker-config.json
-
-          # Find and copy host kubeconfig to container secrets so controller (uid 10001) can read it
-          KUBECONFIG_SOURCE=""
-          for candidate in "/home/oci/.kube/config" "${HOME}/.kube/config" "$HOME/.kube/config" "/root/.kube/config"; do
-            if [ -f "$candidate" ] && [ -s "$candidate" ]; then
-              KUBECONFIG_SOURCE="$candidate"
-              break
-            fi
-          done
-
-          if [ -n "$KUBECONFIG_SOURCE" ]; then
-            echo "Found host kubeconfig at $KUBECONFIG_SOURCE"
-            sudo cp -L "$KUBECONFIG_SOURCE" infra/docker/secrets/kubeconfig
-            sudo chown 10001:10001 infra/docker/secrets/kubeconfig
-            sudo chmod 644 infra/docker/secrets/kubeconfig
-            ls -la infra/docker/secrets/kubeconfig
-          else
-            echo "No kubeconfig found in standard paths (/home/oci/.kube/config, $HOME/.kube/config). Searching host:"
-            find /home -name "config" -path "*/.kube/*" 2>/dev/null || true
-          fi
-
-          # Restore strict permissions on .oci credentials if present so OCI CLI never complains about open keys
-          for user_home in "/home/oci" "${HOME}" "/home/runner"; do
-            if [ -d "$user_home/.oci" ]; then
-              chmod 700 "$user_home/.oci" 2>/dev/null || sudo chmod 700 "$user_home/.oci" 2>/dev/null || true
-              chmod 600 "$user_home/.oci"/* 2>/dev/null || sudo chmod 600 "$user_home/.oci"/* 2>/dev/null || true
-            fi
-          done
-
-          export GITHUB_ORG_URL="${{ github.server_url }}/${{ github.repository_owner }}"
-          export CONTROLLER_VERSION="${{ github.ref_name }}-${GITHUB_SHA::12}"
-          export HOST_HOME="${HOST_HOME:-${HOME:-/home/oci}}"
-          export K8S_ENABLED="${K8S_ENABLED:-true}"
-          export GH_TOKEN="${WINFO_GH_PAT:-${GHCR_PAT:-}}"
-          export RELEASE_APP="${RELEASE_APP:-winfotest2.0}"
-          export RELEASE_SOURCE_REPO="${RELEASE_SOURCE_REPO:-WinfoSolutions/winfotest2.0}"
-          export RELEASE_DEPLOY_REPO="${RELEASE_DEPLOY_REPO:-WinfoSolutions/winfotest-deploy}"
-          export RELEASE_ENVIRONMENTS="${RELEASE_ENVIRONMENTS:-dev,tst,uat}"
-          export K8S_NAMESPACE="${K8S_NAMESPACE:-wt-os}"
-          export KUBECONFIG="${KUBECONFIG:-/run/secrets/kubeconfig}"
-
-          test -f infra/docker/.env || cp infra/docker/.env.example infra/docker/.env
-          ./infra/scripts/render-env.sh infra/docker/.env \
-            GITHUB_ORG GITHUB_ORG_URL GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
-            WEBHOOK_SECRET DATABASE_PASSWORD ADMIN_API_TOKEN \
-            CONTROLLER_VERSION CONTROLLER_GIT_SHA \
-            CONTROLLER_PORT FRONTEND_PORT METRICS_PORT HOST_HOME \
-            K8S_ENABLED RELEASE_APP RELEASE_SOURCE_REPO RELEASE_DEPLOY_REPO \
-            RELEASE_ENVIRONMENTS K8S_NAMESPACE KUBECONFIG GH_TOKEN
-          chmod 600 infra/docker/.env
-
-          # Sync seed runner configuration
-          cp config/runners.example.yml config/runners.yml
-
-      - name: Validate compose and runner configuration
-        working-directory: ${{ env.DEPLOY_ROOT }}
-        run: |
-          docker compose -f infra/docker/docker-compose.yml config >/dev/null
-          python3 -c "import yaml,sys; yaml.safe_load(open('config/runners.yml')); print('runners.yml parses')"
-
-      - name: Start PostgreSQL and wait for health
-        working-directory: ${{ env.DEPLOY_ROOT }}
-        run: |
-          # Started on its own first so migrations have a live database. This
-          # never destroys data: the named volume is not touched, and nothing
-          # in this repository runs docker volume rm/prune or any DROP.
-          docker compose -f infra/docker/docker-compose.yml up -d postgres
-          for i in $(seq 1 30); do
-            state=$(docker inspect --format '{{.State.Health.Status}}' gh-dynamic-runners-postgres 2>/dev/null || echo starting)
-            [ "$state" = "healthy" ] && break
-            sleep 3
-          done
-          [ "$state" = "healthy" ] || { echo "::error::PostgreSQL did not become healthy"; exit 1; }
-
-      - name: Build and start controller and frontend
-        working-directory: ${{ env.DEPLOY_ROOT }}
-        run: |
-          docker ps -q --filter "label=gh-dynamic-runner.managed=true" | xargs -r docker rm -f || true
-          docker ps -q --filter "name=winfo-rg" | xargs -r docker rm -f || true
-          docker container prune -f --filter "label=gh-dynamic-runner.managed=true" || true
-          docker container prune -f --filter "label=com.winfosolutions.runner.managed=true" || true
-          export DOCKER_SOCK_GID="$(stat -c '%g' /var/run/docker.sock)"
-          for attempt in 1 2 3 4 5; do
-            if docker compose -f infra/docker/docker-compose.yml build controller && \
-               docker compose -f infra/docker/docker-compose.yml up -d controller frontend; then
-              echo "docker compose up succeeded on attempt ${attempt}"
-              break
-            fi
-            echo "docker compose attempt ${attempt} failed, sleeping 15s..."
-            sleep 15
-            if [ "$attempt" -eq 5 ]; then
-              echo "::error::docker compose up failed after 5 attempts"
-              exit 1
-            fi
-          done
-          docker build --no-cache -t ghcr.io/winfosolutions/gh-runner-base:latest runner/image/base/
-
-      - name: Verify health and report deployment
-        working-directory: ${{ env.DEPLOY_ROOT }}
-        run: |
-          port=$(grep -E '^CONTROLLER_PORT=' infra/docker/.env | cut -d= -f2)
-          port=${port:-8889}
-          ok=0
-          echo "Waiting for controller to become healthy on port ${port}..."
-          for i in $(seq 1 45); do
-            # 1. Try direct host curl to controller port
-            if curl -fsS --max-time 5 "http://127.0.0.1:${port}/healthz" >/tmp/health.json 2>/dev/null; then
-              echo "Controller became healthy via host port ${port} on attempt ${i}!"
-              ok=1
-              break
-            fi
-
-            # 2. Try querying health endpoint from inside the controller container
-            if docker exec gh-dynamic-runners-controller python -c "import urllib.request,sys; res=urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4); sys.stdout.write(res.read().decode())" >/tmp/health.json 2>/dev/null; then
-              echo "Controller became healthy via container exec on attempt ${i}!"
-              ok=1
-              break
-            fi
-
-            # 3. Check docker container health status
-            container_health=$(docker inspect --format '{{.State.Health.Status}}' gh-dynamic-runners-controller 2>/dev/null || echo "starting")
-            if [ "$container_health" = "healthy" ]; then
-              echo "Docker reported controller container healthy on attempt ${i}!"
-              docker exec gh-dynamic-runners-controller python -c "import urllib.request,sys; sys.stdout.write(urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4).read().decode())" >/tmp/health.json 2>/dev/null || true
-              ok=1
-              break
-            fi
-
-            echo "Attempt ${i}/45: controller not ready yet (docker health: ${container_health}), retrying in 3s..."
-            sleep 3
-          done
-          if [ "$ok" -ne 1 ]; then
-            echo "::error::controller did not become healthy within 135 seconds"
-            echo "Testing host curl verbose:"
-            curl -v --max-time 5 "http://127.0.0.1:${port}/healthz" || true
-            docker compose -f infra/docker/docker-compose.yml logs --tail 100 controller || true
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets or variables:$missing. See docs/DEPLOYMENT.md, section 'Repository secrets and variables'."
             exit 1
           fi
-          jq . /tmp/health.json || cat /tmp/health.json || true
-          echo "=== Waiting 10s for initial polling cycle ==="
-          sleep 10
-          echo "=== Controller Logs ==="
-          docker compose -f infra/docker/docker-compose.yml logs --tail 100 controller || true
-          echo "=== Docker Process List ==="
-          docker ps -a || true
-          echo "=== Release Management Overview Verification ==="
-          admin_token=$(grep -E '^ADMIN_API_TOKEN=' infra/docker/.env | cut -d= -f2 || true)
-          if [ -n "$admin_token" ]; then
-            curl -fsS -H "Authorization: Bearer $admin_token" "http://127.0.0.1:${port}/api/releases/overview" > /tmp/releases.json 2>/dev/null || \
-            docker exec gh-dynamic-runners-controller python -c "import urllib.request,sys,json; req=urllib.request.Request('http://127.0.0.1:8080/api/releases/overview', headers={'Authorization': 'Bearer $admin_token'}); sys.stdout.write(urllib.request.urlopen(req, timeout=8).read().decode())" > /tmp/releases.json 2>/dev/null || true
-            if [ -s /tmp/releases.json ]; then
-              echo "Releases overview API response:"
-              jq . /tmp/releases.json
-            fi
-          fi
+          [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::build_run_id must be a numeric workflow run ID"; exit 1; }
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "::error::DEPLOY_HOST must be a hostname or IPv4 address"; exit 1; }
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "::error::DEPLOY_USER is not a valid Linux user name"; exit 1; }
+          [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "::error::DEPLOY_PORT must be numeric"; exit 1; }
+          [[ "$DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]{3,}$ ]] || { echo "::error::DEPLOY_PATH must be an absolute path such as /opt/gh-dynamic-runners"; exit 1; }
+          [[ "$APP_DOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || { echo "::error::APP_DOMAIN must be a lowercase DNS name"; exit 1; }
+          getent hosts "$APP_DOMAIN" > /dev/null || { echo "::error::APP_DOMAIN $APP_DOMAIN does not resolve in DNS. Create the A/AAAA record before deploying; Caddy cannot obtain a certificate without it."; exit 1; }
+          [[ "$GH_APP_ID" =~ ^[0-9]+$ && "$GH_APP_INSTALLATION_ID" =~ ^[0-9]+$ ]] || { echo "::error::GH_APP_ID and GH_APP_INSTALLATION_ID must be numeric"; exit 1; }
 
-      - name: Validate Runner Image and CLI Packages (OCI, AWS, Kubectl, Helm, Terraform)
+      - name: Verify the Build run and download its manifest
+        id: verify
         run: |
-          echo "=== Testing ghcr.io/winfosolutions/gh-runner-base:latest container creation and tool packages ==="
-          docker run --rm --entrypoint /bin/bash ghcr.io/winfosolutions/gh-runner-base:latest -c '
-            set -e
-            echo "--- User and OS ---"
-            id
-            uname -a
-            echo "--- CLI Tooling Validation ---"
-            echo -n "Python: "; python3 --version
-            echo -n "Pip: "; pip3 --version
-            echo -n "GitHub CLI: "; gh --version | head -1
-            echo -n "Terraform: "; terraform -version | head -1
-            echo "--- PATH and /usr/local/bin inspection ---"
-            echo "PATH=$PATH"
-            ls -la /usr/local/bin || true
-            ls -la /opt/oci-cli-venv/bin || true
-            echo -n "OCI CLI: "; /opt/oci-cli-venv/bin/oci --version || true
-            echo -n "OCI CLI (via PATH): "; oci --version
-            echo -n "AWS CLI: "; aws --version
-            echo -n "Kubectl: "; kubectl version --client
-            echo -n "Helm: "; helm version --short
-            echo -n "Helmfile: "; helmfile --version
-            echo -n "Helm-docs: "; helm-docs --version
-            echo -n "ArgoCD: "; argocd version --client --short
-            echo -n "Docker CLI: "; docker --version
-            echo "--- OCI CLI execution smoke test ---"
-            oci --help > /dev/null && echo "OCI CLI executed successfully!"
-            echo "✓ ALL REQUIRED RUNNER PACKAGES VERIFIED SUCCESSFULLY"
-          '
-          # Migrations run at controller startup; surface the resulting version.
+          set -euo pipefail
+          run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${BUILD_RUN_ID}")" || { echo "::error::Build run ${BUILD_RUN_ID} was not found in ${GITHUB_REPOSITORY}"; exit 1; }
+          build_workflow_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml" --jq .id)"
+          echo "$run_json" | jq -e --arg repo "$GITHUB_REPOSITORY" --argjson wf "$build_workflow_id" '
+            .repository.full_name == $repo and .head_repository.full_name == $repo and .workflow_id == $wf and .status == "completed" and .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")' > /dev/null \
+            || { echo "::error::Run ${BUILD_RUN_ID} is not a successful push or manual run of this repository's Build workflow"; exit 1; }
+          run_sha="$(echo "$run_json" | jq -r .head_sha)"
+          gh run download "$BUILD_RUN_ID" -R "$GITHUB_REPOSITORY" -n build-manifest -D manifest || { echo "::error::Run ${BUILD_RUN_ID} has no build-manifest artifact; it did not publish images. Run Build on main, or manually with publish enabled."; exit 1; }
+          lower="$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$run_sha" --arg run "$BUILD_RUN_ID" --arg lower "$lower" '
+            .schema == 1 and .repository == $repo and .source_sha == $sha and .build_run_id == $run
+            and (.controller.digest | test("^sha256:[0-9a-f]{64}$")) and (.runner.digest | test("^sha256:[0-9a-f]{64}$"))
+            and (.controller.image | startswith("ghcr.io/" + $lower + "-controller:")) and (.runner.image | startswith("ghcr.io/" + $lower + "-runner:"))' manifest/build-manifest.json > /dev/null \
+            || { echo "::error::The build manifest does not match this repository, run or commit"; exit 1; }
+          controller="$(jq -r '(.controller.image | split(":")[0]) + "@" + .controller.digest' manifest/build-manifest.json)"
+          runner="$(jq -r '(.runner.image | split(":")[0]) + "@" + .runner.digest' manifest/build-manifest.json)"
           {
-            echo "### Deployment"
-            echo ""
-            echo "| Field | Value |"
-            echo "|---|---|"
-            echo "| Commit | \`${{ github.sha }}\` |"
-            echo "| Version | \`${{ github.ref_name }}\` |"
-            echo "| Health | \`$(jq -r .status /tmp/health.json)\` |"
-            echo "| Schema version | \`$(jq -r '.database.schema_version // "n/a"' /tmp/health.json)\` |"
-            echo "| Docker | \`$(jq -r .docker.available /tmp/health.json)\` |"
-            if [ -s /tmp/releases.json ]; then
-              echo "| Release Configured | \`$(jq -r .configured /tmp/releases.json)\` |"
-              echo "| Release App | \`$(jq -r '.applications[0].application // "n/a"' /tmp/releases.json)\` |"
-              echo "| Release Stages | \`$(jq -r '.stages | join(", ")' /tmp/releases.json)\` |"
+            echo "sha=${run_sha}"
+            echo "controller=${controller}"
+            echo "runner=${runner}"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.verify.outputs.sha }}
+
+      - name: Configure SSH with a verified host key
+        env:
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null || { echo "::error::DEPLOY_SSH_PRIVATE_KEY is not a valid private key"; exit 1; }
+          lookup="$DEPLOY_HOST"
+          [ "$DEPLOY_PORT" = "22" ] || lookup="[${DEPLOY_HOST}]:${DEPLOY_PORT}"
+          ssh-keygen -F "$lookup" -f ~/.ssh/known_hosts > /dev/null || { echo "::error::DEPLOY_KNOWN_HOSTS has no entry for ${lookup}. Generate it with: ssh-keyscan -p ${DEPLOY_PORT} ${DEPLOY_HOST}"; exit 1; }
+          cat > ~/.ssh/config <<EOF
+          Host target
+            HostName ${DEPLOY_HOST}
+            User ${DEPLOY_USER}
+            Port ${DEPLOY_PORT}
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            BatchMode yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/known_hosts
+            ConnectTimeout 20
+          EOF
+          ssh target 'sudo -n true' || { echo "::error::SSH to ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PORT} failed or ${DEPLOY_USER} does not have passwordless sudo"; exit 1; }
+
+      - name: Transfer the deployment bundle
+        run: |
+          set -euo pipefail
+          bundle="$(mktemp -d)"
+          bash infra/scripts/make-bundle.sh "$bundle"
+          ssh target "sudo -n install -d -o \"\$(id -un)\" -m 755 '${DEPLOY_PATH}' && cd '${DEPLOY_PATH}' && rm -rf frontend/src"
+          tar -C "$bundle" -cf - . | ssh target "cd '${DEPLOY_PATH}' && tar --no-same-owner -xf -"
+
+      - name: Deploy the exact images from the build manifest
+        env:
+          CONTROLLER_IMAGE: ${{ steps.verify.outputs.controller }}
+          RUNNER_IMAGE: ${{ steps.verify.outputs.runner }}
+          SOURCE_SHA: ${{ steps.verify.outputs.sha }}
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+          GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          INITIAL_ADMIN_PASSWORD: ${{ secrets.INITIAL_ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          {
+            for name in CONTROLLER_IMAGE RUNNER_IMAGE SOURCE_SHA BUILD_RUN_ID APP_DOMAIN ACME_EMAIL GITHUB_OWNER GH_APP_ID GH_APP_INSTALLATION_ID RUNNER_GROUP INITIAL_ADMIN_PASSWORD GHCR_USER GHCR_TOKEN; do
+              printf '%s=%q\n' "$name" "${!name}"
+            done
+          } | ssh target "cd '${DEPLOY_PATH}' && umask 077 && cat > .deploy.env"
+          printf '%s\n' "$GH_APP_PRIVATE_KEY" | ssh target "cd '${DEPLOY_PATH}' && umask 077 && cat > .app-key.pem"
+          ssh target "sudo -n bash '${DEPLOY_PATH}/infra/scripts/remote-deploy.sh' '${DEPLOY_PATH}'"
+
+      - name: Remove delivered secrets from the host if the deployment stopped early
+        if: always()
+        run: ssh target "rm -f '${DEPLOY_PATH}/.deploy.env' '${DEPLOY_PATH}/.app-key.pem'" || true
+
+      - name: Verify the public endpoint
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            if body="$(curl -fsS --max-time 10 "https://${APP_DOMAIN}/healthz")" && echo "$body" | jq -e '.status == "ok"' > /dev/null; then
+              echo "$body" | jq .
+              exit 0
             fi
+            sleep 10
+          done
+          echo "::error::https://${APP_DOMAIN}/healthz did not return a healthy response within 5 minutes. Check that DNS points at the server and that ports 80 and 443 are open."
+          exit 1
+
+      - name: Summary
+        env:
+          CONTROLLER_IMAGE: ${{ steps.verify.outputs.controller }}
+          RUNNER_IMAGE: ${{ steps.verify.outputs.runner }}
+          SOURCE_SHA: ${{ steps.verify.outputs.sha }}
+        run: |
+          {
+            echo "### Deployed"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Console | https://${APP_DOMAIN} |"
+            echo "| Source commit | \`${SOURCE_SHA}\` |"
+            echo "| Build run | ${BUILD_RUN_ID} |"
+            echo "| Controller | \`${CONTROLLER_IMAGE}\` |"
+            echo "| Runner | \`${RUNNER_IMAGE}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  runner-smoke:
+    name: Runner smoke test
+    needs: deploy
+    if: inputs.e2e_label != ''
+    runs-on: ${{ fromJSON(format('["self-hosted","{0}"]', inputs.e2e_label)) }}
+    timeout-minutes: 15
+    steps:
+      - name: Confirm the job ran on a dynamic runner without the Docker socket
+        run: |
+          echo "runner: ${RUNNER_NAME:-unknown}"
+          if [ -S /var/run/docker.sock ]; then
+            echo "::error::the Docker socket is mounted into the runner"
+            exit 1
+          fi
+          python3 --version
+          git --version

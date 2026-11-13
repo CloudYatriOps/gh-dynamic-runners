@@ -20,7 +20,7 @@ import yaml
 from docker.errors import DockerException
 from flask import Blueprint, jsonify, request
 
-from app import database, execution_log, github_client, platform_config, release_management, runners
+from app import database, execution_log, github_client, platform_config, release_management, runners, secrets_store
 from app.platform_config import ConfigError, platform, settings
 from app.redact import redact
 
@@ -35,30 +35,40 @@ def admin_token() -> str:
     return os.getenv("ADMIN_API_TOKEN", "")
 
 
+SESSION_COOKIE = "ui_session"
+CSRF_HEADER = "X-Requested-With"
+CSRF_VALUE = "gh-dynamic-runners"
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def _secure_request() -> bool:
+    return request.is_secure or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip() == "https"
+
+
+def set_session_cookie(response, token: str, max_age: int = 3600):
+    response.set_cookie(SESSION_COOKIE, token, max_age=max_age, httponly=True, secure=_secure_request(), samesite="Strict", path="/")
+    return response
+
+
+def clear_session_cookie(response):
+    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=_secure_request(), samesite="Strict")
+    return response
+
+
 def get_authenticated_user() -> Optional[Dict]:
-    """Resolves caller from Authorization header or cookie with full RBAC role details.
-    
+    """Resolves the caller from the Authorization header with full RBAC role details.
+
     Supports:
     - Authorization: Bearer <ADMIN_API_TOKEN> (automation / cli -> admin role)
     - Authorization: Bearer <session_token> (UI session -> role from db)
     - Authorization: Session <session_token>
-    - Cookie: ui_session=<session_token>
     """
     auth_header = request.headers.get("Authorization", "").strip()
-    token = ""
-    if auth_header.startswith("Bearer "):
-        token = auth_header[len("Bearer "):].strip()
-    elif auth_header.startswith("Session "):
-        token = auth_header[len("Session "):].strip()
-    elif request.cookies.get("ui_session"):
-        token = request.cookies.get("ui_session", "").strip()
+    bearer = auth_header[len("Bearer "):].strip() if auth_header.startswith("Bearer ") else ""
+    token = request.cookies.get(SESSION_COOKIE, "").strip()
 
-    if not token:
-        return None
-
-    # Check ADMIN_API_TOKEN first
     expected_admin = admin_token()
-    if expected_admin and hmac.compare_digest(token, expected_admin):
+    if bearer and expected_admin and hmac.compare_digest(bearer.encode("utf-8"), expected_admin.encode("utf-8")):
         return {
             "username": "admin",
             "role": "admin",
@@ -68,72 +78,53 @@ def get_authenticated_user() -> Optional[Dict]:
             "auth_type": "token",
         }
 
-    # Check server-side UI session
+    if not token:
+        return None
     session = database.get_session(token)
-    if session:
-        username = session["username"]
-        # Lookup user role and status in database
-        user_record = database.get_user_by_username_or_email(username)
-        if user_record and not user_record.get("is_active", True):
-            database.delete_session(token)
-            return None
+    if not session:
+        return None
+    username = session["username"]
+    user_record = database.get_user_by_username_or_email(username)
+    if not user_record or not user_record.get("is_active", True):
+        database.delete_session(token)
+        return None
 
-        role = (user_record.get("role") if user_record else "admin") or "admin"
-        force_reset = bool(user_record.get("force_reset", False)) if user_record else False
-
-        return {
-            "username": username,
-            "role": role,
-            "is_admin": role == "admin",
-            "can_audit": role in ("admin", "audit"),
-            "can_read": True,
-            "force_reset": force_reset,
-            "auth_type": "session",
-            "expires_at": session.get("expires_at"),
-            "token": token,
-        }
-
-    return None
+    role = user_record.get("role") or "read"
+    return {
+        "username": username,
+        "role": role,
+        "is_admin": role == "admin",
+        "can_audit": role in ("admin", "audit"),
+        "can_read": True,
+        "force_reset": bool(user_record.get("force_reset", False)),
+        "auth_type": "session",
+        "expires_at": session.get("expires_at"),
+        "token": token,
+    }
 
 
-def require_auth(func: Callable) -> Callable:
-    """Requires any authenticated user (read, audit, or admin)."""
-    @functools.wraps(func)
-    def wrapper(*args, **kwargs):
-        user = get_authenticated_user()
-        if not user:
-            return jsonify({"error": "unauthorized", "detail": "Authentication required. Please sign in."}), 401
-        request.user = user
-        return func(*args, **kwargs)
-    return wrapper
+def _require(capability: Optional[str], denied: str) -> Callable:
+    def decorator(func: Callable) -> Callable:
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            user = get_authenticated_user()
+            if not user:
+                return jsonify({"error": "unauthorized", "detail": "Authentication required. Please sign in."}), 401
+            if user.get("auth_type") == "session" and request.method not in SAFE_METHODS and request.headers.get(CSRF_HEADER) != CSRF_VALUE:
+                return jsonify({"error": "csrf_rejected", "detail": "Missing or invalid request header."}), 403
+            if capability and not user.get(capability):
+                return jsonify({"error": "forbidden", "detail": denied}), 403
+            if user.get("force_reset") and func.__name__ != "change_password":
+                return jsonify({"error": "password_change_required", "detail": "Choose a new password before continuing."}), 403
+            request.user = user
+            return func(*args, **kwargs)
+        return wrapper
+    return decorator
 
 
-def require_audit(func: Callable) -> Callable:
-    """Requires AUDIT or ADMIN role."""
-    @functools.wraps(func)
-    def wrapper(*args, **kwargs):
-        user = get_authenticated_user()
-        if not user:
-            return jsonify({"error": "unauthorized", "detail": "Authentication required. Please sign in."}), 401
-        if not user.get("can_audit"):
-            return jsonify({"error": "forbidden", "detail": "Audit or Administrator privilege required."}), 403
-        request.user = user
-        return func(*args, **kwargs)
-    return wrapper
-
-
-def require_admin(func: Callable) -> Callable:
-    """Requires ADMIN role."""
-    @functools.wraps(func)
-    def wrapper(*args, **kwargs):
-        user = get_authenticated_user()
-        if not user:
-            return jsonify({"error": "unauthorized", "detail": "Authentication required. Please sign in."}), 401
-        if not user.get("is_admin"):
-            return jsonify({"error": "forbidden", "detail": "Administrator privilege required."}), 403
-        request.user = user
-        return func(*args, **kwargs)
-    return wrapper
+require_auth = _require(None, "")
+require_audit = _require("can_audit", "Audit or Administrator privilege required.")
+require_admin = _require("is_admin", "Administrator privilege required.")
 
 
 # --------------------------------------------------------------------------
@@ -144,56 +135,22 @@ def require_admin(func: Callable) -> Callable:
 @bp.get("/api/auth/state")
 @bp.get("/api/auth/bootstrap-status")
 def bootstrap_status():
-    """Checks if the system is in first-run state (no admin accounts exist)."""
-    has_admin = database.has_admin_users()
-    return jsonify({"needs_bootstrap": not has_admin})
+    return jsonify({"needs_bootstrap": False})
 
 
 @bp.post("/api/auth/bootstrap")
 def bootstrap_first_admin():
-    """Creates the initial primary ADMIN account on a fresh deployment.
-    
-    Permanently disabled once an active administrator account exists.
-    """
-    if database.has_admin_users():
-        return jsonify({
-            "error": "bootstrap_disabled",
-            "detail": "An administrator account already exists. Bootstrap is permanently disabled.",
-        }), 403
-
-    body = request.get_json(silent=True) or {}
-    username = str(body.get("username", "")).strip()
-    email = str(body.get("email", "")).strip().lower()
-    password = str(body.get("password", "")).strip()
-
-    if not username or not re.match(r"^[a-zA-Z0-9_.-]{3,32}$", username):
-        return jsonify({"error": "invalid_username", "detail": "Username must be 3-32 alphanumeric characters."}), 400
-    if not email or "@" not in email:
-        return jsonify({"error": "invalid_email", "detail": "A valid email address is required."}), 400
-    if not password or len(password) < 10:
-        return jsonify({"error": "invalid_password", "detail": "Password must be at least 10 characters long."}), 400
-
-    # Create first admin user
-    database.upsert_user(
-        username=username,
-        password=password,
-        email=email,
-        role="admin",
-        is_active=True,
-        force_reset=False,
-        expires_in_seconds=3600,
-    )
-    database.audit("system", "initial_admin_bootstrapped", target=username, detail={"email": email, "role": "admin"})
-
-    session = database.create_session(username, ttl_seconds=3600)
     return jsonify({
-        "status": "ok",
-        "message": "Initial administrator account created successfully.",
-        "username": username,
-        "role": "admin",
-        "token": session["session_token"],
-        "expires_at": str(session.get("expires_at", "")),
-    })
+        "error": "bootstrap_disabled",
+        "detail": "The first administrator is created at deployment from the INITIAL_ADMIN_PASSWORD secret. Sign in with that account.",
+    }), 403
+
+
+def client_ip() -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    if forwarded:
+        return forwarded.split(",")[-1].strip()[:64] or "unknown"
+    return (request.remote_addr or "unknown")[:64]
 
 
 @bp.post("/api/auth/login")
@@ -205,28 +162,40 @@ def login():
     if not username or not password:
         return jsonify({"error": "invalid_request", "detail": "Username and password are required"}), 400
 
+    ip = client_ip()
+    wait = database.login_retry_after(username, ip)
+    if wait:
+        database.audit(username, "ui_login_throttled", result="denied", detail={"retry_after_seconds": wait, "ip": ip})
+        response = jsonify({"error": "too_many_attempts", "detail": f"Too many failed sign-in attempts. Try again in {wait} seconds."})
+        response.status_code = 429
+        response.headers["Retry-After"] = str(wait)
+        return response
+
     valid, user_data, reason = database.verify_user_credentials(username, password)
     if not valid:
+        database.record_login_failure(username, ip)
+        database.audit(username, "ui_login_failed", result="denied", detail={"reason": reason, "ip": ip})
         if reason == "account_inactive":
             return jsonify({"error": "account_inactive", "detail": "Account is disabled. Contact an administrator."}), 403
         if reason == "password_expired":
-            return jsonify({"error": "password_expired", "detail": "Password has expired (1-hour limit). Please reset your password."}), 401
+            return jsonify({"error": "password_expired", "detail": "This temporary password has expired. Ask an administrator to reset it."}), 401
         return jsonify({"error": "invalid_credentials", "detail": "Invalid username or password"}), 401
 
     auth_username = user_data["username"] if isinstance(user_data, dict) else (user_data or username)
     user_role = user_data.get("role", "admin") if isinstance(user_data, dict) else "admin"
     force_reset = user_data.get("force_reset", False) if isinstance(user_data, dict) else False
 
+    database.clear_login_failures(username, ip)
     session = database.create_session(auth_username, ttl_seconds=3600)
     database.audit(auth_username, "ui_login_success", detail={"role": user_role, "auth_type": "session", "ttl_seconds": 3600})
-    return jsonify({
+    response = jsonify({
         "status": "ok",
         "username": auth_username,
         "role": user_role,
         "force_reset": force_reset,
-        "token": session["session_token"],
         "expires_at": str(session.get("expires_at", "")),
     })
+    return set_session_cookie(response, session["session_token"])
 
 
 @bp.post("/api/auth/logout")
@@ -235,14 +204,14 @@ def logout():
     if user and user.get("token"):
         database.delete_session(user["token"])
         database.audit(user["username"], "ui_logout")
-    return jsonify({"status": "ok"})
+    return clear_session_cookie(jsonify({"status": "ok"}))
 
 
 @bp.get("/api/auth/session")
 def session_check():
     user = get_authenticated_user()
     if not user:
-        return jsonify({"authenticated": False}), 401
+        return jsonify({"authenticated": False})
     return jsonify({
         "authenticated": True,
         "username": user["username"],
@@ -266,20 +235,17 @@ def change_password():
         return jsonify({"error": "invalid_password", "detail": "New password must be at least 8 characters long."}), 400
 
     caller = request.user["username"]
-    user_record = database.get_user_by_username_or_email(caller)
-    if user_record:
-        if not database.verify_password(current_password, user_record["password_hash"]):
-            return jsonify({"error": "invalid_current_password", "detail": "Current password is incorrect."}), 400
-        user_role = user_record.get("role", "read")
-    else:
-        user_role = request.user.get("role", "admin")
+    user_record = database.get_user_by_username_or_email(caller) if request.user.get("auth_type") == "session" else None
+    if not user_record:
+        return jsonify({"error": "not_a_user_account", "detail": "This caller is not a user account and has no password to change."}), 400
+    if not database.verify_password(current_password, user_record["password_hash"]):
+        return jsonify({"error": "invalid_current_password", "detail": "Current password is incorrect."}), 400
 
-    # ADMIN passwords expire after 1 hour (3600s); READ and AUDIT passwords do not expire (NULL).
-    expiry_secs = 3600 if user_role == "admin" else None
-    database.set_user_password(caller, new_password, force_reset=False, expires_in_seconds=expiry_secs)
-    database.audit(caller, "user_password_changed", target=caller, detail={"role": user_role, "expires_in_seconds": expiry_secs})
-    msg = "Password changed successfully. Admin passwords remain valid for 1 hour." if user_role == "admin" else "Password changed successfully."
-    return jsonify({"status": "ok", "message": msg})
+    database.set_user_password(caller, new_password, force_reset=False)
+    database.delete_sessions_for_user(caller)
+    fresh = database.create_session(caller, ttl_seconds=3600)
+    database.audit(caller, "user_password_changed", target=caller, detail={"role": user_record.get("role")})
+    return set_session_cookie(jsonify({"status": "ok", "message": "Password changed. Other sessions for this account were signed out."}), fresh["session_token"])
 
 
 @bp.post("/api/auth/forgot-password")
@@ -290,41 +256,39 @@ def forgot_password():
     if not email or "@" not in email:
         return jsonify({"error": "invalid_email", "detail": "A valid email address is required"}), 400
 
+    if not smtp_configured():
+        return jsonify({
+            "error": "smtp_not_configured",
+            "detail": "Email delivery is not configured on this controller, so a reset code cannot be sent. Ask an administrator to reset your password.",
+        }), 503
+
+    generic = {"status": "sent", "message": "If an account with that email exists, a reset code has been sent to it."}
     user_record = database.get_user_by_username_or_email(email)
-    if not user_record:
-        # Don't leak user existence; return generic message
-        return jsonify({"status": "sent", "message": "If an account with that email exists, password reset instructions have been dispatched."})
+    if not user_record or not user_record.get("is_active", True):
+        return jsonify(generic)
 
     username = user_record["username"]
     reset_token = database.create_password_reset_token(username, ttl_seconds=3600)
     if not reset_token:
         return jsonify({"error": "database_error", "detail": "Could not generate reset token"}), 500
 
-    if not smtp_configured():
-        database.audit("auth", "password_reset_failed_no_smtp", target=username, detail={"email": email})
-        return jsonify({
-            "error": "smtp_not_configured",
-            "message": "External email provider is not configured on this controller.",
-            "required_configuration": ["SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM"],
-            "detail": "Please contact your system administrator to reset your password or configure SMTP secrets on the server.",
-        }), 503
+    success, err_msg = send_email(user_record["email"] or email, "Dynamic Runners - Password Reset Request", _reset_code_email(username, reset_token, "A password reset was requested for your Dynamic Runners account."))
+    if success:
+        database.audit("auth", "password_reset_dispatched", target=username)
+    else:
+        database.audit("auth", "password_reset_email_failed", target=username, result="failed", detail={"error": err_msg})
+    return jsonify(generic)
 
-    reset_subject = "Dynamic Runners - Password Reset Request"
-    reset_body = (
+
+def _reset_code_email(username: str, reset_token: str, reason: str) -> str:
+    return (
         f"Hello {username},\n\n"
-        f"A password reset was requested for your Dynamic Runners account.\n\n"
+        f"{reason}\n\n"
         f"Your single-use password reset code is:\n{reset_token}\n\n"
-        f"This code will expire in 1 hour.\n\n"
-        f"If you did not request this reset, please notify your administrator immediately."
+        f"Open the sign-in page, choose Forgot your password, then enter this code and a new password. "
+        f"The code expires in 1 hour. Your current password keeps working until you complete the reset.\n\n"
+        f"If you did not expect this, notify your administrator."
     )
-
-    success, err_msg = send_email(user_record["email"] or email, reset_subject, reset_body)
-    if not success:
-        database.audit("auth", "password_reset_email_failed", target=username, detail={"email": email, "error": err_msg})
-        return jsonify({"error": "email_delivery_failed", "detail": "Failed to send reset email. Please contact administrator."}), 500
-
-    database.audit("auth", "password_reset_dispatched", target=username, detail={"email": email})
-    return jsonify({"status": "sent", "message": "If an account with that email exists, password reset instructions have been dispatched."})
 
 
 @bp.post("/api/auth/reset-password-confirm")
@@ -342,12 +306,9 @@ def reset_password_confirm():
     if not username:
         return jsonify({"error": "invalid_token", "detail": "Reset token is invalid or has expired."}), 400
 
-    user_record = database.get_user_by_username_or_email(username)
-    user_role = user_record.get("role", "read") if user_record else "read"
-    expiry_secs = 3600 if user_role == "admin" else None
-
-    database.set_user_password(username, new_password, force_reset=False, expires_in_seconds=expiry_secs)
-    database.audit("auth", "password_reset_confirmed", target=username, detail={"role": user_role, "expires_in_seconds": expiry_secs})
+    database.set_user_password(username, new_password, force_reset=False)
+    database.delete_sessions_for_user(username)
+    database.audit("auth", "password_reset_confirmed", target=username)
     return jsonify({"status": "ok", "message": "Password reset successfully. You may now sign in."})
 
 
@@ -382,14 +343,20 @@ def create_user():
     if existing:
         return jsonify({"error": "user_exists", "detail": f"User '{username}' already exists."}), 409
 
-    # Use provided password or generate secure temporary password
     provided_password = str(body.get("password", "")).strip()
     temp_password = None
     if provided_password:
+        if len(provided_password) < 8:
+            return jsonify({"error": "invalid_password", "detail": "Password must be at least 8 characters long."}), 400
         password_to_store = provided_password
         expires_seconds = None
         force_reset = bool(body.get("force_password_reset", False))
     else:
+        if not smtp_configured():
+            return jsonify({
+                "error": "delivery_unavailable",
+                "detail": "Email delivery is not configured on this controller, so a generated temporary password could not reach the user. Enter a password for this account.",
+            }), 409
         temp_password = secrets.token_urlsafe(16)
         password_to_store = temp_password
         expires_seconds = 3600
@@ -406,35 +373,36 @@ def create_user():
     )
 
     caller = request.user["username"]
-    database.audit(caller, "user_created", target=username, detail={"email": email, "role": role, "force_reset": force_reset})
-
     email_sent = False
     if smtp_configured():
-        subject = "Your New Dynamic Runners Account"
         pwd_msg = (
-            f"Your temporary password is:\n{temp_password}\n\nThis password expires in 1 hour."
+            f"Your temporary password is:\n{temp_password}\n\nIt expires in 1 hour and you will be asked to choose a new one when you sign in."
             if temp_password
-            else "Your account has been configured with the password specified by your administrator."
+            else "Your administrator has set the password for this account and will give it to you directly."
         )
         text = (
             f"Hello {username},\n\n"
             f"An account has been created for you on the Dynamic Runners platform with role: {role}.\n\n"
-            f"{pwd_msg}\n\n"
-            f"You can sign in to the platform anytime."
+            f"{pwd_msg}"
         )
-        email_sent, _ = send_email(email, subject, text)
+        email_sent, _ = send_email(email, "Your New Dynamic Runners Account", text)
 
-    resp_data = {
+    if temp_password and not email_sent:
+        database.delete_user(username)
+        database.audit(caller, "user_created", target=username, result="failed", detail={"reason": "temporary_password_not_delivered"})
+        return jsonify({
+            "error": "email_delivery_failed",
+            "detail": "The temporary password could not be emailed, so the account was not created. Enter a password for this account instead.",
+        }), 502
+
+    database.audit(caller, "user_created", target=username, detail={"email": email, "role": role, "force_reset": force_reset})
+    return jsonify({
         "status": "ok",
         "username": username,
         "email": email,
         "role": role,
         "email_sent": email_sent,
-    }
-    if temp_password:
-        resp_data["temporary_password"] = temp_password
-
-    return jsonify(resp_data)
+    })
 
 
 @bp.put("/api/users/<username>")
@@ -449,6 +417,18 @@ def update_user(username):
     if role and role not in ("read", "audit", "admin"):
         return jsonify({"error": "invalid_role"}), 400
 
+    target = database.get_user_by_username_or_email(username)
+    if not target:
+        return jsonify({"error": "user_not_found"}), 404
+    loses_admin = (role and role != "admin") or is_active is False
+    if loses_admin and target.get("role") == "admin" and target.get("is_active", True):
+        active_admins = [u for u in database.list_users() if u.get("role") == "admin" and u.get("is_active", True)]
+        if len(active_admins) <= 1:
+            return jsonify({
+                "error": "last_administrator",
+                "detail": "This is the only active administrator. Make another account an administrator first.",
+            }), 409
+
     success = database.update_user_profile(
         username=username,
         email=email,
@@ -458,6 +438,8 @@ def update_user(username):
     )
     if not success:
         return jsonify({"error": "user_not_found"}), 404
+    if is_active is False:
+        database.delete_sessions_for_user(username)
 
     caller = request.user["username"]
     database.audit(caller, "user_updated", target=username, detail={"email": email, "role": role, "is_active": is_active, "force_reset": force_reset})
@@ -487,28 +469,35 @@ def admin_reset_user_password(username):
     if not user_record:
         return jsonify({"error": "user_not_found"}), 404
 
-    temp_password = secrets.token_urlsafe(16)
-    database.set_user_password(username, temp_password, force_reset=True, expires_in_seconds=3600)
-
+    username = user_record["username"]
     caller = request.user["username"]
-    database.audit(caller, "admin_reset_user_password", target=username)
+    body = request.get_json(silent=True) or {}
+    supplied = str(body.get("temporary_password") or "").strip()
 
-    email_sent = False
-    if smtp_configured() and user_record.get("email"):
-        subject = "Dynamic Runners - Password Reset"
-        text = (
-            f"Hello {username},\n\n"
-            f"An administrator ({caller}) has reset your Dynamic Runners account password.\n\n"
-            f"Your temporary password is:\n{temp_password}\n\n"
-            f"This password expires in 1 hour. You will be prompted to change it when you log in."
-        )
-        email_sent, _ = send_email(user_record["email"], subject, text)
+    if supplied:
+        if len(supplied) < 12:
+            return jsonify({"error": "invalid_password", "detail": "A temporary password must be at least 12 characters long."}), 400
+        database.set_user_password(username, supplied, force_reset=True, expires_in_seconds=3600)
+        database.delete_sessions_for_user(username)
+        database.audit(caller, "admin_reset_user_password", target=username, detail={"delivery": "admin_supplied"})
+        return jsonify({"status": "ok", "username": username, "delivery": "admin_supplied", "email_sent": False})
 
-    return jsonify({
-        "status": "ok",
-        "username": username,
-        "email_sent": email_sent,
-    })
+    if not smtp_configured() or not user_record.get("email"):
+        return jsonify({
+            "error": "delivery_unavailable",
+            "detail": "A reset code cannot be delivered: email is not configured on this controller or this user has no email address. The current password is unchanged. Set a temporary password instead and give it to the user directly.",
+        }), 409
+
+    reset_token = database.create_password_reset_token(username, ttl_seconds=3600)
+    if not reset_token:
+        return jsonify({"error": "database_error", "detail": "Could not generate a reset code. The current password is unchanged."}), 500
+    sent, err_msg = send_email(user_record["email"], "Dynamic Runners - Password Reset", _reset_code_email(username, reset_token, f"An administrator ({caller}) started a password reset for your Dynamic Runners account."))
+    if not sent:
+        database.audit(caller, "admin_reset_user_password", target=username, result="failed", detail={"delivery": "email", "error": err_msg})
+        return jsonify({"error": "email_delivery_failed", "detail": "The reset email could not be sent. The current password is unchanged."}), 502
+
+    database.audit(caller, "admin_reset_user_password", target=username, detail={"delivery": "email"})
+    return jsonify({"status": "ok", "username": username, "delivery": "email", "email_sent": True})
 
 
 # --------------------------------------------------------------------------
@@ -528,16 +517,10 @@ def healthz():
     db = database.health()
     gh = github_client.verify_app_credentials()
 
-    db_ok = not db.get("configured") or bool(db.get("connected"))
+    db_ok = not db.get("configured") or (bool(db.get("connected")) and db.get("migrated", True))
     gh_ok = not gh.get("configured") or bool(gh.get("connected"))
     is_ok = docker_ok and db_ok and gh_ok
     status = "ok" if is_ok else "degraded"
-
-    # Fast cached storage metrics
-    storage = runners.get_storage_health()
-
-    # Fast integration status check without re-running full GitOps pipelines
-    rel_health = release_management.get_provider().get_health()
 
     body = {
         "status": status,
@@ -547,8 +530,6 @@ def healthz():
         "docker": {"available": docker_ok, "reason": docker_reason},
         "database": db,
         "github_app": gh,
-        "storage": storage,
-        "release_management": rel_health,
     }
     return jsonify(body), 200 if is_ok else 503
 
@@ -628,7 +609,11 @@ def get_provisioning_state():
 @require_admin
 def pause_provisioning():
     caller = request.user.get("username", "admin")
-    database.set_provisioning_paused(True, updated_by=caller)
+    try:
+        database.set_provisioning_paused(True, updated_by=caller)
+    except Exception:
+        logger.exception("provisioning_pause_not_saved", extra={"component": "api"})
+        return jsonify({"error": "not_saved", "detail": "The pause could not be saved, so provisioning has NOT been paused. Check the database connection."}), 503
     database.audit(caller, "provisioning_paused", target="platform", detail={"paused": True})
     return jsonify({
         "status": "ok",
@@ -641,7 +626,11 @@ def pause_provisioning():
 @require_admin
 def resume_provisioning():
     caller = request.user.get("username", "admin")
-    database.set_provisioning_paused(False, updated_by=caller)
+    try:
+        database.set_provisioning_paused(False, updated_by=caller)
+    except Exception:
+        logger.exception("provisioning_resume_not_saved", extra={"component": "api"})
+        return jsonify({"error": "not_saved", "detail": "The change could not be saved, so provisioning is still paused. Check the database connection."}), 503
     database.audit(caller, "provisioning_resumed", target="platform", detail={"paused": False})
     return jsonify({
         "status": "ok",
@@ -761,8 +750,10 @@ def get_config():
         "profiles": [
             {
                 "name": p.name, "image": p.image,
-                "runner_group": getattr(p, "runner_group", "winfo-rg"),
-                "runner_tags": getattr(p, "runner_tags", ["winfo-runner"]),
+                "runner_group": p.runner_group,
+                "runner_tags": p.runner_tags,
+                "docker_socket": p.docker_socket,
+                "app_token": p.app_token,
                 "required_credentials": p.required_credentials,
                 "optional_credentials": p.optional_credentials,
                 "cpu_limit": p.cpu_limit, "memory_limit": p.memory_limit,
@@ -813,7 +804,7 @@ def put_capacity():
         return jsonify({"error": "max_runners exceeds the hard ceiling of 100"}), 400
 
     database.set_capacity_override(scope, min_runners, max_runners)
-    database.audit("admin_api", "capacity_changed", target=scope,
+    database.audit(request.user["username"], "capacity_changed", target=scope,
                    detail={"min_runners": min_runners, "max_runners": max_runners})
     return jsonify({"scope": scope, "min_runners": min_runners, "max_runners": max_runners})
 
@@ -828,7 +819,7 @@ def delete_capacity(scope):
     success = database.delete_capacity_override(scope)
     if not success:
         return jsonify({"error": "not_found", "detail": f"Capacity override '{scope}' not found"}), 404
-    database.audit("admin_api", "capacity_override_deleted", target=scope)
+    database.audit(request.user["username"], "capacity_override_deleted", target=scope)
     return jsonify({"deleted": scope})
 
 
@@ -890,8 +881,24 @@ def validate_credential_source_path(source: str) -> Optional[str]:
         return "Source path cannot contain '..' (directory traversal rejected)"
     if any(c in source for c in (";", "&", "|", "`", "$(", ")", ">", "<", "\n", "\r")):
         return "Source path contains forbidden characters"
-    if not (source.startswith("/") or source.startswith("${HOST_HOME}") or source.startswith("~") or re.match(r"^[a-zA-Z]:[/\\]", source)):
+    if not (source.startswith("/") or source.startswith("${HOST_HOME}") or re.match(r"^[a-zA-Z]:[/\\]", source)):
         return "Source path must be an absolute path (starting with '/' or '${HOST_HOME}')"
+    host_home = (os.getenv("HOST_HOME") or platform_config.detect_host_home()).replace("\\", "/").rstrip("/")
+    expanded = source.replace("\\", "/").replace("${HOST_HOME}", host_home).rstrip("/")
+    if expanded.endswith("docker.sock"):
+        return "The Docker socket cannot be mounted as a credential. Grant host Docker access on the runner profile instead."
+    if not any(expanded.startswith(root + "/") for root in (host_home, "/home") if root):
+        return f"Source path must be inside {host_home} or another home directory under /home. Other host paths cannot be mounted into runners."
+    return None
+
+
+def validate_credential_target_path(target: str) -> Optional[str]:
+    if not target.startswith("/") or target.rstrip("/") == "":
+        return "Target path must be an absolute path inside the runner, starting with '/'"
+    if ".." in target:
+        return "Target path cannot contain '..'"
+    if target.rstrip("/").endswith("docker.sock"):
+        return "A credential cannot be mounted over the Docker socket path."
     return None
 
 
@@ -915,14 +922,18 @@ def validate_credential_path_endpoint():
         if p.exists():
             kind = "Directory" if p.is_dir() else ("File" if p.is_file() else "Item")
             is_readable = os.access(str(p), os.R_OK)
-            return jsonify({
-                "valid": True,
+            outcome = {
+                "valid": is_readable,
                 "exists": True,
                 "kind": kind,
                 "readable": is_readable,
                 "expanded_path": expanded,
-                "message": f"✓ Path exists ({kind}) and is {'readable' if is_readable else 'not readable'}",
-            })
+            }
+            if is_readable:
+                outcome["message"] = f"{kind} exists and the controller can read it."
+            else:
+                outcome["error"] = f"{kind} exists but the controller cannot read it."
+            return jsonify(outcome)
         else:
             return jsonify({
                 "valid": False,
@@ -967,7 +978,7 @@ def get_credentials():
                 kind = "Directory" if p.is_dir() else ("File" if p.is_file() else "Item")
                 return True, "available", f"Available ({kind}: {expanded})"
             # Check candidate alternative host paths if default wasn't found
-            for alt in ("/home/oci", "/home/runner", "/root"):
+            for alt in ("/home/runner", "/root"):
                 if alt != host_home:
                     alt_expanded = source.replace("${HOST_HOME}", alt)
                     alt_p = Path(alt_expanded)
@@ -1045,6 +1056,11 @@ def get_credentials():
 
     db_names = {c["name"] for c in db_creds}
     combined = db_creds + [c for c in yaml_creds if c["name"] not in db_names]
+    if not request.user.get("is_admin"):
+        for cred in combined:
+            cred["env"] = {}
+            cred["source"] = ""
+            cred["availability_detail"] = ""
     return jsonify({"credentials": combined})
 
 
@@ -1064,8 +1080,9 @@ def put_credential():
 
     if not name or not re.match(r"^[a-zA-Z0-9_\-]+$", name):
         return jsonify({"error": "invalid_name", "detail": "Name must contain only letters, numbers, hyphens, and underscores"}), 400
-    if not target or not target.startswith("/"):
-        return jsonify({"error": "invalid_target", "detail": "Target path must be an absolute path starting with '/'"}), 400
+    target_err = validate_credential_target_path(target)
+    if target_err:
+        return jsonify({"error": "invalid_target", "detail": target_err}), 400
     if mode not in ("ro", "rw"):
         return jsonify({"error": "invalid_mode", "detail": "Mode must be 'ro' (read-only) or 'rw' (read-write)"}), 400
     if not isinstance(env, dict):
@@ -1100,16 +1117,21 @@ def put_credential():
         return jsonify({"error": "invalid_source", "detail": source_err}), 400
 
     existing_cfg = database.get_credential_config(name)
-    keep_content = content is None and not clear_content and not str(body.get("source", "")).strip() and bool(existing_cfg and existing_cfg.get("has_content"))
-    database.upsert_credential_config(
-        name=name, source=source, target=target, mode=mode, env=env,
-        is_active=is_active, content=content, file_name=file_name, file_type=file_type,
-        keep_content=keep_content,
-    )
+    requested_source = str(body.get("source", "")).strip()
+    source_changed = bool(requested_source) and requested_source != ((existing_cfg or {}).get("source") or "")
+    keep_content = content is None and not clear_content and not source_changed and bool(existing_cfg and existing_cfg.get("has_content"))
+    try:
+        database.upsert_credential_config(
+            name=name, source=source, target=target, mode=mode, env=env,
+            is_active=is_active, content=content, file_name=file_name, file_type=file_type,
+            keep_content=keep_content,
+        )
+    except secrets_store.SecretsError as exc:
+        return jsonify({"error": "encryption_unavailable", "detail": f"Credential content cannot be stored: {exc}. Nothing was saved."}), 503
     # Mask secrets in audit trail: never log plaintext content
-    database.audit("admin_api", "credential_configured", target=name,
+    database.audit(request.user["username"], "credential_configured", target=name,
                    detail={"name": name, "target": target, "mode": mode, "env_keys": list(env.keys()),
-                           "has_content": bool(content), "file_name": file_name, "is_active": is_active})
+                           "has_content": bool(content) or keep_content, "file_name": file_name, "is_active": is_active})
     return jsonify({
         "name": name, "source": source, "target": target, "mode": mode,
         "is_active": is_active, "has_content": bool(content) or keep_content, "file_name": file_name
@@ -1125,7 +1147,7 @@ def remove_credential(name):
     success = database.delete_credential_config(name)
     if not success:
         return jsonify({"error": "not_found", "detail": f"Database credential '{name}' not found"}), 404
-    database.audit("admin_api", "credential_deleted", target=name)
+    database.audit(request.user["username"], "credential_deleted", target=name)
     return jsonify({"deleted": name})
 
 
@@ -1143,15 +1165,17 @@ def list_profiles():
     for p in all_profs.values():
         result.append({
             "name": p.name,
-            "runner_group": getattr(p, "runner_group", "winfo-rg"),
-            "runner_tags": getattr(p, "runner_tags", ["winfo-runner"]),
+            "runner_group": p.runner_group,
+            "runner_tags": p.runner_tags,
+            "docker_socket": p.docker_socket,
+            "app_token": p.app_token,
             "image": p.image,
             "cpu_limit": p.cpu_limit,
             "memory_limit": p.memory_limit,
             "pids_limit": p.pids_limit,
             "required_credentials": p.required_credentials,
             "optional_credentials": p.optional_credentials,
-            "is_active": getattr(p, "is_active", True),
+            "is_active": p.is_active,
         })
     return jsonify({"profiles": result})
 
@@ -1161,8 +1185,11 @@ def list_profiles():
 def put_profile():
     body = request.get_json(silent=True) or {}
     name = str(body.get("name", "")).strip()
-    runner_group = str(body.get("runner_group", "winfo-rg")).strip()
+    runner_group = str(body.get("runner_group", "")).strip()
     image = str(body.get("image", "")).strip()
+    stored = database.get_runner_profile(str(body.get("name", "")).strip()) or {}
+    docker_socket = body["docker_socket"] is True if "docker_socket" in body else bool(stored.get("docker_socket"))
+    app_token = body["app_token"] is True if "app_token" in body else bool(stored.get("app_token"))
     runner_tags = body.get("runner_tags") or []
     is_active = bool(body.get("is_active", True))
     if isinstance(runner_tags, str):
@@ -1191,11 +1218,13 @@ def put_profile():
         name=name, runner_group=runner_group, runner_tags=runner_tags, image=image,
         cpu_limit=cpu_limit, memory_limit=memory_limit, pids_limit=pids_limit,
         required_credentials=required_credentials, optional_credentials=optional_credentials,
-        env=env, is_active=is_active,
+        env=env, is_active=is_active, docker_socket=docker_socket, app_token=app_token,
     )
-    database.audit("admin_api", "runner_profile_saved", target=name,
-                   detail={"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image, "is_active": is_active})
-    return jsonify({"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image, "is_active": is_active})
+    database.audit(request.user["username"], "runner_profile_saved", target=name,
+                   detail={"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image, "is_active": is_active,
+                           "docker_socket": docker_socket, "app_token": app_token})
+    return jsonify({"name": name, "runner_group": runner_group, "runner_tags": runner_tags, "image": image, "is_active": is_active,
+                    "docker_socket": docker_socket, "app_token": app_token})
 
 
 @bp.post("/api/profiles/<name>/toggle")
@@ -1215,8 +1244,10 @@ def toggle_profile(name):
             return jsonify({"error": "not_found", "detail": f"Profile '{name}' not found"}), 404
         database.upsert_runner_profile(
             name=name,
-            runner_group=getattr(yaml_prof, "runner_group", "winfo-rg"),
-            runner_tags=getattr(yaml_prof, "runner_tags", ["winfo-runner"]),
+            runner_group=yaml_prof.runner_group,
+            runner_tags=yaml_prof.runner_tags,
+            docker_socket=yaml_prof.docker_socket,
+            app_token=yaml_prof.app_token,
             image=yaml_prof.image,
             cpu_limit=yaml_prof.cpu_limit,
             memory_limit=yaml_prof.memory_limit,
@@ -1228,7 +1259,7 @@ def toggle_profile(name):
     else:
         database.set_runner_profile_active(name, is_active)
 
-    database.audit("admin_api", "runner_profile_toggled", target=name, detail={"is_active": is_active})
+    database.audit(request.user["username"], "runner_profile_toggled", target=name, detail={"is_active": is_active})
     return jsonify({"name": name, "is_active": is_active})
 
 
@@ -1241,7 +1272,7 @@ def delete_profile(name):
     success = database.delete_runner_profile(name)
     if not success:
         return jsonify({"error": "not_found", "detail": f"Profile '{name}' not found in database"}), 404
-    database.audit("admin_api", "runner_profile_deleted", target=name)
+    database.audit(request.user["username"], "runner_profile_deleted", target=name)
     return jsonify({"deleted": name})
 
 
@@ -1281,7 +1312,7 @@ def put_schedule():
 
     enabled = bool(body.get("enabled", True))
     database.upsert_schedule(name, enabled, idle, interval)
-    database.audit("admin_api", "schedule_changed", target=name,
+    database.audit(request.user["username"], "schedule_changed", target=name,
                    detail={"enabled": enabled, "idle_threshold_secs": idle, "interval_secs": interval})
     return jsonify({"name": name, "enabled": enabled,
                     "idle_threshold_secs": idle, "interval_secs": interval})
@@ -1291,7 +1322,7 @@ def put_schedule():
 @require_admin
 def remove_schedule(name):
     database.delete_schedule(name)
-    database.audit("admin_api", "schedule_deleted", target=name)
+    database.audit(request.user["username"], "schedule_deleted", target=name)
     return jsonify({"deleted": name})
 
 
@@ -1310,7 +1341,8 @@ def run_cleanup():
         result = runners.cleanup_idle(idle)
     except DockerException as exc:
         return jsonify({"error": "docker_unavailable", "detail": type(exc).__name__}), 503
-    database.audit("admin_api", "manual_cleanup", result="ok", detail=result)
+    database.record_cleanup_run("manual", sum(result.values()), result)
+    database.audit(request.user["username"], "manual_cleanup", result="ok", detail=result)
     return jsonify(result)
 
 
@@ -1450,7 +1482,7 @@ def post_register_release_version(app_name):
     """
     body = request.get_json(silent=True) or {}
     change_type = str(body.get("change_type", "PATCH")).upper().strip()
-    commit_sha = str(body.get("commit_sha", "")).strip() or "latest"
+    commit_sha = str(body.get("commit_sha", "")).strip()
     source_repo = str(body.get("source_repo", "")).strip()
     deploy_repo = str(body.get("deploy_repo", "")).strip()
     pr_number = body.get("pr_number")
@@ -1464,27 +1496,34 @@ def post_register_release_version(app_name):
     source_ref = str(body.get("source_ref", "")).strip()
     if not _NAME_RE.match(source_ref):
         return jsonify({"error": "invalid_source_ref", "detail": "source_ref may contain only letters, numbers, dots, underscores, slashes and hyphens."}), 400
+    if not commit_sha:
+        return jsonify({"error": "commit_sha_required", "detail": "commit_sha is required: a version is registered for a specific commit."}), 400
+    if explicit_version and not re.match(r"^v?\d+\.\d+\.\d+$", explicit_version):
+        return jsonify({"error": "invalid_version", "detail": "explicit_version must be MAJOR.MINOR.PATCH."}), 400
 
     user = get_authenticated_user()
     if not author and user:
         author = user.get("username", "operator")
 
-    reg = database.register_release_version(
-        app_name=app_name,
-        change_type=change_type,
-        commit_sha=commit_sha,
-        source_repo=source_repo,
-        deploy_repo=deploy_repo,
-        pr_number=pr_number,
-        pr_title=pr_title,
-        author=author,
-        release_summary=release_summary,
-        image=image,
-        image_digest=image_digest,
-        explicit_version=explicit_version,
-        classification_source=classification_source,
-        source_ref=source_ref,
-    )
+    try:
+        reg = database.register_release_version(
+            app_name=app_name,
+            change_type=change_type,
+            commit_sha=commit_sha,
+            source_repo=source_repo,
+            deploy_repo=deploy_repo,
+            pr_number=pr_number,
+            pr_title=pr_title,
+            author=author,
+            release_summary=release_summary,
+            image=image,
+            image_digest=image_digest,
+            explicit_version=explicit_version,
+            classification_source=classification_source,
+            source_ref=source_ref,
+        )
+    except database.VersionConflict as exc:
+        return jsonify({"error": "version_conflict", "detail": str(exc)}), 409
 
     database.audit(
         actor=user.get("username", "system") if user else "system",
@@ -1501,7 +1540,7 @@ def post_register_release_version(app_name):
 def post_register_release_artifact(app_name, version):
     """POST one service's immutable artifact (image + digest) onto an already-registered release version.
 
-    A multi-service release (e.g. winfotest2.0's frontend/admin/execution-service/...) calls this once
+    A multi-service release (for example frontend, admin and execution services) calls this once
     per service so the version record's artifact set reflects every built image, not just one.
     """
     body = request.get_json(silent=True) or {}
@@ -1512,13 +1551,18 @@ def post_register_release_artifact(app_name, version):
     if not service or not image or not image_digest:
         return jsonify({"error": "service, image, and image_digest are required"}), 400
 
-    artifact = database.record_release_artifact(
-        app_name=app_name,
-        version=version,
-        service=service,
-        image=image,
-        image_digest=image_digest,
-    )
+    try:
+        artifact = database.record_release_artifact(
+            app_name=app_name,
+            version=version,
+            service=service,
+            image=image,
+            image_digest=image_digest,
+        )
+    except database.VersionNotRegistered as exc:
+        return jsonify({"error": "version_not_registered", "detail": str(exc)}), 404
+    except database.VersionConflict as exc:
+        return jsonify({"error": "version_conflict", "detail": str(exc)}), 409
 
     user = get_authenticated_user()
     database.audit(
@@ -1813,6 +1857,12 @@ def post_deployment_callback(deployment_id):
         log_append=log_append,
         error_message=error_message,
     )
+    if status in ("completed", "failed"):
+        database.audit(
+            request.user["username"], "release_deployment_reported", target=deployment_id,
+            result="ok" if status == "completed" else "failed",
+            detail={"application": dep["app_name"], "environment": dep.get("environment"), "status": status},
+        )
 
     return jsonify({
         "updated": True,
@@ -1957,7 +2007,7 @@ def put_release_application():
         deploy_ref=deploy_ref,
         deploy_inputs=deploy_inputs,
     )
-    database.audit("admin_api", "release_application_upserted", target=app_name)
+    database.audit(request.user["username"], "release_application_upserted", target=app_name)
     return jsonify({"saved": app_name})
 
 
@@ -1990,7 +2040,7 @@ def post_add_application_customer(app_name):
         env_custs[environment].append(customer)
 
     database.set_environment_customers(app["app_name"], env_custs)
-    database.audit("admin_api", "release_customer_added", target=f"{app_name}:{environment}:{customer}")
+    database.audit(request.user["username"], "release_customer_added", target=f"{app_name}:{environment}:{customer}")
     return jsonify({
         "saved": True,
         "app_name": app_name,
@@ -2021,7 +2071,7 @@ def delete_application_customer(app_name):
     if environment in env_custs and customer in env_custs[environment]:
         env_custs[environment] = [c for c in env_custs[environment] if c != customer]
         database.set_environment_customers(app["app_name"], env_custs)
-        database.audit("admin_api", "release_customer_removed", target=f"{app_name}:{environment}:{customer}")
+        database.audit(request.user["username"], "release_customer_removed", target=f"{app_name}:{environment}:{customer}")
         return jsonify({
             "removed": True,
             "app_name": app_name,
@@ -2073,7 +2123,6 @@ def post_validate_customer(app_name):
             Path(f"/run/secrets/{cred_name}"),
             Path(f"/run/secrets/{cred_name}/config"),
             Path.home() / ".kube" / "config",
-            Path("/home/oci/.kube/config"),
             Path("/home/runner/.kube/config"),
         ]:
             if cand.is_file() and cand.stat().st_size > 0:
@@ -2095,36 +2144,7 @@ def post_validate_customer(app_name):
         except Exception as e:
             last_err = str(e)
 
-        # 2. Graceful fallback via Docker daemon if command is kubectl or oci
-        try:
-            from app.runners import client_
-            d_client = client_()
-            tool = cmd_list[0].split("/")[-1]
-            docker_cmd = [tool] + cmd_list[1:]
-            volumes = {}
-            if kc and Path(kc).is_file():
-                volumes[str(kc)] = {"bind": "/kubeconfig", "mode": "ro"}
-                # Replace local kc path with /kubeconfig
-                docker_cmd = [
-                    "/kubeconfig" if x == str(kc) else x for x in docker_cmd
-                ]
-            for host_dir in ["/home/oci", "/root"]:
-                if Path(host_dir).is_dir():
-                    volumes[host_dir] = {"bind": host_dir, "mode": "ro"}
-
-            container_img = "ghcr.io/winfosolutions/gh-runner-base:latest"
-            res_bytes = d_client.containers.run(
-                image=container_img,
-                command=docker_cmd,
-                volumes=volumes,
-                remove=True,
-                network_mode="host",
-                user="10001",
-                timeout=timeout_sec,
-            )
-            return 0, res_bytes.decode("utf-8", errors="replace"), ""
-        except Exception as dock_err:
-            return 1, "", f"{last_err} (Docker runner fallback failed: {str(dock_err)[:100]})"
+        return 1, "", last_err
 
     # Optional OCI CLI profile verification if specified
     oci_status = None
@@ -2172,7 +2192,7 @@ def post_validate_customer(app_name):
                 host = rule.get("host", "")
                 if host:
                     all_hosts.append({"namespace": ns, "host": host})
-                    # Match customer name in host (e.g. dev3 in dev3.dev.winfotest.com or host containing customer name)
+                    # Match customer name in host (for example dev3 in dev3.dev.example.com)
                     host_lower = host.lower()
                     host_parts = host_lower.split(".")
                     if customer_name in host_parts or customer_name in host_lower:
@@ -2257,7 +2277,7 @@ def delete_release_application(app_name):
     success = database.delete_release_application(app_name)
     if not success:
         return jsonify({"error": "not_found", "detail": f"Application '{app_name}' not found"}), 404
-    database.audit("admin_api", "release_application_deleted", target=app_name)
+    database.audit(request.user["username"], "release_application_deleted", target=app_name)
     return jsonify({"deleted": app_name})
 
 

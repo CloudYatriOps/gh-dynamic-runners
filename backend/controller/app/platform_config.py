@@ -6,6 +6,7 @@ credential. Adding one is a YAML change.
 """
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -26,10 +27,10 @@ def detect_host_home() -> str:
     env_home = os.getenv("HOST_HOME")
     if env_home and env_home != "/home/runner" and Path(env_home).exists():
         return env_home
-    for candidate in (env_home, "/home/oci", "/home/runner", "/root", str(Path.home())):
+    for candidate in (env_home, "/home/runner", "/root", str(Path.home())):
         if candidate and Path(candidate).exists():
             return candidate
-    return env_home or "/home/oci"
+    return env_home or str(Path.home())
 
 
 # --------------------------------------------------------------------------
@@ -93,8 +94,11 @@ class Credential:
     target: str
     mode: str = "ro"
     env: Dict[str, str] = field(default_factory=dict)
+    content: Optional[str] = None
 
     def available(self) -> bool:
+        if self.content is not None:
+            return True
         if not self.source:
             return False
         try:
@@ -112,9 +116,11 @@ class Profile:
     cpu_limit: float = 1.0
     memory_limit: str = "2g"
     pids_limit: int = 512
-    runner_group: str = "winfo-rg"
+    runner_group: str = "Default"
     runner_tags: List[str] = field(default_factory=list)
     is_active: bool = True
+    docker_socket: bool = False
+    app_token: bool = False
 
 
 @dataclass(frozen=True)
@@ -158,6 +164,16 @@ def _expand(value: str, host_home: str) -> str:
     return value.replace("${HOST_HOME}", host_home)
 
 
+def _from_env(value: str, where: str) -> str:
+    def lookup(match):
+        name = match.group(1)
+        resolved = os.environ.get(name, "").strip()
+        if not resolved:
+            raise ConfigError(f"{where} refers to ${{{name}}} but the environment variable {name} is not set")
+        return resolved
+    return re.sub(r"\$\{([A-Z][A-Z0-9_]*)\}", lookup, value)
+
+
 def load_platform_config(path: str, host_home: str) -> PlatformConfig:
     raw_path = Path(path)
     if not raw_path.is_file():
@@ -190,7 +206,7 @@ def load_platform_config(path: str, host_home: str) -> PlatformConfig:
             for cred in spec.get(key) or []:
                 if cred not in credentials:
                     raise ConfigError(f"profile '{name}' references undefined credential '{cred}'")
-        runner_group = spec.get("runner_group", "")
+        runner_group = _from_env(str(spec.get("runner_group", "")), f"profile '{name}' runner_group")
         if not runner_group:
             for g_name, g_spec in (raw.get("groups") or {}).items():
                 if (g_spec or {}).get("profile") == name:
@@ -209,7 +225,7 @@ def load_platform_config(path: str, host_home: str) -> PlatformConfig:
 
         profiles[name] = Profile(
             name=name,
-            image=str(spec["image"]),
+            image=_from_env(str(spec["image"]), f"profile '{name}' image"),
             required_credentials=list(spec.get("required_credentials") or []),
             optional_credentials=list(spec.get("optional_credentials") or []),
             cpu_limit=float(spec.get("cpu_limit", 1.0)),
@@ -218,6 +234,8 @@ def load_platform_config(path: str, host_home: str) -> PlatformConfig:
             runner_group=runner_group,
             runner_tags=runner_tags,
             is_active=bool(spec.get("is_active", True)),
+            docker_socket=bool(spec.get("docker_socket", False)),
+            app_token=bool(spec.get("app_token", False)),
         )
     if not profiles:
         raise ConfigError("configuration defines no profiles")

@@ -379,12 +379,10 @@ def _migration(number):
 
 def test_migrations_18_to_20_keep_history_and_only_make_the_required_transitions():
     numbers = [m[0] for m in db.MIGRATIONS]
-    assert numbers == sorted(set(numbers)) and numbers[-3:] == [18, 19, 20]
+    assert numbers == sorted(set(numbers)) and numbers[-7:] == [18, 19, 20, 21, 22, 23, 24]
     m18, m19, m20 = _migration(18)[2], _migration(19)[2], _migration(20)[2]
     assert '"version"' not in m18 and "{deployment_id}" not in m18
-    assert m19.count("UPDATE") == 1 and "SET deploy_inputs =" in m19 and "SET deploy_workflow" not in m19 and "k8s_namespace" not in m19 and "environments" not in m19
-    old_mapping = '{"deploy_env": "{target}", "source_ref": "{source_ref}", "service": "{service}", "change_type": "{change_type}"}'
-    assert f"AND deploy_inputs = '{old_mapping}'::jsonb" in m19 and "app_name = 'winfotest2.0'" in m19
+    assert m19.strip() == "SELECT 1;" and "winfo" not in (m18 + m19 + m20).lower()
     assert "DROP" not in m20.upper() and "ADD COLUMN IF NOT EXISTS source_ref TEXT NOT NULL DEFAULT ''" in m20
 
 
@@ -400,7 +398,9 @@ def test_register_passes_the_source_ref_and_rejects_an_unsafe_one(env, monkeypat
     assert ok.status_code == 201 and seen["source_ref"] == "Dev2_Master" and seen["explicit_version"] is None
     assert env.client.post("/api/releases/svc/versions/register", json={"change_type": "MINOR", "source_ref": "a b;rm"}).status_code == 400
     seen.clear()
-    assert env.client.post("/api/releases/svc/versions/register", json={"change_type": "PATCH"}).status_code == 201 and seen["source_ref"] == ""
+    assert env.client.post("/api/releases/svc/versions/register", json={"change_type": "PATCH", "commit_sha": "abc"}).status_code == 201 and seen["source_ref"] == ""
+    assert env.client.post("/api/releases/svc/versions/register", json={"change_type": "PATCH"}).status_code == 400
+    assert env.client.post("/api/releases/svc/versions/register", json={"commit_sha": "abc", "explicit_version": "abc"}).status_code == 400
 
 
 def test_the_registered_version_endpoint_exposes_source_ref_for_the_workflow_guard(env, monkeypatch):

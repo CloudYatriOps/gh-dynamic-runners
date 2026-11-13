@@ -12,6 +12,7 @@ mount):
         cleanup.log
 """
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional
@@ -104,7 +105,7 @@ def read_log(execution_id: str, category: str, max_bytes: int = 512_000) -> str:
 
 def _find_existing(execution_id: str) -> Optional[Path]:
     root = Path(settings().log_dir) / "executions"
-    if not root.is_dir():
+    if not root.is_dir() or not re.fullmatch(r"[A-Za-z0-9-]+", execution_id or ""):
         return None
     matches = list(root.glob(f"*/*/*/{execution_id}"))
     return matches[0] if matches else None

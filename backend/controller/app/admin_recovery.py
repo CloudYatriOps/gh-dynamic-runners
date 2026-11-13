@@ -202,7 +202,7 @@ def main():
     print(f" Active Sessions Reaped: {result['sessions_invalidated']}")
     print("==================================================================")
     print(" IMPORTANT:")
-    print("   1. Sign in at https://gha.winfosolutions.com (or local UI).")
+    print("   1. Sign in to the console.")
     print("   2. Update your password immediately when prompted.")
     print("   3. This temporary password will NOT be shown again and was not saved in plaintext.")
     print("==================================================================")

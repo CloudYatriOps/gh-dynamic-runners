@@ -15,11 +15,6 @@ set -euo pipefail
 
 cd /home/runner/actions-runner
 
-# Ensure /home/oci compatibility if host credentials reference /home/oci while container user is /home/runner
-if [ ! -d /home/oci ] && [ -d /home/runner ]; then
-  ln -s /home/runner /home/oci 2>/dev/null || true
-fi
-
 # Inject short-lived GH_TOKEN / GITHUB_TOKEN into runner .env so steps access gh headlessly
 if [ -n "${GH_TOKEN:-}" ]; then
   echo "GH_TOKEN=${GH_TOKEN}" >> /home/runner/actions-runner/.env

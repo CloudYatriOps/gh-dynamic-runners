@@ -3,10 +3,12 @@
 Container labels use a configurable namespace so nothing here is tied to any
 particular organisation's naming.
 """
+import io
 import json
 import os
 import re
 import shutil
+import tarfile
 import threading
 import time
 import uuid
@@ -17,7 +19,7 @@ from typing import Dict, List, Optional
 import docker
 from docker.errors import DockerException
 
-from app import database, execution_log, platform_config
+from app import database, execution_log, platform_config, secrets_store
 from app.github_client import api_token, delete_org_runner, generate_jit_config, list_org_runners, list_runner_groups
 from app.metrics import ACTIVE, RUNNER_FAILURES, RUNNERS_STARTED, START_TIME
 from app.platform_config import Credential, PlatformConfig, Profile, logger, platform, settings
@@ -32,6 +34,9 @@ LABEL_EXECUTION = f"{NS}.execution-id"
 LABEL_JOB = f"{NS}.job-id"
 LABEL_RUN = f"{NS}.run-id"
 LABEL_CREATED = f"{NS}.created-at"
+
+RUNNER_UID = 10001
+DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
 
 _docker_client = None
 _docker_lock = threading.Lock()
@@ -61,7 +66,7 @@ def known_runner_groups() -> Dict[str, Dict]:
             return _group_cache
         except Exception:
             logger.exception("known_runner_groups_fetch_failed", extra={"component": "runners"})
-            return _group_cache or {"Default": {"id": 1, "default": True}, "winfo-rg": {"id": 1, "default": False}}
+            return _group_cache
 
 
 def client_():
@@ -140,27 +145,21 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
                 env_vars = json.loads(env_vars)
             except Exception:
                 env_vars = {}
+        content = None
+        source_path = row.get("source") or ""
         if row.get("has_content"):
-            source_path = row.get("source") or f"/tmp/gh-dynamic-runners/credentials/{name}"
-            if source_path.startswith("/home/runner/.credentials/"):
-                source_path = f"/tmp/gh-dynamic-runners/credentials/{name}"
             try:
                 full_row = database.get_credential_config(name, include_secret=True)
-                if full_row and full_row.get("content"):
-                    p = Path(source_path)
-                    p.parent.mkdir(parents=True, exist_ok=True)
-                    if not safe_exists(source_path) or p.read_text(encoding="utf-8") != full_row["content"]:
-                        p.write_text(full_row["content"], encoding="utf-8")
-                        try:
-                            p.chmod(0o600)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
+            except secrets_store.SecretsError:
+                logger.error("credential_content_unreadable", extra={"component": "provisioning", "credential": name})
+                continue
+            content = (full_row or {}).get("content")
+            if content is None:
+                continue
         else:
             source_path = (row.get("source") or "").replace("${HOST_HOME}", host_home)
             if not safe_exists(source_path):
-                for alt in ("/home/oci", "/home/runner", "/root"):
+                for alt in ("/home/runner", "/root"):
                     if alt != host_home:
                         alt_source = (row.get("source") or "").replace("${HOST_HOME}", alt)
                         if safe_exists(alt_source):
@@ -173,8 +172,24 @@ def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, 
             target=row["target"],
             mode=row.get("mode", "ro"),
             env=env_vars,
+            content=content,
         )
     return result
+
+
+def credential_archive(credentials) -> bytes:
+    """Tar of stored-content credentials, extracted at / inside a created runner container."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for cred in credentials:
+            data = cred.content.encode("utf-8")
+            member = tarfile.TarInfo(cred.target.lstrip("/"))
+            member.size = len(data)
+            member.mode = 0o600 if cred.mode == "rw" else 0o400
+            member.uid = member.gid = RUNNER_UID
+            member.mtime = int(time.time())
+            archive.addfile(member, io.BytesIO(data))
+    return buffer.getvalue()
 
 
 def effective_profiles(base_profiles: Dict[str, Profile]) -> Dict[str, Profile]:
@@ -190,9 +205,11 @@ def effective_profiles(base_profiles: Dict[str, Profile]) -> Dict[str, Profile]:
             cpu_limit=float(row.get("cpu_limit") or 1.0),
             memory_limit=str(row.get("memory_limit") or "2g"),
             pids_limit=int(row.get("pids_limit") or 512),
-            runner_group=str(row.get("runner_group") or "winfo-rg"),
+            runner_group=str(row.get("runner_group") or ""),
             runner_tags=list(row.get("runner_tags") or []),
             is_active=bool(row.get("is_active", True)),
+            docker_socket=bool(row.get("docker_socket", False)),
+            app_token=bool(row.get("app_token", False)),
         )
     return result
 
@@ -207,10 +224,10 @@ def generate_runner_name(
     """Build a deterministic, clean, human-readable runner name fitting within GitHub's 64-char limit.
 
     Format: <actor>-<group>-<tag>-<timestamp>
-    Example: productit-winfo-winfo-rg-oci-dyn-20260831-152234
+    Example: octocat-default-build-20260831-152234
 
     Rules:
-    - Never truncate meaningful actor values (e.g. preserves productit-winfo completely).
+    - Never truncate meaningful actor values (for example a long actor login is preserved completely).
     - If total length > 64 chars, dynamically shorten lower-priority components first (tag, then group, then actor).
     - Preserves timestamp for uniqueness.
     """
@@ -244,8 +261,24 @@ def generate_runner_name(
     return res[:max_len]
 
 
+_START_LOCK = threading.Lock()
+LIVE_CONTAINER_STATES = ("created", "running", "restarting")
+
+
 def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optional[Dict] = None) -> Dict:
     """Provision one ephemeral runner for a queued job."""
+    with _START_LOCK:
+        return _start_runner(job, delivery, repository, metadata)
+
+
+def _live_runner_for_job(job_id) -> bool:
+    if not job_id:
+        return False
+    found = client_().containers.list(all=True, filters={"label": [f"{LABEL_MANAGED}=true", f"{LABEL_JOB}={job_id}"]})
+    return any(getattr(c, "status", "") in LIVE_CONTAINER_STATES for c in found)
+
+
+def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[Dict]) -> Dict:
     cfg = platform()
     all_creds = effective_credentials(cfg.credentials)
     all_profiles = effective_profiles(cfg.profiles)
@@ -274,6 +307,9 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     execution_id = uuid.uuid4().hex
     job_id = job.get("id")
     run_id = job.get("run_id")
+
+    if _live_runner_for_job(job_id):
+        return {"started": False, "reason": "already_provisioned", "github_job_id": job_id}
 
     meta = metadata or {}
     actor = meta.get("actor") or (job.get("triggering_actor") or job.get("actor") or {}).get("login", "") or "controller"
@@ -324,14 +360,6 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     )
     mounts, cred_env, missing = plan_credentials(profile, effective_cfg)
 
-    # Auto-mount any active DB credentials available on host
-    for db_row in database.list_credential_configs():
-        if db_row.get("is_active", True):
-            c_name = db_row["name"]
-            c_cred = all_creds.get(c_name)
-            if c_cred and c_cred.available() and c_name not in mounts:
-                mounts[c_name] = c_cred
-
     if missing:
         RUNNER_FAILURES.labels("missing_required_credentials").inc()
         logger.error(
@@ -372,19 +400,18 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
         else:
             tag_str = "runner"
 
-    name = generate_runner_name(actor, group.name, tag_str)
+    name = f"{generate_runner_name(actor, group.name, tag_str, max_len=57)}-{execution_id[:6]}"
 
     volumes = {
         cred.source: {"bind": cred.target, "mode": cred.mode}
         for cred in mounts.values()
-        if cred.available() and safe_exists(cred.source)
+        if cred.content is None and cred.available() and safe_exists(cred.source)
     }
+    stored = [cred for cred in mounts.values() if cred.content is not None]
 
-    # Mount host Docker socket if available to enable container builds (docker buildx, docker/build-push-action)
-    for docker_sock in ("/var/run/docker.sock", "/run/docker.sock"):
-        if safe_exists(docker_sock):
-            volumes[docker_sock] = {"bind": "/var/run/docker.sock", "mode": "rw"}
-            break
+    docker_sock = next((s for s in DOCKER_SOCKETS if safe_exists(s)), None) if profile.docker_socket else None
+    if docker_sock:
+        volumes[docker_sock] = {"bind": "/var/run/docker.sock", "mode": "rw"}
 
     # JIT config, not a registration token + config.sh handshake: the blob
     # already carries name/group/labels/credentials, is single-use, and the
@@ -397,26 +424,20 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
     combined_labels = list(dict.fromkeys(list(labels) + prof_tags))
     jit = generate_jit_config(name, github_group_id, combined_labels)
 
-    gh_cli_token = ""
-    try:
-        gh_cli_token = api_token()
-    except Exception:
-        pass
-
     environment = {
         "JIT_CONFIG": jit["encoded_jit_config"],
         "EXECUTION_ID": execution_id,
-        "GH_TOKEN": gh_cli_token,
-        "GITHUB_TOKEN": gh_cli_token,
         **cred_env,
     }
+    if profile.app_token:
+        environment["GH_TOKEN"] = environment["GITHUB_TOKEN"] = api_token()
 
     database.record_execution(
         execution_id=execution_id, delivery_id=delivery, repository=repository,
         workflow_name=workflow_name, job_name=job_name,
         github_job_id=job_id, github_run_id=run_id, runner_name=name,
         runner_group=group.name, profile=profile.name, image=profile.image,
-        labels=labels, state="provisioning",
+        labels=labels, state="provisioning", retry_count=int(meta.get("retry_count") or 0),
         actor=actor, head_branch=head_branch, head_sha=head_sha, queued_at=queued_at,
     )
 
@@ -440,8 +461,8 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
 
     try:
         with START_TIME.labels(group=group.name).time():
-            container = client_().containers.run(
-                image=profile.image, name=name, detach=True,
+            container = client_().containers.create(
+                image=profile.image, name=name,
                 environment=environment, volumes=volumes,
                 labels={
                     LABEL_MANAGED: "true",
@@ -456,14 +477,16 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
                 nano_cpus=int(profile.cpu_limit * 1_000_000_000),
                 pids_limit=profile.pids_limit,
                 auto_remove=False,
-                # Host Docker socket is mounted when available to support container workflows (buildx, build-push-action).
                 # In-container sudo is permitted for workflow steps (e.g. apt-get install, resolv.conf fixes).
                 # To enable sudo inside the container, no-new-privileges must be disabled (or omitted)
                 # and SETUID/SETGID capabilities must be retained.
                 security_opt=["no-new-privileges:false"],
                 read_only=False,
-                group_add=[str(os.stat("/var/run/docker.sock").st_gid)] if safe_exists("/var/run/docker.sock") else None,
+                group_add=[str(os.stat(docker_sock).st_gid)] if docker_sock else None,
             )
+            if stored:
+                container.put_archive("/", credential_archive(stored))
+            container.start()
     except Exception as exc:
         database.update_execution(
             execution_id, state="failed", failure_reason=type(exc).__name__,
@@ -526,6 +549,12 @@ def start_runner(job: Dict, delivery: str, repository: str = "", metadata: Optio
 def archive_and_remove(container, reason: str) -> None:
     execution_id = container.labels.get(LABEL_EXECUTION, "")
     log_path = None
+    exit_code = None
+    try:
+        container.reload()
+        exit_code = (getattr(container, "attrs", None) or {}).get("State", {}).get("ExitCode")
+    except Exception:
+        logger.exception("exit_code_read_failed", extra={"component": "cleanup", "runner": container.name})
     try:
         raw = container.logs(stdout=True, stderr=True, timestamps=True)
         if execution_id:
@@ -536,10 +565,14 @@ def archive_and_remove(container, reason: str) -> None:
         container.remove(force=True)
         if execution_id:
             execution_log.append(execution_id, "cleanup", "container removed", reason=reason)
-            database.update_execution(
-                execution_id, state="completed" if reason == "exited" else reason,
-                completed_at=datetime.now(timezone.utc), log_path=log_path,
-            )
+            fields = {"completed_at": datetime.now(timezone.utc), "log_path": log_path}
+            if reason == "exited":
+                clean = exit_code == 0
+                fields.update(state="completed" if clean else "failed", exit_code=exit_code,
+                              failure_reason=None if clean else f"runner_exit_code:{exit_code if exit_code is not None else 'unknown'}")
+            else:
+                fields.update(state=reason, exit_code=exit_code)
+            database.update_execution(execution_id, **fields)
         logger.info("runner_removed", extra={
             "component": "cleanup", "execution_id": execution_id,
             "runner": container.name, "reason": reason,
@@ -548,11 +581,26 @@ def archive_and_remove(container, reason: str) -> None:
         logger.exception("runner_remove_failed", extra={"component": "cleanup", "runner": container.name})
 
 
+def busy_runner_names() -> Optional[set]:
+    """Names of runners GitHub reports as executing a job; None when GitHub cannot be asked."""
+    try:
+        return {r.get("name", "") for r in list_org_runners() if r.get("busy")}
+    except Exception:
+        logger.exception("busy_runner_lookup_failed", extra={"component": "cleanup"})
+        return None
+
+
+def executing_job(container, busy: Optional[set]) -> bool:
+    """A running container is treated as executing a job unless GitHub says its runner is not busy."""
+    return container.status == "running" and (busy is None or container.name in busy)
+
+
 def reap_once() -> int:
-    """Remove exited and stale containers. Idempotent; never touches a running one."""
+    """Remove exited containers, and stale ones that are not executing a job."""
     removed = 0
     now = int(time.time())
     stale_after = settings().stale_seconds
+    busy = busy_runner_names()
     for container in managed_containers(all_items=True):
         try:
             container.reload()
@@ -560,7 +608,7 @@ def reap_once() -> int:
             if container.status in {"exited", "dead"}:
                 archive_and_remove(container, "exited")
                 removed += 1
-            elif created and now - created > stale_after:
+            elif created and now - created > stale_after and not executing_job(container, busy):
                 archive_and_remove(container, "stale")
                 removed += 1
         except Exception:
@@ -590,13 +638,8 @@ def reconcile_offline_runners() -> int:
             continue
         # Check if it is a managed runner (starts with NS-, or has timestamp pattern, or in DB)
         is_managed = name.startswith(f"{NS}-")
-        if not is_managed:
-            if re.search(r"-\d{8}-\d{6}$", name):
-                is_managed = True
-            elif database.available():
-                exec_rec = database.get_execution_by_runner_name(name)
-                if exec_rec:
-                    is_managed = True
+        if not is_managed and database.available():
+            is_managed = bool(database.get_execution_by_runner_name(name))
         if not is_managed:
             continue
         if runner.get("status") != "offline" or runner.get("busy"):
@@ -613,20 +656,18 @@ def reconcile_offline_runners() -> int:
 
 
 def idle_containers(idle_threshold_secs: int) -> List:
-    """Managed containers running longer than the threshold with no job assigned.
+    """Managed containers older than the threshold whose runner GitHub reports as not busy.
 
-    Conservative: a container is only 'idle' if its execution row never reached
-    a running state. Anything actually executing is left alone.
+    When GitHub cannot be asked, every running container is treated as busy and left alone.
     """
     result = []
     now = int(time.time())
+    busy = busy_runner_names()
     for container in managed_containers():
         created = int(container.labels.get(LABEL_CREATED, "0"))
         if not created or now - created <= idle_threshold_secs:
             continue
-        execution_id = container.labels.get(LABEL_EXECUTION, "")
-        record = database.get_execution(execution_id) if execution_id else None
-        if record and record.get("state") == "running":
+        if executing_job(container, busy):
             continue
         result.append(container)
     return result
@@ -702,6 +743,9 @@ def terminate_runner(identifier: str, reason: str = "manual_termination") -> boo
     cli = client_()
     try:
         container = cli.containers.get(identifier)
+        if container.labels.get(LABEL_MANAGED) != "true":
+            logger.warning("runner_termination_refused_unmanaged", extra={"component": "runners", "identifier": identifier})
+            return False
         archive_and_remove(container, reason)
         reconcile_offline_runners()
         refresh_metrics()

@@ -24,7 +24,7 @@ def get_smtp_config() -> Dict[str, str]:
         "host": os.getenv("SMTP_HOST", "").strip(),
         "port": str(os.getenv("SMTP_PORT", "587")),
         "user": os.getenv("SMTP_USERNAME") or os.getenv("SMTP_USER", ""),
-        "from": os.getenv("SMTP_FROM") or os.getenv("SMTP_SENDER", "noreply@winfosolutions.com"),
+        "from": os.getenv("SMTP_FROM") or os.getenv("SMTP_SENDER") or os.getenv("SMTP_USERNAME", ""),
         "tls": os.getenv("SMTP_USE_TLS", "true"),
     }
 
@@ -47,7 +47,7 @@ def send_email(
     port = int(os.getenv("SMTP_PORT", "587"))
     user = os.getenv("SMTP_USERNAME") or os.getenv("SMTP_USER", "").strip()
     password = os.getenv("SMTP_PASSWORD") or os.getenv("SMTP_PASS", "").strip()
-    sender = os.getenv("SMTP_FROM") or os.getenv("SMTP_SENDER", "noreply@winfosolutions.com").strip()
+    sender = (os.getenv("SMTP_FROM") or os.getenv("SMTP_SENDER") or os.getenv("SMTP_USERNAME", "")).strip()
     use_tls = os.getenv("SMTP_USE_TLS", "true").lower() in {"1", "true", "yes"}
 
     if html_content:

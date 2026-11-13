@@ -1,158 +1,34 @@
-# Dynamic runner platform configuration.
-#
-# Copied to RUNNER_CONFIG_PATH (default: /app/config/runners.yml) by
-# deploy.yml on first deploy only - later deploys leave an operator's edits
-# alone. This file therefore IS the real seed configuration for this
-# deployment, not an abstract template: the values below (winfo-rg,
-# winfo-runner) are WinfoSolutions' actual runner group and dynamic label.
-#
-# Nothing in this file is baked into the controller: adding a runner group,
-# a label, a profile or a credential is a change here, never a Python
-# change. The controller's own code defaults (backend/controller/app/
-# platform_config.py) are deliberately generic ("dynamic-runner",
-# "dynamic-group-") and are used only if a value here is left unset - this
-# file is what makes them winfo-runner / winfo-rg for this deployment.
-#
-# ${HOST_HOME} expands from the HOST_HOME environment variable.
+dynamic_label: dynamic-runner
 
-# The opt-in label a job must carry before the controller will provision for
-# it. Jobs without it are ignored entirely - this is what keeps the static
-# bootstrap runner (which never sets this label) from becoming a
-# dynamic-runner target.
-dynamic_label: winfo-runner
-
-# --- Runner group routing: a documented platform contract, not a shortcut ---
-#
-# GitHub does not expose the requested runner group anywhere in the
-# workflow_job webhook, at queue time or ever (confirmed against GitHub's own
-# still-open feature request: github.com/orgs/community/discussions/158000).
-# Labels are the only routing signal available at queue time.
-#
-# TODAY there is exactly one group (winfo-rg), so application workflows need
-# only ever write:
-#
-#   runs-on: [self-hosted, winfo-runner]
-#
-# - no group:, no dynamic-group-<name> label. This resolves via
-# `default_group` below, which requires ONE matching GitHub-side setting:
-# winfo-rg must be marked as the organisation's DEFAULT runner group
-# (Organisation settings -> Actions -> Runner groups), because GitHub itself
-# only matches a group-less runs-on against the default group - our
-# controller placing the runner in winfo-rg is not sufficient on its own.
-#
-# TOMORROW, adding a second group (e.g. "security-rg") needs no Python
-# change and no change to this default path: that workflow states its group
-# explicitly instead, via BOTH `runs-on.group: security-rg` (GitHub's own
-# access control) AND a `dynamic-group-security-rg` label (this prefix) -
-# see docs/adr/0002-runner-group-routing.md and docs/CONFIGURATION.md for
-# why both are required and how the label is validated, not trusted.
 label_prefixes:
   group: dynamic-group-
 
-# Deliberately unset. `app.routing.resolve`'s Case A already falls back to
-# whichever group GitHub itself reports as `default: true` (queried live via
-# GET /orgs/{org}/actions/runner-groups, cached 60s -
-# app.runners.known_runner_groups), so no group name has to be declared here
-# at all. Set this only if you want a group OTHER than GitHub's own default
-# to be the implicit target - not needed for the single-group case.
 default_group: ""
 
-# Ceiling across every group combined.
 max_runners_total: 10
 
-# Applied to any group with no explicit entry under `groups:` below.
 defaults:
   max_runners: 3
   min_runners: 0
   profile: base
 
-# Only profiles whose image actually exists belong here. `base` is the one
-# image this repository builds (runner/image/base/, pushed by
-# .github/workflows/build-runner-images.yml).
-#
-# To add a profile: create runner/image/<name>/Dockerfile, add <name> to the
-# matrix in build-runner-images.yml, then add an entry here. Keep each image
-# narrow - a profile per toolchain beats one image carrying every CLI, because
-# every job pays the pull cost of whatever the image contains.
 profiles:
   base:
-    image: ghcr.io/winfosolutions/gh-runner-base:latest
-    runner_group: winfo-rg
-    runner_tags: [winfo-runner]
-    # Job fails cleanly if any of these is unavailable.
+    image: ${RUNNER_IMAGE}
+    runner_group: ${RUNNER_GROUP}
+    runner_tags: [dynamic-runner]
     required_credentials: []
-    # Mounted when present on the host, silently skipped when absent.
-    optional_credentials: [git, oci, kube, aws, azure, docker, argocd]
-    cpu_limit: 1.0
-    memory_limit: 2g
-    pids_limit: 512
-  oci:
-    image: ghcr.io/winfosolutions/gh-runner-base:latest
-    runner_group: winfo-rg
-    runner_tags: [oci, oci-dyn]
-    required_credentials: []
-    optional_credentials: [git, oci, kube, aws, azure, docker, argocd]
-    cpu_limit: 1.0
-    memory_limit: 2g
-    pids_limit: 512
-  winfotest:
-    image: ghcr.io/winfosolutions/gh-runner-base:latest
-    runner_group: winfo-rg
-    runner_tags: [winfotest, winfotest-dyn]
-    required_credentials: []
-    optional_credentials: [git, oci, kube, aws, azure, docker, argocd]
+    optional_credentials: []
     cpu_limit: 1.0
     memory_limit: 2g
     pids_limit: 512
 
-# Per-group overrides, keyed by the REAL GitHub runner group name (as it
-# appears in GET /orgs/{org}/actions/runner-groups). A group not listed here
-# still works, using `defaults` - this section exists for capacity/profile
-# tuning, not for registering a group's existence. The controller never
-# creates a GitHub runner group; create it in GitHub first.
 groups:
-  winfo-rg:
+  ${RUNNER_GROUP}:
     max_runners: 5
     profile: base
 
-# Credential definitions. Availability is independent: a missing optional
-# source is skipped and the runner still starts.
-#
-# IMPORTANT - `target` must match any absolute paths baked into the credential
-# files themselves. An OCI config containing `key_file=/home/oci/.oci/k.pem`
-# only works if target is /home/oci/.oci, not /home/runner/.oci. That is why
-# target is configuration and not a hardcoded convention.
 credentials:
-  oci:
-    source: ${HOST_HOME}/.oci
-    target: /home/runner/.oci
-    mode: ro
-    env:
-      OCI_CONFIG_FILE: /home/runner/.oci/config
-  aws:
-    source: ${HOST_HOME}/.aws
-    target: /home/runner/.aws
-    mode: ro
-  azure:
-    source: ${HOST_HOME}/.azure
-    target: /home/runner/.azure
-    mode: rw
-    env:
-      AZURE_CONFIG_DIR: /home/runner/.azure
-  kube:
-    source: ${HOST_HOME}/.kube
-    target: /home/runner/.kube
-    mode: ro
-    env:
-      KUBECONFIG: /home/runner/.kube/config
-  docker:
-    source: ${HOST_HOME}/.docker
-    target: /home/runner/.docker
-    mode: rw
-  argocd:
-    source: ${HOST_HOME}/.config/argocd
-    target: /home/runner/.config/argocd
-    mode: ro
   git:
     source: ${HOST_HOME}/.gitconfig
     target: /home/runner/.gitconfig

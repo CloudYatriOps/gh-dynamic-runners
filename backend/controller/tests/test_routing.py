@@ -171,10 +171,33 @@ def test_10_queued_job_with_multiple_labels_matches_configured_capability_tag(cf
         max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
         profiles={"oci-runner": prof}, groups=cfg.groups, credentials=cfg.credentials,
     )
-    outcome = resolve(["self-hosted", "linux", "x64", "gpu", "oci"], test_cfg, KNOWN_GROUPS)
+    outcome = resolve(["self-hosted", "linux", "x64", "oci"], test_cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Resolution)
     assert outcome.group.name == "winfo-rg"
     assert outcome.profile.name == "oci-runner"
+    unknown = resolve(["self-hosted", "gpu", "oci"], test_cfg, KNOWN_GROUPS)
+    assert isinstance(unknown, Rejection) and unknown.reason == "no_matching_capability_tag"
+    assert unknown.detail["unknown_tags"] == ["gpu"]
+
+
+def test_capabilities_spanning_two_profiles_fail_closed():
+    a = Profile(name="a", image="a:1", runner_group="winfo-rg", runner_tags=["alpha", "shared"])
+    b = Profile(name="b", image="b:1", runner_group="winfo-rg", runner_tags=["beta"])
+    c = PlatformConfig(
+        dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
+        max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
+        profiles={"a": a, "b": b}, groups={}, credentials={},
+    )
+    assert resolve(["alpha", "shared"], c, KNOWN_GROUPS).profile.name == "a"
+    spanning = resolve(["alpha", "beta"], c, KNOWN_GROUPS)
+    assert isinstance(spanning, Rejection) and spanning.reason == "conflicting_capabilities"
+    a2 = Profile(name="a2", image="a:1", runner_group="winfo-rg", runner_tags=["alpha"])
+    c.profiles["a2"] = a2
+    ambiguous = resolve(["alpha"], c, KNOWN_GROUPS)
+    assert isinstance(ambiguous, Rejection) and ambiguous.reason == "ambiguous_profile_match"
+    c.profiles["a"] = __import__("dataclasses").replace(a, is_active=False)
+    c.profiles.pop("a2")
+    assert resolve(["alpha", "shared"], c, KNOWN_GROUPS).reason == "no_matching_capability_tag"
 
 
 def test_unknown_group_in_profile_is_rejected(cfg):

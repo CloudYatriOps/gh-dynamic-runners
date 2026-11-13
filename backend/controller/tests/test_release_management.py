@@ -293,7 +293,7 @@ def test_configured_environments_setting():
         provider = CompositeReleaseProvider(cfg)
         overview = provider.get_overview()
         assert overview["stages"] == ["DEV", "TEST", "STAGE", "PROD"]
-        assert overview["leading_summary"] == "All environments aligned"
+        assert overview["leading_summary"] == "Environment state is unknown: no provider is connected"
 
 
 def test_kubernetes_release_provider_disabled():

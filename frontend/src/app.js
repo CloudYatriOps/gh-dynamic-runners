@@ -1,13 +1,10 @@
 'use strict';
 
 // Operator Console. Zero external npm dependencies.
-// Admin session token is held in sessionStorage only.
+// The session lives in an HttpOnly cookie; no token is readable from script.
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
-const TOKEN_KEY = 'gh-dynamic-runners.auth-token';
-const USER_KEY = 'gh-dynamic-runners.auth-user';
-const ROLE_KEY = 'gh-dynamic-runners.auth-role';
 
 // App State
 let currentUser = 'admin';
@@ -32,7 +29,6 @@ function initTheme() {
   }
   document.documentElement.setAttribute('data-theme', currentTheme);
   paintThemeButton();
-  paintLoginThemeButton();
 }
 
 function icon(name, cls = '') {
@@ -46,14 +42,6 @@ function paintThemeButton() {
   btn.title = currentTheme === 'light' ? 'Switch to dark theme' : 'Switch to light theme';
 }
 
-function paintLoginThemeButton() {
-  const btn = $('#login-theme-btn');
-  if (!btn) return;
-  btn.innerHTML = icon(currentTheme === 'light' ? 'moon' : 'sun');
-  btn.title = currentTheme === 'light' ? 'Switch to dark theme' : 'Switch to light theme';
-  btn.setAttribute('aria-label', btn.title);
-}
-
 function toggleTheme() {
   currentTheme = currentTheme === 'light' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', currentTheme);
@@ -61,39 +49,23 @@ function toggleTheme() {
     localStorage.setItem('gh-dynamic-runners.theme', currentTheme);
   } catch {}
   paintThemeButton();
-  paintLoginThemeButton();
 }
 
+let signedIn = false;
+
 function getToken() {
-  try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+  return signedIn ? 'cookie' : '';
 }
 
 function setSession(token, username = '', role = 'admin') {
-  try {
-    if (token) {
-      sessionStorage.setItem(TOKEN_KEY, token);
-      if (username) sessionStorage.setItem(USER_KEY, username);
-      if (role) sessionStorage.setItem(ROLE_KEY, role);
-      currentUser = username || 'admin';
-      currentUserRole = role || 'admin';
-    } else {
-      sessionStorage.removeItem(TOKEN_KEY);
-      sessionStorage.removeItem(USER_KEY);
-      sessionStorage.removeItem(ROLE_KEY);
-      currentUser = '';
-      currentUserRole = 'read';
-    }
-  } catch { /* private mode */ }
+  signedIn = Boolean(token);
+  currentUser = signedIn ? (username || 'admin') : '';
+  currentUserRole = signedIn ? (role || 'admin') : 'read';
 }
 
 function initStoredSession() {
-  try {
-    currentUser = sessionStorage.getItem(USER_KEY) || 'admin';
-    currentUserRole = sessionStorage.getItem(ROLE_KEY) || 'admin';
-  } catch {
-    currentUser = 'admin';
-    currentUserRole = 'admin';
-  }
+  currentUser = '';
+  currentUserRole = 'read';
 }
 
 async function api(path, options = {}) {
@@ -101,12 +73,11 @@ async function api(path, options = {}) {
   if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  const t = getToken();
-  if (t) headers['Authorization'] = `Bearer ${t}`;
+  headers['X-Requested-With'] = 'gh-dynamic-runners';
 
   let response;
   try {
-    response = await fetch(path, Object.assign({}, options, { headers }));
+    response = await fetch(path, Object.assign({ credentials: 'same-origin' }, options, { headers }));
   } catch (cause) {
     const err = new Error(navigator.onLine === false
       ? 'Your browser is offline. Check your network connection and try again.'
@@ -121,15 +92,11 @@ async function api(path, options = {}) {
   try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text }; }
 
   if (!response.ok) {
-    if (response.status === 401 && !path.startsWith('/api/auth/login')) {
-      // Check if user is actively in a form or configuring an application
-      const hasActiveModal = Array.from(document.querySelectorAll('.modal')).some(m => !m.hidden);
-      const isInputting = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-      if (!hasActiveModal && !isInputting) {
-        setSession('');
-        showLoginView('Your session has expired. Please sign in again.');
-      }
+    if (response.status === 401 && !path.startsWith('/api/auth/') && getToken()) {
+      setSession('');
+      showLoginView('Your session has expired. Please sign in again.');
     }
+    if (response.status === 403 && body && body.error === 'password_change_required') promptForcedPasswordChange();
     const gateway = [502, 503, 504].includes(response.status);
     const err = new Error((body && !body.raw && (body.detail || body.message || body.error))
       || (gateway ? `The controller is temporarily unavailable (HTTP ${response.status}). It may be restarting; try again in a minute.` : `HTTP ${response.status}`));
@@ -152,10 +119,10 @@ const STATE_PILL = {
   deployed: 'pill-ok', healthy: 'pill-ok', unhealthy: 'pill-err',
   deploying: 'pill-warn', verifying: 'pill-warn', promoting: 'pill-warn',
   promotion_pending: 'pill-warn', blocked: 'pill-err', not_configured: 'pill-unknown',
-  paused: 'pill-warn', stored: 'pill-ok', dispatched: 'pill-warn',
+  paused: 'pill-warn', stored: 'pill-ok', dispatched: 'pill-warn', succeeded: 'pill-ok',
 };
 
-const pill = (state) => `<span class="pill ${STATE_PILL[state] || 'pill-unknown'}">${esc(state)}</span>`;
+const pill = (state) => `<span class="pill ${STATE_PILL[state] || 'pill-unknown'}">${esc(String(state).replace(/_/g, ' '))}</span>`;
 
 const canDeployVersion = (mode) => mode === 'existing_version' || mode === 'both';
 const canReleaseFromSource = (mode) => mode === 'source_release' || mode === 'both';
@@ -258,8 +225,8 @@ views.dashboard = async () => {
     api('/api/dashboard?since_hours=24'),
     api('/api/status'),
     api('/api/executions?limit=5&since_hours=24'),
-    api('/api/releases/overview').catch(() => null),
-    api('/api/releases/deployments?limit=5').catch(() => ({ deployments: [] })),
+    api('/api/releases/overview').catch((err) => ({ error: err.message })),
+    api('/api/releases/deployments?limit=5').catch((err) => ({ deployments: [], error: err.message })),
   ]);
 
   const runners = data.runners || [];
@@ -277,43 +244,40 @@ views.dashboard = async () => {
   const failedDeployments = deployments.filter((d) => d.status === 'failed');
   const releaseAttention = releaseData ? (releaseData.needs_attention || []) : [];
 
-  const services = [
-    ['GitHub App', status.github_app && status.github_app.connected, status.github_app && status.github_app.error],
-    ['PostgreSQL', status.database && status.database.connected, status.database && status.database.schema_version != null ? `Schema v${status.database.schema_version}` : ''],
-    ['Docker', status.docker && status.docker.available, status.docker && status.docker.available ? 'Socket reachable' : 'The Docker socket is not reachable'],
-    ['Runner configuration', status.config && status.config.loaded, status.config && status.config.error],
-  ];
+  const { services } = summarizeHealth(status);
 
   const issues = [];
   services.filter(([, ok]) => !ok).forEach(([name, , detail]) => issues.push({
     tone: 'err', title: `${name} is unavailable`, body: detail || 'The controller cannot reach it, so runners may not start.', action: '',
   }));
+  [['Release state', releaseData], ['Recent deployments', deployData]].filter(([, loaded]) => loaded && loaded.error)
+    .forEach(([name, loaded]) => issues.push({ tone: 'warn', title: `${name} could not be loaded`, body: loaded.error, action: '' }));
   if (isPaused) {
     issues.push({
       tone: 'warn', title: 'Provisioning is paused', body: 'Queued jobs are held and no new runners start until provisioning is resumed.',
-      action: isAdmin ? '<button type="button" class="primary btn-sm" id="btn-toggle-provisioning" data-paused="true">Resume provisioning</button>' : '',
+      action: isAdmin ? `<button type="button" class="primary btn-sm" id="btn-toggle-provisioning" data-paused="true">${icon('play')}<span>Resume provisioning</span></button>` : '',
     });
   }
   if (storage.status === 'critical' || storage.status === 'warning') {
     issues.push({
       tone: storage.status === 'critical' ? 'err' : 'warn', title: `Host storage is ${storage.status}`,
       body: storagePercent != null ? `${storagePercent}% of ${storage.total_gb} GB is used. Stopped runner containers and dangling images can be removed safely.` : 'Free space is low.',
-      action: '<button type="button" class="ghost btn-sm" data-jump="cleanup">Open Cleanup</button>',
+      action: '<button type="button" class="ghost btn-sm" data-jump="cleanup">Open cleanup</button>',
     });
   }
   if (failed > 0) {
-    issues.push({ tone: 'warn', title: `${failed} job${failed === 1 ? '' : 's'} failed in the last 24 hours`, body: 'Open Executions to see which repositories and workflows are affected.', action: '<button type="button" class="ghost btn-sm" data-jump="executions">Open Executions</button>' });
+    issues.push({ tone: 'warn', title: `${failed} job${failed === 1 ? '' : 's'} failed in the last 24 hours`, body: 'Open executions to see which repositories and workflows are affected.', action: '<button type="button" class="ghost btn-sm" data-jump="executions">Open executions</button>' });
   }
   if (releaseAttention.length) {
-    issues.push({ tone: 'warn', title: `${releaseAttention.length} application${releaseAttention.length === 1 ? '' : 's'} need release attention`, body: releaseAttention.slice(0, 3).map((x) => x.application).join(', '), action: '<button type="button" class="ghost btn-sm" data-jump="releases">Open Releases</button>' });
+    issues.push({ tone: 'warn', title: `${releaseAttention.length} application${releaseAttention.length === 1 ? '' : 's'} need release attention`, body: releaseAttention.slice(0, 3).map((x) => x.application).join(', '), action: '<button type="button" class="ghost btn-sm" data-jump="releases">Open releases</button>' });
   }
   if (failedDeployments.length) {
-    issues.push({ tone: 'err', title: `${failedDeployments.length} recent deployment${failedDeployments.length === 1 ? '' : 's'} failed`, body: failedDeployments.slice(0, 3).map((d) => `${d.app_name} to ${d.environment}`).join(', '), action: '<button type="button" class="ghost btn-sm" data-jump="releases">Open Releases</button>' });
+    issues.push({ tone: 'err', title: `${failedDeployments.length} recent deployment${failedDeployments.length === 1 ? '' : 's'} failed`, body: failedDeployments.slice(0, 3).map((d) => `${d.app_name} to ${d.environment}`).join(', '), action: '<button type="button" class="ghost btn-sm" data-jump="releases">Open releases</button>' });
   }
 
   const hasErr = issues.some((x) => x.tone === 'err');
   const verdict = issues.length === 0 ? 'ok' : (hasErr ? 'err' : 'warn');
-  const verdictText = { ok: 'The platform is healthy', warn: `${issues.length} item${issues.length === 1 ? '' : 's'} need attention`, err: `${issues.length} item${issues.length === 1 ? '' : 's'} need attention, including a service outage` }[verdict];
+  const verdictText = { ok: 'The platform is healthy', warn: `${issues.length} item${issues.length === 1 ? ' needs' : 's need'} attention`, err: `${issues.length} item${issues.length === 1 ? ' needs' : 's need'} attention, including a service outage` }[verdict];
 
   const stat = (label, value, hint, tone = '') => `
     <div class="stat ${tone ? `stat-${tone}` : ''}">
@@ -338,7 +302,9 @@ views.dashboard = async () => {
 
   const provisioningStat = isPaused
     ? stat('Provisioning', 'Paused', 'Queued jobs are held', 'warn')
-    : stat('Provisioning', 'Active', 'Polling GitHub for queued jobs', 'ok');
+    : (status.poller && status.poller.enabled === false
+      ? stat('Provisioning', 'Not polling', 'Polling is switched off in the controller configuration, so queued jobs are not picked up', 'warn')
+      : stat('Provisioning', 'Active', 'Polling GitHub for queued jobs', 'ok'));
 
   return `
     <section class="verdict verdict-${verdict}" aria-live="polite">
@@ -369,17 +335,17 @@ views.dashboard = async () => {
           <h2>Active runners</h2>
           <p class="muted small">Single-use runner containers currently on this host.</p>
         </div>
-        <button type="button" class="ghost btn-sm" id="dash-view-runners-btn">All runners</button>
+        <button type="button" class="ghost btn-sm" id="dash-view-runners-btn">Open runners</button>
       </div>
       ${runners.length ? table([
         { label: 'Runner', key: 'name', render: (r) => `<span class="mono"><strong>${esc(r.name)}</strong></span>` },
         { label: 'Requester', key: 'actor', render: (r) => r.actor ? `@${esc(r.actor)}` : '<span class="muted">Unknown</span>' },
-        { label: 'Group', key: 'group', render: (r) => `<span class="pill pill-run">${esc(r.group || 'default')}</span>` },
+        { label: 'Group', key: 'group', render: (r) => `<span class="tag-pill">${esc(r.group || 'default')}</span>` },
         { label: 'Tags', key: 'labels', render: (r) => (r.labels && r.labels.length) ? r.labels.map((l) => `<span class="tag-pill">${esc(l)}</span>`).join(' ') : '<span class="muted">None reported</span>' },
         { label: 'Status', key: 'status', render: (r) => pill(r.status) },
         { label: 'Job', key: 'repository', render: (r) => r.repository ? `${esc(r.repository)}${r.job_name ? ` <span class="muted">(${esc(r.job_name)})</span>` : ''}` : '<span class="muted">Not assigned yet</span>' },
         { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '<span class="muted">Unknown</span>' },
-      ], runners.slice(0, 5), (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '', (r) => r.execution_id || r.name) : emptyState('No runners are running', noRunnersHelp)}
+      ], runners.slice(0, 5), (r) => r.execution_id ? `class="clickable" tabindex="0" data-execution="${esc(r.execution_id)}"` : '', (r) => r.execution_id || r.name) : emptyState('No runners are running', noRunnersHelp)}
     </section>
 
     <section class="dash-section">
@@ -388,7 +354,7 @@ views.dashboard = async () => {
           <h2>Recent executions</h2>
           <p class="muted small">Workflow jobs from the last 24 hours. Older activity stays in the Audit Trail.</p>
         </div>
-        <button type="button" class="ghost btn-sm" id="dash-view-execs-btn">All executions</button>
+        <button type="button" class="ghost btn-sm" id="dash-view-execs-btn">Open executions</button>
       </div>
       ${(execData.executions || []).length ? table([
         { label: 'Execution', key: 'execution_id', render: (r) => `<span class="mono">${esc((r.execution_id || '').slice(0, 12))}</span>` },
@@ -399,7 +365,7 @@ views.dashboard = async () => {
         { label: 'Group', key: 'runner_group' },
         { label: 'Created', key: 'created_at', render: (r) => when(r.created_at) },
         { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
-      ], (execData.executions || []).slice(0, 5), (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`, (r) => r.execution_id) : emptyState('No executions in the last 24 hours', 'An execution is recorded each time a queued GitHub job is matched to a runner. If you expected jobs, confirm the workflow targets a configured capability tag and that provisioning is active.')}
+      ], (execData.executions || []).slice(0, 5), (r) => `class="clickable" tabindex="0" data-execution="${esc(r.execution_id)}"`, (r) => r.execution_id) : emptyState('No executions in the last 24 hours', 'An execution is recorded each time a queued GitHub job is matched to a runner. If you expected jobs, confirm the workflow targets a configured capability tag and that provisioning is active.')}
     </section>
 
     <section class="dash-section">
@@ -408,7 +374,7 @@ views.dashboard = async () => {
           <h2>Releases and deployments</h2>
           <p class="muted small">Deployments requested from this console, with the outcome the workflow reported.</p>
         </div>
-        <button type="button" class="ghost btn-sm" data-jump="releases">Open Releases</button>
+        <button type="button" class="ghost btn-sm" data-jump="releases">Open releases</button>
       </div>
       ${deployments.length ? table([
         { label: 'When', key: 'started_at', render: (x) => `<span class="nowrap">${when(x.started_at)}</span>` },
@@ -466,13 +432,13 @@ views.runners = async () => {
     ${table([
       { label: 'Runner', key: 'name', render: (r) => `<span class="mono"><strong>${esc(r.name)}</strong></span>` },
       { label: 'GitHub User', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">@${esc(r.actor)}</span>` : '<span class="muted">—</span>' },
-      { label: 'Runner Group', key: 'group', render: (r) => `<span class="pill pill-run">${esc(r.group || 'Default')}</span>` },
+      { label: 'Runner Group', key: 'group', render: (r) => `<span class="tag-pill">${esc(r.group || 'Default')}</span>` },
       { label: 'Requested Tags', key: 'labels', render: (r) => (r.labels && r.labels.length) ? r.labels.map((l) => `<span class="tag-pill">${esc(l)}</span>`).join(' ') : '<span class="muted">None reported</span>' },
       { label: 'Status', key: 'status', render: (r) => pill(r.status) },
       { label: 'Repository / Job', key: 'repository', render: (r) => r.repository ? `${esc(r.repository)} ${r.job_name ? `<span class="muted">(${esc(r.job_name)})</span>` : ''}` : '<span class="muted">—</span>' },
       { label: 'Created', key: 'created_at', render: (r) => r.created_at ? when(Number(r.created_at) * 1000) : '—' },
       { label: 'Duration', key: 'created_at', render: (r) => r.created_at ? duration(Math.max(0, Math.floor((Date.now() / 1000) - Number(r.created_at)))) : '—' },
-    ], filtered, (r) => r.execution_id ? `class="clickable" data-execution="${esc(r.execution_id)}"` : '', (r) => r.execution_id || r.name, allRunners.length
+    ], filtered, (r) => r.execution_id ? `class="clickable" tabindex="0" data-execution="${esc(r.execution_id)}"` : '', (r) => r.execution_id || r.name, allRunners.length
       ? emptyState('No runners match', 'The search excludes every active runner. Clear it to see all of them.')
       : emptyState('No runners are running', 'Runners exist only while a job uses them. One appears when a queued GitHub job asks for a capability tag that matches an active profile, and is removed when the job ends. If jobs are queued but nothing starts, check provisioning and capacity on the Dashboard.', '<button type="button" class="ghost btn-sm" data-jump="dashboard">Open Dashboard</button>'))}
   `;
@@ -504,7 +470,7 @@ views.executions = async () => {
       <div class="filter-btn-group">
         ${filterStates.map((st) => `
           <button type="button" class="filter-state-btn ${execFilterState === st ? 'active' : ''}" data-state="${esc(st)}">
-            ${st ? st.charAt(0).toUpperCase() + st.slice(1) : 'All Executions'}
+            ${st ? st.charAt(0).toUpperCase() + st.slice(1) : 'All'}
           </button>
         `).join('')}
       </div>
@@ -515,17 +481,14 @@ views.executions = async () => {
     </div>
 
     ${table([
-      { label: 'Execution ID', key: 'execution_id', render: (r) => `<span class="mono"><strong>${esc((r.execution_id || '').slice(0, 12))}</strong></span>` },
+      { label: 'Execution', key: 'execution_id', render: (r) => `<span class="mono"><strong>${esc((r.execution_id || '').slice(0, 12))}</strong></span><div class="config-sub">${r.workflow_name || r.job_name ? esc([r.workflow_name, r.job_name].filter(Boolean).join(' / ')) : 'No workflow recorded'}</div>` },
       { label: 'State', key: 'state', render: (r) => pill(r.state) },
-      { label: 'Requester', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">@${esc(r.actor)}</span>` : '<span class="muted">—</span>' },
-      { label: 'Repository', key: 'repository' },
-      { label: 'Workflow', key: 'workflow_name' },
-      { label: 'Job Name', key: 'job_name' },
-      { label: 'Runner Group', key: 'runner_group', render: (r) => `<span class="pill pill-run">${esc(r.runner_group || 'Default')}</span>` },
-      { label: 'Provisioned Runner', key: 'runner_name', render: (r) => r.runner_name ? `<span class="mono small">${esc(r.runner_name)}</span>` : '<span class="muted">—</span>' },
-      { label: 'Started', key: 'created_at', render: (r) => when(r.created_at) },
+      { label: 'Requester', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">@${esc(r.actor)}</span>` : '<span class="muted">Unknown</span>' },
+      { label: 'Repository', key: 'repository', render: (r) => r.repository ? esc(r.repository) : '<span class="muted">Unknown</span>' },
+      { label: 'Runner', key: 'runner_name', render: (r) => r.runner_name ? `<span class="mono small">${esc(r.runner_name)}</span><div class="config-sub">${r.runner_group ? esc(r.runner_group) : 'Default group'}</div>` : '<span class="muted">Not provisioned</span>' },
+      { label: 'Started', key: 'created_at', render: (r) => `<span class="nowrap">${when(r.created_at)}</span>` },
       { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
-    ], executions, (r) => `class="clickable" data-execution="${esc(r.execution_id)}"`, (r) => r.execution_id, (execFilterState || execFilterQuery)
+    ], executions, (r) => `class="clickable" tabindex="0" data-execution="${esc(r.execution_id)}"`, (r) => r.execution_id, (execFilterState || execFilterQuery)
       ? emptyState('No executions match', `${execFilterState ? `No execution is ${execFilterState}` : 'No execution matches the search'}${execFilterState && execFilterQuery ? ' and matches the search' : ''}. Change or clear the filter to see others.`)
       : emptyState('No executions recorded', 'An execution is recorded each time a queued GitHub job is matched to a runner. None has been yet. If you expected some, check that workflows target a capability tag from a profile and that provisioning is active.'))}
   `;
@@ -625,7 +588,7 @@ function renderReleaseRows() {
         </div>
         <div class="btn-group">
           <button type="button" class="ghost btn-xs" data-release-app="${esc(r.name)}">${icon('details')}<span>Details</span></button>
-          <button type="button" class="primary btn-xs" data-open-app="${esc(r.name)}" data-open-tab="overview">Manage</button>
+          <button type="button" class="primary btn-xs" data-open-app="${esc(r.name)}" data-open-tab="overview">Open</button>
         </div>
       </header>
       ${envPipeline(r.envs, r.stages)}
@@ -675,7 +638,7 @@ views.releases = async () => {
     <section class="release-section">
       <h3>Needs attention</h3>
       <div class="attention-list">${attention.map((item) => `
-        <div class="attention-card clickable" data-open-app="${esc(item.application)}" data-open-tab="overview">
+        <div class="attention-card clickable" role="button" tabindex="0" data-open-app="${esc(item.application)}" data-open-tab="overview">
           <div><strong>${esc(item.application)}</strong><div class="muted small">${(item.reasons || []).map(esc).join('; ')}</div></div>
           <button type="button" class="ghost btn-sm" data-open-app="${esc(item.application)}" data-open-tab="overview">Review</button>
         </div>`).join('')}</div>
@@ -812,11 +775,16 @@ views.config = async () => {
     if (paused === true) provisioningCopy = 'Paused. Queued jobs are held and no new runners start until provisioning is resumed. Running jobs finish normally.';
     if (paused === false) provisioningCopy = 'Active. Each queued job that matches a profile gets a fresh ephemeral runner container.';
     const actions = [
-      ...credIssues.map((c) => ({
-        text: `Credential <strong class="mono">${esc(c.name)}</strong> is ${c.availability_status === 'inaccessible' ? 'not readable on the host' : 'missing on the host'}${(c.used_by || []).length ? `, used by ${monoList(c.used_by)}` : ''}.`,
-        tab: 'credentials',
-        label: 'Review credentials',
-      })),
+      ...['missing', 'inaccessible'].map((kind) => {
+        const group = credIssues.filter((c) => (c.availability_status === 'inaccessible' ? 'inaccessible' : 'missing') === kind);
+        if (!group.length) return null;
+        const names = group.slice(0, 6).map((c) => c.name);
+        return {
+          text: `${group.length} credential${group.length === 1 ? ' is' : 's are'} ${kind === 'inaccessible' ? 'not readable by the controller' : 'missing on the host'}: ${monoList(names)}${group.length > 6 ? ` and ${group.length - 6} more` : ''}. Profiles that use ${group.length === 1 ? 'it' : 'them'} cannot mount ${group.length === 1 ? 'it' : 'them'}.`,
+          tab: 'credentials',
+          label: 'Review credentials',
+        };
+      }).filter(Boolean),
       ...profileIssues.map((p) => ({
         text: `Profile <strong class="mono">${esc(p.name)}</strong> requires ${monoList(profileMissingCredentials(p))}, which ${profileMissingCredentials(p).length === 1 ? 'is' : 'are'} not available.`,
         tab: 'profiles',
@@ -833,7 +801,7 @@ views.config = async () => {
           </div>
           <div class="config-provisioning-control">
             ${paused === null ? pill('unknown') : pill(paused ? 'paused' : 'active')}
-            ${isAdmin && paused !== null ? `<button type="button" class="btn ${paused ? 'btn-primary' : 'btn-warn'} btn-sm" id="btn-toggle-provisioning" data-paused="${paused}">${paused ? 'Resume provisioning' : 'Pause provisioning'}</button>` : ''}
+            ${isAdmin && paused !== null ? `<button type="button" class="${paused ? 'primary' : 'ghost'} btn-sm" id="btn-toggle-provisioning" data-paused="${paused}">${icon(paused ? 'play' : 'pause')}<span>${paused ? 'Resume provisioning' : 'Pause provisioning'}</span></button>` : ''}
           </div>
         </div>
 
@@ -909,7 +877,7 @@ views.config = async () => {
         ${profiles.length ? `
           ${configFilterInput('profiles', 'Filter by name, tag or runner group')}
           ${table(columns, rows, (p) => `data-config-row="profiles" data-search="${esc([p.name, p.runner_group, ...(p.runner_tags || [])].join(' ').toLowerCase())}"`, (p) => p.name)}
-        ` : emptyState('No runner profiles', 'Without a profile, queued jobs have no image or resource limits to run with and are not served.', isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-profile">${icon('plus')}<span>Add profile</span></button>` : '')}
+        ` : emptyState('No runner profiles', `Without a profile, queued jobs have no image or resource limits to run with and are not served.${isAdmin ? ' Use Add profile above to create the first one.' : ''}`)}
       </section>
     `;
   } else if (configActiveTab === 'groups') {
@@ -950,7 +918,7 @@ views.config = async () => {
     const rows = [...credentials].sort((x, y) => (Number(credentialNeedsAction(y)) - Number(credentialNeedsAction(x))) || x.name.localeCompare(y.name));
     const columns = [
       { label: 'Credential', key: 'name', render: (c) => `<strong class="mono">${esc(c.name)}</strong><div class="config-sub">${c.origin === 'database' ? 'Managed here' : 'From platform config'}</div>` },
-      { label: 'Source and mount', key: 'source_type', render: (c) => `${esc(credentialKind(c))}<div class="config-sub">${c.has_content ? `Encrypted${c.file_name ? `, ${esc(c.file_name)}` : ''}` : `<span class="mono">${esc(c.source || '—')}</span>`}</div><div class="config-sub">Mounted at <span class="mono">${esc(c.target)}</span>, ${c.mode === 'rw' ? 'read and write' : 'read-only'}</div>` },
+      { label: 'Source and mount', key: 'source_type', render: (c) => `${esc(credentialKind(c))}<div class="config-sub">${c.has_content ? `Stored by the controller${c.file_name ? `, ${esc(c.file_name)}` : ''}` : `<span class="mono">${esc(c.source || '—')}</span>`}</div><div class="config-sub">Mounted at <span class="mono">${esc(c.target)}</span>, ${c.mode === 'rw' ? 'read and write' : 'read-only'}</div>` },
       { label: 'Readiness', key: 'availability_status', cls: 'col-readiness', render: (c) => `<span data-cred-ready="${esc(c.name)}">${pill(c.availability_status || (c.available ? 'available' : 'missing'))}${credentialNeedsAction(c) && c.availability_detail ? `<div class="config-sub">${esc(c.availability_detail)}</div>` : ''}</span>` },
       { label: 'Used by', key: 'used_by', render: (c) => (c.used_by || []).length ? c.used_by.map((p) => `<span class="tag-pill">${esc(p)}</span>`).join(' ') : '<span class="muted">No profile</span>' },
     ];
@@ -971,14 +939,14 @@ views.config = async () => {
         <div class="section-card-head">
           <div>
             <h3>Credentials</h3>
-            <p class="muted small">Files mounted into runner containers when they start. Uploaded and pasted secrets are stored encrypted by the controller and are never sent back to the browser. A missing host path can be fixed by replacing it with an upload.</p>
+            <p class="muted small">Files mounted into runner containers when they start. Uploaded and pasted secrets are stored in the controller database and are never sent back to the browser. A missing host path can be fixed by replacing it with an upload.</p>
           </div>
           ${isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-cred">${icon('plus')}<span>Add credential</span></button>` : ''}
         </div>
         ${credentials.length ? `
           ${configFilterInput('credentials', 'Filter by name, mount path, source or profile')}
           ${table(columns, rows, (c) => `data-config-row="credentials" data-search="${esc([c.name, c.target, c.source, credentialKind(c), ...(c.used_by || [])].join(' ').toLowerCase())}"`, (c) => c.name)}
-        ` : emptyState('No credentials', 'Runners start without any mounted secrets. Add a credential to give jobs a kubeconfig, cloud configuration or key.', isAdmin ? `<button type="button" class="primary btn-sm" id="btn-open-add-cred">${icon('plus')}<span>Add credential</span></button>` : '')}
+        ` : emptyState('No credentials', `Runners start without any mounted secrets.${isAdmin ? ' Use Add credential above to give jobs a kubeconfig, cloud configuration or key.' : ''}`)}
       </section>
     `;
   }
@@ -1537,7 +1505,14 @@ views.users = async () => {
   const isAdmin = currentUserRole === 'admin';
   const stat = (label, value, hint) => `<div class="stat"><span class="stat-k">${esc(label)}</span><span class="stat-v">${esc(value)}</span><span class="stat-hint">${esc(hint)}</span></div>`;
   const active = users.filter((u) => u.is_active !== false).length;
-  const expiring = users.filter((u) => u.password_expires_at && new Date(u.password_expires_at).getTime() < Date.now() + 14 * 86400000).length;
+  const mustChange = users.filter((u) => u.force_reset).length;
+  const passwordState = (u) => {
+    if (!u.force_reset) return '<span class="muted">Set by the user</span>';
+    const expired = u.password_expires_at && new Date(u.password_expires_at).getTime() < Date.now();
+    return expired
+      ? '<span class="pill pill-err">Temporary, expired</span><div class="config-sub">Cannot sign in until it is reset</div>'
+      : `<span class="pill pill-warn">Temporary</span><div class="config-sub">${u.password_expires_at ? `Expires ${when(u.password_expires_at)}` : 'Must be changed at sign-in'}</div>`;
+  };
   const roleLabel = { admin: 'Administrator', audit: 'Auditor', read: 'Read only' };
   const rolePill = { admin: 'pill-run', audit: 'pill-warn', read: 'pill-ok' };
 
@@ -1546,7 +1521,7 @@ views.users = async () => {
       ${stat('Accounts', users.length, `${active} active`)}
       ${stat('Administrators', users.filter((u) => u.role === 'admin').length, 'Can change configuration')}
       ${stat('Disabled', users.length - active, 'Cannot sign in')}
-      ${stat('Passwords expiring soon', expiring, 'Within 14 days or already expired')}
+      ${stat('Must change password', mustChange, 'Holding a temporary password')}
     </div>
 
     <section class="dash-section">
@@ -1561,7 +1536,7 @@ views.users = async () => {
         { label: 'User', key: 'username', render: (u) => `<strong>${esc(u.username)}</strong>${u.username === currentUser ? ' <span class="muted small">(you)</span>' : ''}<div class="config-sub">${esc(u.email || 'No email')}</div>` },
         { label: 'Role', key: 'role', render: (u) => `<span class="pill ${rolePill[u.role] || 'pill-ok'}">${esc(roleLabel[u.role] || humanize(u.role))}</span>` },
         { label: 'Status', key: 'is_active', render: (u) => u.is_active !== false ? '<span class="pill pill-ok">Active</span>' : '<span class="pill pill-err">Disabled</span>' },
-        { label: 'Password expires', key: 'password_expires_at', render: (u) => u.password_expires_at ? when(u.password_expires_at) : '<span class="muted">Never</span>' },
+        { label: 'Password', key: 'force_reset', render: passwordState },
         { label: 'Last sign-in', key: 'last_login_at', render: (u) => u.last_login_at ? when(u.last_login_at) : '<span class="muted">Never</span>' },
         {
           label: 'Actions', key: 'username', cls: 'col-actions col-actions-wide', render: (u) => {
@@ -1591,8 +1566,8 @@ views.users = async () => {
 // 6. Cleanup View
 views.cleanup = async () => {
   const [data, runnersData, storageData] = await Promise.all([
-    api('/api/cleanup').catch(() => ({ operations: [] })),
-    api('/api/runners').catch(() => ({ runners: [], available: false })),
+    api('/api/cleanup').catch((err) => ({ runs: [], error: err.message })),
+    api('/api/runners').catch((err) => ({ runners: [], available: false, error: err.message })),
     api('/api/platform/storage').catch(() => ({})),
   ]);
 
@@ -1602,7 +1577,9 @@ views.cleanup = async () => {
   const running = containers.filter((r) => r.status === 'running' || r.status === 'provisioning');
   const stale = containers.filter((r) => !(r.status === 'running' || r.status === 'provisioning'));
   const dockerStats = storageData.docker || {};
-  const operations = data.operations || [];
+  const runs = data.runs || [];
+  const removedParts = (d) => [['idle_removed', 'idle'], ['exited_removed', 'finished'], ['orphans_removed', 'orphaned registrations']]
+    .filter(([key]) => d && d[key]).map(([key, label]) => `${d[key]} ${label}`).join(', ');
 
   const terminateButton = (c, label) => isAdmin
     ? `<button type="button" class="danger btn-xs btn-terminate-runner" data-runner="${esc(c.container_id || c.name)}" data-name="${esc(c.name)}">${icon('trash')}<span>${esc(label)}</span></button>`
@@ -1610,7 +1587,7 @@ views.cleanup = async () => {
   const cols = (label) => [
     { label: 'Runner', key: 'name', render: (c) => `<span class="mono"><strong>${esc(c.name || 'Unnamed')}</strong></span><div class="config-sub mono">${esc(c.short_id || (c.container_id || '').slice(0, 12))}</div>` },
     { label: 'Status', key: 'status', render: (c) => pill(c.status) },
-    { label: 'Group', key: 'group', render: (c) => c.group ? `<span class="pill pill-run">${esc(c.group)}</span>` : '<span class="muted">Default</span>' },
+    { label: 'Group', key: 'group', render: (c) => c.group ? `<span class="tag-pill">${esc(c.group)}</span>` : '<span class="muted">Default</span>' },
     { label: 'Profile', key: 'profile', render: (c) => c.profile ? `<span class="mono small">${esc(c.profile)}</span>` : '<span class="muted">None</span>' },
     { label: 'Created', key: 'created_at', render: (c) => c.created_at ? when(Number(c.created_at) * 1000) : '<span class="muted">Unknown</span>' },
     { label: '', key: 'name', render: (c) => terminateButton(c, label) },
@@ -1618,7 +1595,7 @@ views.cleanup = async () => {
 
   return `
     <div id="cleanup-msg" class="msg"></div>
-    ${dockerAvailable ? '' : `<div class="release-note">${icon('alert')}<div><strong>The Docker socket is not reachable</strong><p class="muted small">Live containers cannot be listed or cleaned up until the controller can reach Docker. Recorded history below is still available.</p></div></div>`}
+    ${dockerAvailable ? '' : `<div class="release-note">${icon('alert')}<div><strong>${runnersData.error ? 'Runner containers could not be loaded' : 'The Docker socket is not reachable'}</strong><p class="muted small">${runnersData.error ? esc(runnersData.error) : 'Live containers cannot be listed or cleaned up until the controller can reach Docker. Recorded history below is still available.'}</p></div></div>`}
 
     <section class="dash-section">
       <div class="section-head">
@@ -1629,7 +1606,7 @@ views.cleanup = async () => {
       </div>
       <div class="action-cards">
         <div class="action-card">
-          <div><h4>Sweep finished runners</h4><p class="muted small">Removes terminated runner containers and orphaned registrations. The controller also does this on its own schedule.</p></div>
+          <div><h4>Sweep finished runners</h4><p class="muted small">Removes finished runner containers, runners that have waited more than 30 minutes without a job, and orphaned registrations. Runners that are executing a job are left alone.</p></div>
           ${isAdmin ? '<div><button type="button" class="primary btn-sm" id="btn-trigger-cleanup">Run sweep</button></div>' : '<p class="muted small">Administrators only.</p>'}
         </div>
         <div class="action-card">
@@ -1667,13 +1644,12 @@ views.cleanup = async () => {
           <p class="muted small">Recorded cleanup of finished runner containers. Nothing here can be undone or acted on.</p>
         </div>
       </div>
-      ${operations.length ? table([
-        { label: 'Runner', key: 'name', render: (c) => `<span class="mono"><strong>${esc(c.name || 'Unnamed')}</strong></span><div class="config-sub mono">${esc((c.container_id || '').slice(0, 12))}</div>` },
-        { label: 'Status', key: 'status', render: (c) => pill(c.status) },
-        { label: 'Exit code', key: 'exit_code', render: (c) => c.exit_code != null ? esc(c.exit_code) : '<span class="muted">None</span>' },
-        { label: 'Finished', key: 'finished_at', render: (c) => c.finished_at ? when(c.finished_at) : '<span class="muted">Unknown</span>' },
-        { label: 'Action taken', key: 'action', render: (c) => esc(c.action || 'Reaped') },
-      ], operations, null, (c) => c.container_id || `${c.name}-${c.finished_at}`) : emptyState('No cleanup history', 'Entries appear after the controller or an administrator removes a finished runner container.')}
+      ${data.error ? `<div class="release-note">${icon('alert')}<div><strong>Cleanup history could not be loaded</strong><p class="muted small">${esc(data.error)}</p></div></div>` : (runs.length ? table([
+        { label: 'Finished', key: 'finished_at', render: (r) => r.finished_at ? when(r.finished_at) : '<span class="muted">Unknown</span>' },
+        { label: 'Started by', key: 'schedule_name', render: (r) => r.schedule_name === 'manual' ? 'An administrator' : `Schedule <span class="mono">${esc(r.schedule_name)}</span>` },
+        { label: 'Result', key: 'failure', render: (r) => r.failure ? pill('failed') : pill('ok') },
+        { label: 'Removed', key: 'removed_count', render: (r) => r.failure ? `<span class="muted">${esc(r.failure)}</span>` : `${esc(r.removed_count || 0)}${removedParts(r.detail) ? `<div class="config-sub">${esc(removedParts(r.detail))}</div>` : ''}` },
+      ], runs, null, (r) => `${r.schedule_name}-${r.finished_at}`) : emptyState('No cleanup history', 'An entry appears each time a sweep runs, whether an administrator starts it or a schedule does.'))}
     </section>
   `;
 };
@@ -1726,12 +1702,12 @@ function renderAuditResults() {
     ${table([
       { label: 'Time', key: 'created_at', render: (e) => `<span class="nowrap">${when(e.created_at)}</span>` },
       { label: 'Event', key: 'action', render: (e) => `<strong>${esc(auditLabel(e))}</strong><div class="config-sub mono">${esc(e.action)}</div>` },
-      { label: 'Result', key: 'result', render: (e) => pill((e.result || 'ok') === 'ok' ? 'ok' : 'failed') },
+      { label: 'Result', key: 'result', render: (e) => pill((e.result || 'ok') === 'ok' ? 'succeeded' : 'failed') },
       { label: 'Actor', key: 'actor', render: (e) => e.actor ? `<span class="mono">${esc(e.actor)}</span>` : '<span class="muted">System</span>' },
       { label: 'Target', key: 'target', render: (e) => e.target ? `<span class="mono">${esc(e.target)}</span>` : '<span class="muted">—</span>' },
       { label: 'Summary', key: 'detail', cls: 'col-summary', render: (e) => `<span class="audit-summary">${esc(auditSummary(e))}</span>` },
       { label: '', key: 'id', render: (e) => `<button type="button" class="ghost btn-xs" data-audit-id="${esc(e.id)}">${icon('details')}<span>Details</span></button>` },
-    ], events, (e) => `data-audit-id="${esc(e.id)}" class="clickable"`, (e) => String(e.id), empty)}
+    ], events, (e) => `data-audit-id="${esc(e.id)}" class="clickable" tabindex="0"`, (e) => String(e.id), empty)}
   `;
 }
 
@@ -1819,7 +1795,7 @@ views.docs = async () => {
         ${section('runner-operations', 'Runner operations', `
           <p>The controller polls GitHub for queued jobs. For each job whose labels match an active profile, it creates a single-use registration, starts a container in the profile's runner group, and removes both after the job.</p>
           <ul>
-            <li><strong>Provisioning</strong> can be paused from the Dashboard. While paused, jobs stay queued and running runners keep running.</li>
+            <li><strong>Provisioning</strong> can be paused from the Dashboard or from Configuration, Platform. While paused, jobs stay queued and running runners keep running.</li>
             <li><strong>Capacity</strong> limits how many runners run at once, globally and per runner group. Set it under ${jump('config-capacity', 'Configuration, Groups and capacity')}.</li>
             <li><strong>Runners</strong> lists live containers. <strong>Executions</strong> lists each job with its routing decision and logs.</li>
           </ul>`)}
@@ -1832,13 +1808,13 @@ views.docs = async () => {
         ${section('credentials', 'Credentials', `
           <p>A credential gives runners access to something they need, such as a kubeconfig, an API key or a key file. Add one with the guided flow under ${jump('config-credentials', 'Configuration, Credentials')}.</p>
           <dl class="kv">
-            <dt>Upload file</dt><dd>The file is stored encrypted in the database and written into the container at start.</dd>
+            <dt>Upload file</dt><dd>The file is stored in the controller database and copied into the container before it starts.</dd>
             <dt>Paste content</dt><dd>Pasted text is stored the same way. It is never shown again after saving.</dd>
-            <dt>Remote host path</dt><dd>An existing file or directory on the runtime host is mounted into the container. Validate confirms the controller can read it.</dd>
+            <dt>Path on the controller host</dt><dd>An existing file or directory inside the credentials home on the runtime host is mounted into the container. Validate reports it as available only when the controller can read it.</dd>
           </dl>
           <p>A credential reaches a job only when it is associated with the profile that job uses.</p>
           <dl class="kv">
-            <dt>Edit</dt><dd>Changes the name, destination, permissions or associations. The stored secret is kept.</dd>
+            <dt>Edit</dt><dd>Changes the destination, permissions, environment variables or profile associations. The name cannot be changed and the stored secret is kept.</dd>
             <dt>Replace</dt><dd>Swaps the secret or its source. The old secret is overwritten and cannot be recovered.</dd>
             <dt>Validate</dt><dd>Available means the secret is stored or the host path is readable. Missing means the host path does not exist. Inaccessible means it exists but the controller cannot read it.</dd>
             <dt>Delete</dt><dd>Removes the credential and destroys any stored secret. Profiles that use it are named in the confirmation and keep its name in their list, so edit them afterwards.</dd>
@@ -1873,9 +1849,9 @@ views.docs = async () => {
           </dl>
           <dl class="kv">
             <dt>Add user</dt><dd>Creates the account with the password you enter.</dd>
-            <dt>Reset password</dt><dd>Invalidates the user's current password, generates a temporary one that expires after one hour, and emails it to them. It is never shown in the console. If email is not configured the user cannot sign in until it is, and the dialog says so. They must choose a new password at their next sign-in.</dd>
-            <dt>Update password</dt><dd>The lock icon in the sidebar changes your own password. Administrator passwords changed this way expire after one hour. Read only and Auditor passwords do not expire.</dd>
-            <dt>Disable</dt><dd>Blocks sign-in without deleting the account.</dd>
+            <dt>Reset password</dt><dd>Emails the user a single-use reset code. Their current password keeps working until they enter the code under Forgot your password on the sign-in screen and choose a new one. If email is not configured, or the user has no address, nothing is changed and the dialog says so; enter a temporary password instead and give it to them directly. A temporary password replaces theirs immediately, signs them out, works for one hour and must be changed at sign-in.</dd>
+            <dt>Update password</dt><dd>The lock icon in the sidebar changes your own password and signs out your other sessions. Passwords you choose do not expire; only temporary passwords do.</dd>
+            <dt>Disable</dt><dd>Blocks sign-in and signs the user out without deleting the account. The only active administrator cannot be disabled.</dd>
             <dt>Delete</dt><dd>Removes the account. Its Audit Trail entries are kept.</dd>
           </dl>
           <p>The Audit Trail is visible to Auditors and Administrators. Select an event to see its details. Sensitive values are redacted.</p>`)}
@@ -1883,9 +1859,9 @@ views.docs = async () => {
           <p>${jump('cleanup', 'Cleanup')} separates four kinds of action.</p>
           <dl class="kv">
             <dt>Safe maintenance</dt><dd>Removes only finished containers, stopped containers and dangling images.</dd>
-            <dt>Stale containers</dt><dd>Runner containers that are not running. Removing them loses nothing that is still in use.</dd>
+            <dt>Stale or orphaned containers</dt><dd>Runner containers that are not running. Removing them loses nothing that is still in use.</dd>
             <dt>Running containers</dt><dd>Terminating one stops its job. Use it for stuck runners only.</dd>
-            <dt>History</dt><dd>A record of past cleanup. It is read only.</dd>
+            <dt>History</dt><dd>One entry per sweep, started by an administrator or by a schedule, with how many containers and registrations it removed. It is read only.</dd>
           </dl>
           <p>Every action that removes something shows what will happen and asks for confirmation.</p>`)}
         ${section('troubleshooting', 'Troubleshooting', `
@@ -1916,46 +1892,16 @@ views.docs = async () => {
 // --- Page Renderer & Headers ---------------------------------------------
 
 const PAGE_META = {
-  dashboard: {
-    title: 'Dashboard',
-    desc: 'High-level operational metrics, active ephemeral runners, and infrastructure health.',
-  },
-  runners: {
-    title: 'Runners',
-    desc: 'Real-time monitoring of live ephemeral runner containers across runner groups.',
-  },
-  executions: {
-    title: 'Executions',
-    desc: 'End-to-end workflow job execution history, routing decisions, and container logs.',
-  },
-  releases: {
-    title: 'Releases',
-    desc: 'Live GitOps release visibility, environment matrix, promotion pipelines, and deployment status.',
-  },
-  applications: {
-    title: 'Applications',
-    desc: 'Every registered application, its current release, and where it is deployed.',
-  },
-  config: {
-    title: 'Configuration',
-    desc: 'Runner provisioning, profiles and capability tags, capacity limits, and credentials.',
-  },
-  users: {
-    title: 'Users',
-    desc: 'Role-based access control (RBAC), operator accounts, and security policies.',
-  },
-  cleanup: {
-    title: 'Cleanup',
-    desc: 'Automated runner lifecycle sweeping and container resource maintenance.',
-  },
-  audit: {
-    title: 'Audit Trail',
-    desc: 'Immutable security event history, configuration changes, and authentication logs.',
-  },
-  docs: {
-    title: 'Documentation',
-    desc: 'Interactive platform guide, architecture documentation, credential mounts, and operational shortcuts.',
-  },
+  dashboard: { title: 'Dashboard', desc: 'Is the platform healthy, and does anything need attention?' },
+  runners: { title: 'Runners', desc: 'Single-use runner containers currently on this host.' },
+  executions: { title: 'Executions', desc: 'Every job the platform matched to a runner, with its outcome and logs.' },
+  releases: { title: 'Releases', desc: 'Registered versions compared with what each environment is running.' },
+  applications: { title: 'Applications', desc: 'Every registered application, its current release and where it is deployed.' },
+  config: { title: 'Configuration', desc: 'How jobs are routed, which runners they get, and what those runners can access.' },
+  users: { title: 'Users', desc: 'Who can sign in and what they are allowed to do.' },
+  cleanup: { title: 'Cleanup', desc: 'Remove finished or stuck runner containers and free host storage.' },
+  audit: { title: 'Audit Trail', desc: 'A record of who changed what, with sensitive values redacted.' },
+  docs: { title: 'Documentation', desc: 'How to operate runners, credentials, releases and access.' },
 };
 
 // --- Live DOM Patching -----------------------------------------------------
@@ -2073,6 +2019,8 @@ async function render(viewName = currentView, { silent = false } = {}) {
   const meta = PAGE_META[viewName] || { title: viewName, desc: '' };
   const pageTitleEl = $('#page-title');
   if (pageTitleEl) pageTitleEl.textContent = meta.title;
+  const pageDescEl = $('#page-desc');
+  if (pageDescEl) pageDescEl.textContent = meta.desc || '';
   const crumbEl = $('#crumb-current');
   if (crumbEl) crumbEl.textContent = meta.title;
 
@@ -2145,7 +2093,7 @@ async function openExecutionDrawer(executionId) {
           <dt>Repository</dt><dd>${esc(exec.repository || '—')}</dd>
           <dt>Workflow</dt><dd>${esc(exec.workflow_name || '—')}</dd>
           <dt>Job Name</dt><dd>${esc(exec.job_name || '—')}</dd>
-          <dt>Runner Group</dt><dd><span class="pill pill-run">${esc(exec.runner_group || 'Default')}</span></dd>
+          <dt>Runner Group</dt><dd><span class="tag-pill">${esc(exec.runner_group || 'Default')}</span></dd>
           <dt>Profile</dt><dd>${exec.profile ? `<span class="mono">${esc(exec.profile)}</span>` : '<span class="muted">None recorded</span>'}</dd>
           <dt>Image</dt><dd>${exec.image ? `<span class="mono">${esc(exec.image)}</span>` : '<span class="muted">None recorded</span>'}</dd>
           <dt>Runner Name</dt><dd class="mono">${esc(exec.runner_name || '—')}</dd>
@@ -2178,7 +2126,7 @@ function openAuditDrawer(auditEvent) {
     <dl class="kv">
       <dt>Time</dt><dd>${when(auditEvent.created_at)}</dd>
       <dt>Event</dt><dd><strong>${esc(auditLabel(auditEvent))}</strong><div class="config-sub mono">${esc(auditEvent.action)}</div></dd>
-      <dt>Result</dt><dd>${pill(ok ? 'ok' : 'failed')}</dd>
+      <dt>Result</dt><dd>${pill(ok ? 'succeeded' : 'failed')}</dd>
       <dt>Actor</dt><dd>${auditEvent.actor ? `<span class="mono">${esc(auditEvent.actor)}</span>` : 'System'}</dd>
       <dt>Target</dt><dd>${auditEvent.target ? `<span class="mono">${esc(auditEvent.target)}</span>` : '—'}</dd>
       ${auditEvent.correlation_id ? `<dt>Correlation</dt><dd class="mono">${esc(auditEvent.correlation_id)}</dd>` : ''}
@@ -2431,6 +2379,14 @@ async function openReleaseDrawer(appName) {
 // --- Auth & Initial State -------------------------------------------------
 
 function showLoginView(msg = '') {
+  hideBootScreen();
+  if (window._platformRefreshTimer) {
+    clearInterval(window._platformRefreshTimer);
+    window._platformRefreshTimer = null;
+  }
+  document.querySelectorAll('.modal, .drawer').forEach((el) => { el.hidden = true; });
+  document.querySelectorAll('input[type="password"], [data-secret]').forEach((input) => { input.value = ''; });
+  $('#main').innerHTML = '';
   $('#app-view').hidden = true;
   $('#login-view').hidden = false;
   if (msg) {
@@ -2441,14 +2397,73 @@ function showLoginView(msg = '') {
   }
 }
 
+function summarizeHealth(status) {
+  const db = status.database || {};
+  const services = [
+    ['GitHub App', status.github_app && status.github_app.connected, status.github_app && status.github_app.error],
+    ['PostgreSQL', db.connected && db.migrated !== false, db.migrated === false
+      ? `Schema v${db.schema_version}, but this version needs v${db.expected_schema_version}. A database migration did not apply; check the controller log.`
+      : (db.schema_version != null ? `Schema v${db.schema_version}` : '')],
+    ['Docker', status.docker && status.docker.available, status.docker && status.docker.available ? 'Socket reachable' : 'The Docker socket is not reachable'],
+    ['Runner configuration', status.config && status.config.loaded, status.config && status.config.error],
+  ];
+  const down = services.filter(([, ok]) => !ok).map(([name]) => name);
+  if (down.length) return { state: 'err', text: 'Degraded', detail: `Unavailable: ${down.join(', ')}. Runners may not start until this is fixed.`, services };
+  if (status.provisioning_paused) return { state: 'warn', text: 'Paused', detail: 'Every service is reachable, but provisioning is paused.', services };
+  return { state: 'ok', text: 'Operational', detail: 'Every service is reachable and provisioning is active.', services };
+}
+
+async function refreshHealthIndicator() {
+  const box = $('#system-status-indicator');
+  if (!box) return;
+  let health = { state: 'err', text: 'Unreachable', detail: 'The controller did not answer.' };
+  try {
+    const status = await api('/api/status');
+    health = summarizeHealth(status);
+    $('#version').textContent = status.version || '';
+  } catch (err) {
+    health.detail = err.message;
+  }
+  $('#system-status-label').textContent = health.text;
+  box.title = health.detail;
+  ['ok', 'warn', 'err'].forEach((k) => box.classList.toggle(k, k === health.state));
+  $('#system-status-dot').className = `status-pulse-dot ${health.state === 'ok' ? '' : health.state}`.trim();
+}
+
+function hideBootScreen() {
+  const boot = $('#boot-screen');
+  if (boot) boot.hidden = true;
+}
+
+function applyRole(role) {
+  currentUserRole = role || 'read';
+  $('#current-user-name').textContent = currentUser;
+  $('#current-user-name').title = currentUser;
+  $('#current-user-role').textContent = currentUserRole.toUpperCase();
+  $$('#tabs button').forEach((btn) => {
+    const view = btn.dataset.view;
+    btn.hidden = (view === 'users' && currentUserRole !== 'admin') || (view === 'audit' && !['admin', 'audit'].includes(currentUserRole));
+  });
+}
+
 function showAppView() {
+  hideBootScreen();
   $('#login-view').hidden = true;
   $('#app-view').hidden = false;
-  $('#current-user-name').textContent = currentUser;
-  $('#current-user-role').textContent = currentUserRole.toUpperCase();
+  applyRole(currentUserRole);
   initTheme();
   render(currentView);
-  api('/api/auth/session').then((s) => { if (s && s.force_reset) promptForcedPasswordChange(); }).catch(() => {});
+  refreshHealthIndicator();
+  api('/api/auth/session').then((s) => {
+    if (!s) return;
+    if (s.role && s.role !== currentUserRole) {
+      applyRole(s.role);
+      render(currentView);
+    }
+    const ends = s.expires_at ? new Date(s.expires_at) : null;
+    $('#session-expiry-text').textContent = ends && !Number.isNaN(ends.getTime()) ? `Session ends ${ends.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    if (s.force_reset) promptForcedPasswordChange();
+  }).catch(() => {});
 
   // Background live refresh interval (30s) for live operational views (releases, runners, dashboard)
   if (!window._platformRefreshTimer) {
@@ -2458,11 +2473,10 @@ function showAppView() {
       const drawerOpen = !$('#drawer').hidden;
       const modalOpen = Array.from(document.querySelectorAll('.modal')).some(m => !m.hidden);
       const isInputFocused = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-      // Check if user has entered text in any application wizard or modal forms
-      const hasFormDraft = Array.from(document.querySelectorAll('#app-wizard-modal input, #release-app-modal-form input, #add-customer-form input')).some(inp => Boolean(inp.value && inp.value.trim()));
-      if (!document.hidden && !drawerOpen && !modalOpen && !isInputFocused && !hasFormDraft && ['releases', 'runners', 'dashboard'].includes(currentView)) {
+      if (!document.hidden && !drawerOpen && !modalOpen && !isInputFocused && ['releases', 'runners', 'dashboard'].includes(currentView)) {
         render(currentView, { silent: true });
       }
+      if (!document.hidden) refreshHealthIndicator();
     }, 30000);
   }
 }
@@ -2641,6 +2655,8 @@ function openProfileEditor(profile) {
   $('#prof-modal-mem').value = profile ? (profile.memory_limit || '2g') : '2g';
   $('#prof-modal-pids').value = profile && profile.pids_limit != null ? profile.pids_limit : '';
   $('#prof-modal-active').checked = profile ? profile.is_active !== false : true;
+  $('#prof-modal-docker').checked = Boolean(profile && profile.docker_socket);
+  $('#prof-modal-token').checked = Boolean(profile && profile.app_token);
   $('#prof-groups-list').innerHTML = configData.groups.map((g) => `<option value="${esc(g.name)}"></option>`).join('');
   credentialPickRows($('#prof-cred-list'), { required: profile ? (profile.required_credentials || []) : [], optional: profile ? (profile.optional_credentials || []) : [] });
   guidedStart('profile', ['identity', 'routing', 'runtime', 'resources', 'credentials', 'review']);
@@ -2661,7 +2677,14 @@ function profileFormValues() {
     required_credentials: picks.required,
     optional_credentials: picks.optional,
     is_active: $('#prof-modal-active').checked,
+    docker_socket: $('#prof-modal-docker').checked,
+    app_token: $('#prof-modal-token').checked,
   };
+}
+
+function elevatedAccess(p) {
+  const granted = [p.docker_socket ? 'Host Docker' : '', p.app_token ? 'Controller GitHub token' : ''].filter(Boolean);
+  return granted.length ? `<span class="pill pill-warn">${esc(granted.join(' and '))}</span>` : '<span class="muted">None</span>';
 }
 
 function renderKeyValueRows(rows) {
@@ -2697,9 +2720,12 @@ const guidedHooks = {
             ['Runner group', `<span class="mono">${esc(v.runner_group)}</span>`],
             ['Image', `<span class="mono">${esc(v.image)}</span>`],
             ['Resources', `${esc(v.cpu_limit)} CPU, ${esc(v.memory_limit)} memory${v.pids_limit != null ? `, ${esc(v.pids_limit)} processes` : ''}`],
+            ['Elevated access', elevatedAccess(v)],
             ['Required credentials', v.required_credentials.length ? v.required_credentials.map((n) => `<span class="tag-pill">${esc(n)}</span>`).join(' ') : '<span class="muted">None</span>'],
             ['Optional credentials', v.optional_credentials.length ? v.optional_credentials.map((n) => `<span class="tag-pill">${esc(n)}</span>`).join(' ') : '<span class="muted">None</span>'],
           ])}
+          ${v.docker_socket ? '<p class="guided-warning">Host Docker access lets any job on this profile start containers on the runtime host, which is equivalent to administrator access to that host. Grant it only to profiles that build images.</p>' : ''}
+          ${v.app_token ? '<p class="guided-warning">The controller GitHub token lets any job on this profile act with the GitHub App rights across every repository the App is installed on. Prefer passing the workflow token in the job instead.</p>' : ''}
           ${missing.length ? `<p class="guided-warning">Required credentials not available on the controller: ${missing.map((n) => `<span class="mono">${esc(n)}</span>`).join(', ')}. Jobs routed to this profile cannot start until they are added.</p>` : ''}
           ${clash.length ? `<p class="guided-warning">Some of these tags are also used by ${clash.map((n) => `<span class="mono">${esc(n)}</span>`).join(', ')}. A job carrying a shared tag can match more than one profile.</p>` : ''}
         `;
@@ -2809,8 +2835,8 @@ function openCredentialEditor(mode, cred) {
 
 async function saveCredential() {
   const v = credentialFormValues();
-  const payload = { name: v.name, target: v.target, mode: v.mode, env: v.env, is_active: true };
   const { mode, cred } = credentialEditing;
+  const payload = { name: v.name, target: v.target, mode: v.mode, env: v.env, is_active: mode === 'edit' ? cred.is_active !== false : true };
   if (mode === 'edit') {
     if (!cred.has_content) payload.source = cred.source;
   } else if (credInputMode === 'upload') {
@@ -2819,8 +2845,6 @@ async function saveCredential() {
     payload.file_type = selectedCredFileType;
   } else if (credInputMode === 'paste') {
     payload.content = $('#cred-modal-paste-content').value;
-    payload.file_name = `${v.name}-secret.txt`;
-    payload.file_type = '.txt';
   } else {
     payload.source = $('#cred-modal-source-path').value.trim();
     payload.clear_content = true;
@@ -2840,6 +2864,7 @@ async function saveCredential() {
     const body = {
       name: p.name, runner_group: p.runner_group, runner_tags: p.runner_tags, image: p.image, cpu_limit: p.cpu_limit,
       memory_limit: p.memory_limit, pids_limit: p.pids_limit, is_active: p.is_active !== false,
+      docker_socket: p.docker_socket === true, app_token: p.app_token === true,
       required_credentials: nowRequired ? [...drop(p.required_credentials), v.name] : drop(p.required_credentials),
       optional_credentials: nowOptional ? [...drop(p.optional_credentials), v.name] : drop(p.optional_credentials),
     };
@@ -2874,7 +2899,7 @@ function openProfileDrawer(name) {
       ${renderKeyValueRows([['Capability tags', tagChips(p.runner_tags, 20)], ['Runner group', `<span class="mono">${esc(p.runner_group || configDefaultGroup || '—')}</span>`]])}
     </section>
     <section class="drawer-section"><h4>Runtime</h4>
-      ${renderKeyValueRows([['Image', `<span class="mono">${esc(p.image)}</span>`]])}
+      ${renderKeyValueRows([['Image', `<span class="mono">${esc(p.image)}</span>`], ['Elevated access', elevatedAccess(p)]])}
     </section>
     <section class="drawer-section"><h4>Resources</h4>
       ${renderKeyValueRows([['CPU', `${esc(p.cpu_limit)} cores`], ['Memory', esc(p.memory_limit)], ['Processes', p.pids_limit != null ? esc(p.pids_limit) : 'Platform default']])}
@@ -2900,7 +2925,7 @@ async function validateCredential(name) {
     if (cell) cell.innerHTML = `${pill(tone === 'ok' ? 'available' : (tone === 'warn' ? 'inaccessible' : 'missing'))}<div class="config-sub">${esc(text)}</div>`;
     toast(`${name}: ${text}`, tone === 'ok' ? 'ok' : 'err');
   };
-  if (c.has_content) return show('ok', 'stored encrypted and ready. Its contents are never shown.');
+  if (c.has_content) return show('ok', 'stored by the controller and copied into each runner when it starts. Its contents are never shown.');
   if (cell) cell.innerHTML = '<span class="muted small">Checking…</span>';
   try {
     const res = await api('/api/credentials/validate-path', { method: 'POST', body: JSON.stringify({ source: c.source }) });
@@ -2927,7 +2952,14 @@ function closeOverlay(el) {
   else if (el.id === 'stepper-modal') closeDeploymentStepper({ refresh: false });
   else if (el.id === 'command-palette-modal') closeCommandPalette();
   else el.hidden = true;
-  el.querySelectorAll('input[type="password"]').forEach((input) => { input.value = ''; });
+  el.querySelectorAll('input[type="password"], [data-secret]').forEach((input) => { input.value = ''; });
+  if (el.id === 'credential-modal') {
+    selectedCredContent = null;
+    selectedCredFileName = null;
+    selectedCredFileType = null;
+    $('#cred-modal-paste-content').value = '';
+    $('#cred-modal-file-input').value = '';
+  }
   const msg = el.querySelector('.msg');
   if (msg) { msg.textContent = ''; msg.style.display = 'none'; }
   return true;
@@ -2969,12 +3001,47 @@ function initOverlayFocus() {
   }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
 }
 
+function initDialogSemantics() {
+  document.querySelectorAll('.modal, .drawer').forEach((el, index) => {
+    const heading = el.querySelector('h3, h2, #drawer-title');
+    el.setAttribute('role', 'dialog');
+    if (el.classList.contains('modal')) el.setAttribute('aria-modal', 'true');
+    if (!heading) {
+      el.setAttribute('aria-label', 'Search and commands');
+      return;
+    }
+    if (!heading.id) heading.id = `${el.id || `overlay-${index}`}-heading`;
+    el.setAttribute('aria-labelledby', heading.id);
+  });
+  const status = $('#system-status-indicator');
+  status.setAttribute('role', 'button');
+  status.tabIndex = 0;
+}
+
+function trapFocus(event) {
+  const modal = visibleOverlays().filter((el) => el.classList.contains('modal')).pop();
+  if (!modal) return;
+  const items = Array.from(modal.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+    .filter((node) => node.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (!modal.contains(document.activeElement) || (!event.shiftKey && document.activeElement === last)) {
+    event.preventDefault();
+    first.focus();
+  } else if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  }
+}
+
 // --- Event Handlers -------------------------------------------------------
 
 document.addEventListener('DOMContentLoaded', async () => {
   initStoredSession();
   initTheme();
   initOverlayFocus();
+  initDialogSemantics();
 
   $('#tabs').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-view]');
@@ -2991,9 +3058,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#refresh-btn').addEventListener('click', () => {
     render(currentView);
   });
-
-  const loginThemeBtn = $('#login-theme-btn');
-  if (loginThemeBtn) loginThemeBtn.addEventListener('click', toggleTheme);
 
   // Theme switcher button
   const themeBtn = $('#theme-toggle-btn');
@@ -3041,29 +3105,25 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Logout button
   $('#logout-btn').addEventListener('click', () => {
-    if (window._platformRefreshTimer) {
-      clearInterval(window._platformRefreshTimer);
-      window._platformRefreshTimer = null;
-    }
+    api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setSession('');
     showLoginView('You have signed out successfully.');
   });
 
   // Check login state
-  const token = getToken();
-  if (!token) {
-    // Check if initial setup is needed
-    try {
-      const authState = await api('/api/auth/state');
-      if (authState && authState.needs_bootstrap) {
-        $('#signin-card').hidden = true;
-        $('#bootstrap-card').hidden = false;
-      } else {
-        $('#signin-card').hidden = false;
-        $('#bootstrap-card').hidden = true;
-      }
-    } catch { /* proceed */ }
-    showLoginView();
+  let bootError = '';
+  try {
+    const existing = await Promise.race([
+      api('/api/auth/session'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('The controller is taking too long to answer. Check your network or VPN connection, then reload.')), 8000)),
+    ]);
+    if (existing && existing.authenticated) setSession(true, existing.username, existing.role);
+  } catch (err) {
+    if (err.status !== 401) bootError = err.message;
+  }
+  if (!getToken()) {
+    $('#signin-card').hidden = false;
+    showLoginView(bootError);
   } else {
     showAppView();
   }
@@ -3081,11 +3141,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
     if (e.key === 'Escape' && closeTopOverlay()) e.preventDefault();
+    if (e.key === 'Tab') trapFocus(e);
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.clickable, #system-status-indicator')) {
+      e.preventDefault();
+      e.target.click();
+    }
   });
 });
 
 // Click delegated handlers
 document.addEventListener('click', async (event) => {
+  const clicked = event.target.closest('button, a, [role="button"]') || event.target;
   const dismiss = event.target.closest('.icon-btn-close, [data-dismiss], .modal button[id$="-cancel"], .modal button[id$="-close"], .drawer button[id$="-close"]');
   if (dismiss) {
     const overlay = dismiss.closest('.modal, .drawer');
@@ -3109,6 +3175,10 @@ document.addEventListener('click', async (event) => {
   const jumpBtn = event.target.closest('[data-jump]');
   if (jumpBtn) {
     const target = jumpBtn.dataset.jump;
+    if (target === 'applications') {
+      appsView.open = null;
+      appsView.detail = null;
+    }
     if (target === 'config-profiles') {
       configActiveTab = 'profiles';
       render('config');
@@ -3232,11 +3302,11 @@ document.addEventListener('click', async (event) => {
   }
 
   // Dashboard quick link buttons
-  if (event.target.id === 'dash-view-runners-btn') {
+  if (clicked.id === 'dash-view-runners-btn') {
     render('runners');
     return;
   }
-  if (event.target.id === 'dash-view-execs-btn') {
+  if (clicked.id === 'dash-view-execs-btn') {
     render('executions');
     return;
   }
@@ -3384,7 +3454,7 @@ document.addEventListener('click', async (event) => {
   }
 
   // Clear paste area
-  if (event.target.id === 'btn-clear-paste') {
+  if (clicked.id === 'btn-clear-paste') {
     $('#cred-modal-paste-content').value = '';
     return;
   }
@@ -3401,7 +3471,7 @@ document.addEventListener('click', async (event) => {
     $('#limit-modal').hidden = false;
     return;
   }
-  if (event.target.id === 'limit-modal-close' || event.target.id === 'limit-modal-cancel') {
+  if (clicked.id === 'limit-modal-close' || clicked.id === 'limit-modal-cancel') {
     $('#limit-modal').hidden = true;
     return;
   }
@@ -3422,14 +3492,14 @@ document.addEventListener('click', async (event) => {
   }
 
   // Modal open: Create User
-  if (event.target.id === 'btn-open-create-user') {
+  if (clicked.id === 'btn-open-create-user') {
     $('#user-modal-form').reset();
     $('#user-modal-title').textContent = 'Create User Account';
     $('#user-modal-msg').style.display = 'none';
     $('#user-modal').hidden = false;
     return;
   }
-  if (event.target.id === 'user-modal-close' || event.target.id === 'user-modal-cancel') {
+  if (clicked.id === 'user-modal-close' || clicked.id === 'user-modal-cancel') {
     $('#user-modal').hidden = true;
     return;
   }
@@ -3441,12 +3511,13 @@ document.addEventListener('click', async (event) => {
     $('#admin-reset-pwd-username').value = username;
     $('#admin-reset-pwd-user').textContent = username;
     $('#admin-reset-pwd-msg').style.display = 'none';
+    $('#admin-reset-pwd-temp').value = '';
     $('#admin-reset-pwd-submit-btn').hidden = false;
     $('#admin-reset-pwd-cancel').textContent = 'Cancel';
     $('#admin-reset-pwd-modal').hidden = false;
     return;
   }
-  if (event.target.id === 'admin-reset-pwd-close' || event.target.id === 'admin-reset-pwd-cancel') {
+  if (clicked.id === 'admin-reset-pwd-close' || clicked.id === 'admin-reset-pwd-cancel') {
     $('#admin-reset-pwd-modal').hidden = true;
     return;
   }
@@ -3457,10 +3528,11 @@ document.addEventListener('click', async (event) => {
     const username = toggleUserBtn.dataset.username;
     const currentActive = toggleUserBtn.dataset.active !== 'false';
     try {
-      await api(`/api/users/${encodeURIComponent(username)}/toggle`, {
-        method: 'POST',
+      await api(`/api/users/${encodeURIComponent(username)}`, {
+        method: 'PUT',
         body: JSON.stringify({ is_active: !currentActive }),
       });
+      toast(currentActive ? `${username} is disabled and has been signed out.` : `${username} can sign in again.`);
       render('users');
     } catch (err) {
       toast(`Failed to update user status: ${err.message}`, 'err');
@@ -3484,7 +3556,7 @@ document.addEventListener('click', async (event) => {
   }
 
   // Validate Host Path Button
-  if (event.target.id === 'btn-validate-host-path') {
+  if (clicked.id === 'btn-validate-host-path') {
     const pathInput = $('#cred-modal-source-path');
     const pathVal = pathInput ? pathInput.value.trim() : '';
     const statusEl = $('#cred-modal-path-status');
@@ -3512,18 +3584,18 @@ document.addEventListener('click', async (event) => {
   }
 
   // Modal open: Configure Release Application
-  if (event.target.id === 'btn-open-add-rel-app') {
+  if (clicked.id === 'btn-open-add-rel-app') {
     openReleaseAppModal(null);
     return;
   }
-  if (event.target.id === 'release-app-modal-close' || event.target.id === 'release-app-modal-cancel') {
+  if (clicked.id === 'release-app-modal-close' || clicked.id === 'release-app-modal-cancel') {
     $('#release-app-modal').hidden = true;
     return;
   }
 
   // Toggle Provisioning Pause/Resume Button
-  if (event.target.id === 'btn-toggle-provisioning') {
-    const isPaused = event.target.dataset.paused === 'true';
+  if (clicked.id === 'btn-toggle-provisioning') {
+    const isPaused = clicked.dataset.paused === 'true';
     const actionEndpoint = isPaused ? '/api/platform/provisioning/resume' : '/api/platform/provisioning/pause';
     const confirmMsg = isPaused
       ? 'New runners will start for eligible queued jobs.'
@@ -3541,7 +3613,7 @@ document.addEventListener('click', async (event) => {
   }
 
   // Stale Storage Cleanup Button
-  if (event.target.id === 'btn-cleanup-storage') {
+  if (clicked.id === 'btn-cleanup-storage') {
     if (await confirmAction({ title: 'Clean stale storage', body: 'Stopped runner containers and dangling image layers are removed.', consequences: ['Running containers are not touched.', 'Base images that runners need are kept.'], confirmLabel: 'Clean storage' })) {
       try {
         const res = await api('/api/platform/storage/cleanup', { method: 'POST' });
@@ -3557,63 +3629,43 @@ document.addEventListener('click', async (event) => {
   }
 
   // Dashboard shortcuts
-  if (event.target.id === 'dash-view-runners-btn') {
+  if (clicked.id === 'dash-view-runners-btn') {
     render('runners');
     return;
   }
-  if (event.target.id === 'dash-view-execs-btn') {
+  if (clicked.id === 'dash-view-execs-btn') {
     render('executions');
     return;
   }
 
-  // System Status Indicator Click -> Show Health Drawer
   if (event.target.closest('#system-status-indicator')) {
     try {
       const status = await api('/api/status');
-      const drawer = $('#drawer');
-      const drawerTitle = $('#drawer-title');
-      const drawerBadge = $('#drawer-badge');
-      const drawerBody = $('#drawer-body');
-
-      drawerBadge.className = 'pill pill-ok';
-      drawerBadge.textContent = status.status || 'operational';
-      drawerTitle.textContent = 'Platform Health & Infrastructure';
-
-      const ghOk = status.github_app && status.github_app.connected;
-      const dbOk = status.database && status.database.connected;
-      const dkOk = status.docker && status.docker.available;
-      const cfgOk = status.config && status.config.loaded;
-
-      drawerBody.innerHTML = `
-        <div style="margin-bottom:1rem;">
-          <h4 style="margin:0 0 0.5rem;">Infrastructure Health Status</h4>
-          <p class="muted small">Live connectivity and operational readiness of platform daemons.</p>
-        </div>
+      const health = summarizeHealth(status);
+      const tone = { ok: 'pill-ok', warn: 'pill-warn', err: 'pill-err' }[health.state];
+      $('#drawer-badge').className = `pill ${tone}`;
+      $('#drawer-badge').textContent = health.text.toLowerCase();
+      $('#drawer-title').textContent = 'Platform health';
+      const rm = status.release_management || {};
+      $('#drawer-body').innerHTML = `
+        <p class="muted small">${esc(health.detail)}</p>
         <dl class="kv">
-          <dt>GitHub App Integration</dt>
-          <dd><span class="pill ${ghOk ? 'pill-ok' : 'pill-err'}">${ghOk ? 'Connected' : 'Error'}</span> ${esc((status.github_app && status.github_app.error) || 'Authenticated via Private Key')}</dd>
-          <dt>PostgreSQL Database</dt>
-          <dd><span class="pill ${dbOk ? 'pill-ok' : 'pill-err'}">${dbOk ? 'Connected' : 'Unavailable'}</span> ${esc(`Schema Version ${status.database && status.database.schema_version}`)}</dd>
-          <dt>Docker Engine Daemon</dt>
-          <dd><span class="pill ${dkOk ? 'pill-ok' : 'pill-err'}">${dkOk ? 'Reachable' : 'Unavailable'}</span> ${esc(status.docker && status.docker.version ? `Docker v${status.docker.version}` : 'Local socket connected')}</dd>
-          <dt>Runner Configuration</dt>
-          <dd><span class="pill ${cfgOk ? 'pill-ok' : 'pill-err'}">${cfgOk ? 'Loaded' : 'Error'}</span> ${esc((status.config && status.config.dynamic_label) || 'No dynamic label configured')}</dd>
-          <dt>Release Management (Kargo / Argo CD)</dt>
-          <dd><span class="pill ${status.release_management && status.release_management.overall === 'healthy' ? 'pill-ok' : 'pill-unknown'}">${esc((status.release_management && status.release_management.overall) || 'not_configured')}</span></dd>
-          <dt>Controller Version</dt>
-          <dd>${status.version ? esc(status.version) : '<span class="muted">Not reported</span>'}${status.git_sha ? ` (commit ${esc(status.git_sha.slice(0, 7))})` : ''}</dd>
+          ${health.services.map(([name, ok, detail]) => `<dt>${esc(name)}</dt><dd><span class="pill ${ok ? 'pill-ok' : 'pill-err'}">${ok ? 'operational' : 'unavailable'}</span> ${esc(detail || '')}</dd>`).join('')}
+          <dt>Provisioning</dt><dd>${pill(status.provisioning_paused ? 'paused' : 'active')} ${status.provisioning_paused ? 'Queued jobs are held until provisioning is resumed.' : 'Queued jobs get runners.'}</dd>
+          <dt>Release provider</dt><dd>${pill(rm.overall || 'not_configured')} ${rm.overall ? '' : 'No Kubernetes or Argo CD provider is connected, so environment state is unknown.'}</dd>
+          <dt>Controller version</dt><dd>${status.version ? esc(status.version) : '<span class="muted">Not reported</span>'}${status.git_sha && status.git_sha !== 'unknown' ? ` <span class="muted mono">${esc(status.git_sha.slice(0, 7))}</span>` : ''}</dd>
         </dl>
       `;
-      drawer.hidden = false;
+      $('#drawer').hidden = false;
     } catch (err) {
-      toast(`Failed to load health details: ${err.message}`, 'err');
+      toast(`Health details could not be loaded: ${err.message}`, 'err');
     }
     return;
   }
 
   // Manual cleanup trigger
-  if (event.target.id === 'btn-trigger-cleanup') {
-    const okSweep = await confirmAction({ title: 'Sweep finished runners', body: 'Terminated runner containers and orphaned registrations are removed.', consequences: ['Running jobs are not affected.'], confirmLabel: 'Run sweep' });
+  if (clicked.id === 'btn-trigger-cleanup') {
+    const okSweep = await confirmAction({ title: 'Sweep finished runners', body: 'Finished runner containers, runners waiting more than 30 minutes without a job, and orphaned registrations are removed.', consequences: ['Runners that are executing a job are not affected.'], confirmLabel: 'Run sweep' });
     if (!okSweep) return;
     const msg = $('#cleanup-msg');
     msg.className = 'msg';
@@ -3621,8 +3673,9 @@ document.addEventListener('click', async (event) => {
     msg.style.display = 'block';
     try {
       const res = await api('/api/cleanup/trigger', { method: 'POST' });
+      const removed = (res.idle_removed || 0) + (res.exited_removed || 0);
       msg.className = 'msg ok';
-      msg.textContent = `Cleanup completed: ${res.pruned || 0} container(s) reaped.`;
+      msg.textContent = `Sweep finished: ${removed} runner container(s) and ${res.orphans_removed || 0} orphaned registration(s) removed.`;
       setTimeout(() => render('cleanup'), 1200);
     } catch (err) {
       msg.className = 'msg err';
@@ -3632,7 +3685,7 @@ document.addEventListener('click', async (event) => {
   }
 
   // Prune Stale Storage button
-  if (event.target.id === 'btn-prune-storage') {
+  if (clicked.id === 'btn-prune-storage') {
     const okPrune = await confirmAction({ title: 'Clean stale storage', body: 'Stopped containers and dangling image layers are removed.', consequences: ['Running containers are not touched.', 'Base images that runners need are kept.'], confirmLabel: 'Clean storage' });
     if (!okPrune) return;
     const msg = $('#cleanup-msg');
@@ -3725,23 +3778,23 @@ document.addEventListener('click', async (event) => {
     openAppWizard();
     return;
   }
-  if (event.target.id === 'app-wizard-close' || event.target.id === 'wiz-btn-cancel') {
+  if (clicked.id === 'app-wizard-close' || clicked.id === 'wiz-btn-cancel') {
     closeAppWizard();
     return;
   }
 
   // Wizard Stepper navigation buttons
-  if (event.target.id === 'wiz-btn-next') {
+  if (clicked.id === 'wiz-btn-next') {
     wizardNextStep();
     return;
   }
-  if (event.target.id === 'wiz-btn-prev') {
+  if (clicked.id === 'wiz-btn-prev') {
     wizardPrevStep();
     return;
   }
 
   // Wizard Run Auto-Discovery button
-  if (event.target.id === 'wiz-btn-run-discovery') {
+  if (clicked.id === 'wiz-btn-run-discovery') {
     runWizardDiscovery();
     return;
   }
@@ -3755,7 +3808,7 @@ document.addEventListener('click', async (event) => {
     openDeployModal(appName, env, cust, deployBtn.dataset.deployMode);
     return;
   }
-  if (event.target.id === 'deploy-modal-close' || event.target.id === 'deploy-modal-cancel') {
+  if (clicked.id === 'deploy-modal-close' || clicked.id === 'deploy-modal-cancel') {
     $('#deploy-modal').hidden = true;
     return;
   }
@@ -3789,14 +3842,14 @@ document.addEventListener('click', async (event) => {
     }
     return;
   }
-  if (event.target.id === 'add-customer-modal-close' || event.target.id === 'add-customer-modal-cancel') {
+  if (clicked.id === 'add-customer-modal-close' || clicked.id === 'add-customer-modal-cancel') {
     const modal = $('#add-customer-modal');
     if (modal) modal.hidden = true;
     return;
   }
 
   // Validate Customer in Live Cluster
-  if (event.target.id === 'btn-validate-customer') {
+  if (clicked.id === 'btn-validate-customer') {
     const custName = $('#add-cust-name') ? $('#add-cust-name').value.trim() : '';
     const env = $('#add-cust-env') ? $('#add-cust-env').value : '';
     const appName = $('#add-cust-app-name').value;
@@ -3847,7 +3900,7 @@ document.addEventListener('click', async (event) => {
     openRollbackModal(appName);
     return;
   }
-  if (event.target.id === 'rollback-modal-close' || event.target.id === 'rollback-modal-cancel') {
+  if (clicked.id === 'rollback-modal-close' || clicked.id === 'rollback-modal-cancel') {
     $('#rollback-modal').hidden = true;
     return;
   }
@@ -3869,7 +3922,7 @@ document.addEventListener('click', async (event) => {
   }
 
   // Stepper Modal Close
-  if (event.target.id === 'stepper-modal-close' || event.target.id === 'stepper-modal-done-btn') {
+  if (clicked.id === 'stepper-modal-close' || clicked.id === 'stepper-modal-done-btn') {
     closeDeploymentStepper();
     return;
   }
@@ -3879,32 +3932,52 @@ document.addEventListener('click', async (event) => {
     openCommandPalette();
     return;
   }
-  if (event.target.id === 'command-palette-modal') {
+  if (clicked.id === 'command-palette-modal') {
     closeCommandPalette();
     return;
   }
 
   // Forgot password triggers
-  if (event.target.id === 'forgot-password-trigger') {
+  if (clicked.id === 'forgot-password-trigger') {
     $('#forgot-modal').hidden = false;
     return;
   }
-  if (event.target.id === 'forgot-modal-close' || event.target.id === 'forgot-cancel') {
+  if (clicked.id === 'forgot-modal-close' || clicked.id === 'forgot-cancel') {
     $('#forgot-modal').hidden = true;
     return;
   }
 });
 
+let renderSoonTimer = null;
+function renderSoon(view) {
+  clearTimeout(renderSoonTimer);
+  renderSoonTimer = setTimeout(() => render(view, { silent: true }), 200);
+}
+
+function guardedSubmit(flag, handler) {
+  return async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    if (form.dataset[flag]) return;
+    form.dataset[flag] = '1';
+    try {
+      await handler(event);
+    } finally {
+      delete form.dataset[flag];
+    }
+  };
+}
+
 // Input / Search event handlers
 document.addEventListener('input', (event) => {
   if (event.target.id === 'runner-search-filter') {
     runnerFilterQuery = event.target.value;
-    render('runners');
+    renderSoon('runners');
     return;
   }
   if (event.target.id === 'exec-search-filter') {
     execFilterQuery = event.target.value;
-    render('executions');
+    renderSoon('executions');
     return;
   }
   if (event.target.id === 'audit-search-filter') {
@@ -4048,7 +4121,7 @@ document.addEventListener('drop', (e) => {
 });
 
 // Form Submissions
-document.addEventListener('submit', async (event) => {
+document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
   event.preventDefault();
 
   if (event.target.id === 'change-pwd-form') {
@@ -4070,6 +4143,8 @@ document.addEventListener('submit', async (event) => {
       $('#change-pwd-close').hidden = false;
       closeOverlay($('#change-pwd-modal'));
       toast(res.message || 'Password changed.');
+      render(currentView);
+      refreshHealthIndicator();
     } catch (err) {
       show('err', err.message || 'The password could not be changed.');
     } finally {
@@ -4095,7 +4170,7 @@ document.addEventListener('submit', async (event) => {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
-      setSession(res.token, res.username, res.role);
+      setSession(true, res.username, res.role);
       $('#login-password').value = '';
       showAppView();
     } catch (err) {
@@ -4107,27 +4182,29 @@ document.addEventListener('submit', async (event) => {
     return;
   }
 
-  // 2. Initial Setup / Bootstrap Form
-  if (event.target.id === 'bootstrap-form') {
-    const msg = $('#bootstrap-msg');
-    msg.className = 'msg';
-    msg.textContent = 'Creating administrator…';
-    msg.style.display = 'block';
-
-    const username = $('#bootstrap-username').value.trim();
-    const email = $('#bootstrap-email').value.trim();
-    const password = $('#bootstrap-password').value;
-
+  if (event.target.id === 'forgot-form' || event.target.id === 'reset-confirm-form') {
+    const confirming = event.target.id === 'reset-confirm-form';
+    const msg = $(confirming ? '#reset-confirm-msg' : '#forgot-msg');
+    const submitBtn = $(confirming ? '#reset-confirm-submit-btn' : '#forgot-submit-btn');
+    const show = (tone, text) => {
+      msg.className = `msg ${tone}`;
+      msg.textContent = text;
+      msg.style.display = 'block';
+    };
+    submitBtn.disabled = true;
     try {
-      const res = await api('/api/auth/bootstrap', {
-        method: 'POST',
-        body: JSON.stringify({ username, email, password }),
-      });
-      setSession(res.token, res.username, 'admin');
-      showAppView();
+      if (confirming) {
+        const res = await api('/api/auth/reset-password-confirm', { method: 'POST', body: JSON.stringify({ token: $('#confirm-token').value.trim(), new_password: $('#confirm-new-pwd').value }) });
+        event.target.reset();
+        show('ok', res.message || 'Password updated. You can now sign in.');
+      } else {
+        const res = await api('/api/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email: $('#forgot-email').value.trim() }) });
+        show('ok', res.message || 'If an account with that email exists, a reset code has been sent to it.');
+      }
     } catch (err) {
-      msg.className = 'msg err';
-      msg.textContent = err.message || 'Setup failed.';
+      show('err', err.message);
+    } finally {
+      submitBtn.disabled = false;
     }
     return;
   }
@@ -4223,12 +4300,9 @@ document.addEventListener('submit', async (event) => {
         method: 'POST',
         body: JSON.stringify({ username, email, password, role, force_password_reset }),
       });
-      msg.className = 'msg ok';
-      msg.textContent = `User "${username}" created successfully.`;
-      setTimeout(() => {
-        $('#user-modal').hidden = true;
-        render('users');
-      }, 600);
+      closeOverlay($('#user-modal'));
+      toast(`User ${username} created.`);
+      render('users');
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
@@ -4243,15 +4317,18 @@ document.addEventListener('submit', async (event) => {
     const submitBtn = $('#admin-reset-pwd-submit-btn');
     submitBtn.disabled = true;
     try {
-      const res = await api(`/api/users/${encodeURIComponent(username)}/reset-password`, { method: 'POST' });
-      msg.className = `msg ${res.email_sent ? 'ok' : 'err'}`;
-      msg.textContent = res.email_sent
-        ? `A temporary password was emailed to ${username}. It works for one hour and must be changed at sign-in.`
-        : `${username}'s password was reset, but no email was sent (email is not configured or the user has no address). The temporary password is not shown anywhere, so ${username} cannot sign in until an email can be sent. Configure email, then reset again.`;
+      const temporary = $('#admin-reset-pwd-temp').value.trim();
+      const res = await api(`/api/users/${encodeURIComponent(username)}/reset-password`, { method: 'POST', body: JSON.stringify(temporary ? { temporary_password: temporary } : {}) });
+      $('#admin-reset-pwd-temp').value = '';
+      msg.className = 'msg ok';
+      msg.textContent = res.delivery === 'email'
+        ? `A reset code was emailed to ${username}. Their current password keeps working until they use it under "Forgot your password?" on the sign-in screen.`
+        : `${username}'s password is now the temporary password you entered and their other sessions were signed out. Give it to them directly: it works for one hour and must be changed at sign-in.`;
       msg.style.display = 'block';
       submitBtn.hidden = true;
       $('#admin-reset-pwd-cancel').textContent = 'Close';
-      toast(res.email_sent ? `Password reset for ${username}.` : `Password reset for ${username}, but no email was sent.`, res.email_sent ? 'ok' : 'err');
+      toast(res.delivery === 'email' ? `Reset code sent to ${username}.` : `Temporary password set for ${username}.`);
+      render('users');
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
@@ -4380,7 +4457,7 @@ document.addEventListener('submit', async (event) => {
         body: JSON.stringify({ environment, customer }),
       });
       msg.className = 'msg ok';
-      msg.textContent = `Customer tenant "${customer}" verified and added to ${environment}.`;
+      msg.textContent = `Customer tenant "${customer}" ${!$('#add-cust-require-validation').checked ? 'added' : 'verified in the cluster and added'} to ${environment}.`;
       const returnView = $('#add-customer-modal')?.dataset?.returnView || 'applications';
       setTimeout(() => {
         $('#add-customer-modal').hidden = true;
@@ -4466,37 +4543,36 @@ document.addEventListener('submit', async (event) => {
     }
     return;
   }
-});
+}));
 
 // --- Enterprise Command Palette Engine ------------------------------------
 let commandPaletteIndex = [];
-const PALETTE_GLYPHS = { Navigation: '/', Action: '+', Applications: '%', 'Live Runners': '>' };
+const PALETTE_ICONS = { Navigation: 'chevron-right', Action: 'plus', Applications: 'applications', 'Live Runners': 'runners' };
 let paletteSelectedIndex = 0;
 
 async function buildCommandPaletteIndex() {
   commandPaletteIndex = [
     // Navigation Views
-    { title: 'Dashboard', desc: 'Overview, concurrency graph, active runners & capacity metrics', category: 'Navigation', action: () => render('dashboard') },
-    { title: 'Runners', desc: 'Live ephemeral runner containers across runner groups', category: 'Navigation', action: () => render('runners') },
-    { title: 'Executions', desc: 'Workflow job execution traces and container logs', category: 'Navigation', action: () => render('executions') },
-    { title: 'Releases', desc: 'GitOps promotion matrix, skew tracking, and live ingress routing', category: 'Navigation', action: () => render('releases') },
-    { title: 'Applications', desc: 'Registered continuous delivery service catalog', category: 'Navigation', action: () => render('applications') },
-    { title: 'Configuration: Platform', desc: 'Provisioning pause, global capacity, and routing defaults', category: 'Navigation', action: () => { configActiveTab = 'platform'; render('config'); } },
-    { title: 'Configuration: Profiles', desc: 'Manage hardware limits, images, and runner capability tags', category: 'Navigation', action: () => { configActiveTab = 'profiles'; render('config'); } },
-    { title: 'Configuration: Credentials', desc: 'Secure database secrets, host paths, and filesystem mounts', category: 'Navigation', action: () => { configActiveTab = 'credentials'; render('config'); } },
-    { title: 'Configuration: Groups and capacity', desc: 'Concurrency ceilings and runner group limits', category: 'Navigation', action: () => { configActiveTab = 'groups'; render('config'); } },
-    { title: 'Users & RBAC', desc: 'Operator accounts, authentication, and access roles', category: 'Navigation', action: () => render('users') },
-    { title: 'Cleanup Sweeper', desc: 'Reap stale runner containers and reclaim disk space', category: 'Navigation', action: () => render('cleanup') },
-    { title: 'Audit Trail', desc: 'Immutable security event history and configuration audits', category: 'Navigation', action: () => render('audit') },
-    { title: 'Documentation', desc: 'Architecture, credential mounts, and operational shortcuts', category: 'Navigation', action: () => render('docs') },
+    { title: 'Dashboard', desc: 'Platform health, runners, jobs and what needs attention', category: 'Navigation', action: () => render('dashboard') },
+    { title: 'Runners', desc: 'Runner containers that exist right now', category: 'Navigation', action: () => render('runners') },
+    { title: 'Executions', desc: 'Jobs the platform has served, with their logs', category: 'Navigation', action: () => render('executions') },
+    { title: 'Releases', desc: 'Registered versions and where each one is deployed', category: 'Navigation', action: () => render('releases') },
+    { title: 'Applications', desc: 'Applications the platform releases and deploys', category: 'Navigation', action: () => { appsView.open = null; appsView.detail = null; render('applications'); } },
+    { title: 'Configuration: Platform', desc: 'Provisioning pause, global capacity and routing defaults', category: 'Navigation', action: () => { configActiveTab = 'platform'; render('config'); } },
+    { title: 'Configuration: Profiles', desc: 'Images, resource limits and capability tags', category: 'Navigation', action: () => { configActiveTab = 'profiles'; render('config'); } },
+    { title: 'Configuration: Credentials', desc: 'Secrets and host paths mounted into runners', category: 'Navigation', action: () => { configActiveTab = 'credentials'; render('config'); } },
+    { title: 'Configuration: Groups and capacity', desc: 'Runner group limits', category: 'Navigation', action: () => { configActiveTab = 'groups'; render('config'); } },
+    { title: 'Users', desc: 'Accounts and roles', category: 'Navigation', role: 'admin', action: () => render('users') },
+    { title: 'Cleanup', desc: 'Remove finished runner containers and reclaim disk space', category: 'Navigation', action: () => render('cleanup') },
+    { title: 'Audit Trail', desc: 'Who changed what, and when', category: 'Navigation', role: 'audit', action: () => render('audit') },
+    { title: 'Documentation', desc: 'Operator guide for every page', category: 'Navigation', action: () => render('docs') },
 
-    // Quick Actions
-    { title: 'Onboard New Application (Wizard)', desc: 'Auto-discover repositories, environments, and Kubernetes ingress', category: 'Action', badge: 'Wizard', action: () => openAppWizard() },
-    { title: 'Add Runner Profile', desc: 'Configure a new container profile with CPU/memory limits and tags', category: 'Action', badge: 'Config', action: () => { $('#btn-open-add-profile')?.click(); } },
-    { title: 'Add Runner Credential', desc: 'Configure a new secret mount, host path, or uploaded file', category: 'Action', badge: 'Config', action: () => { $('#btn-open-add-cred')?.click(); } },
-    { title: 'Toggle Theme', desc: 'Switch between light and dark themes', category: 'Action', badge: 'Display', action: () => toggleTheme() },
-    { title: 'Run Storage Cleanup', desc: 'Prune dangling Docker images and stopped containers', category: 'Action', badge: 'Maintenance', action: () => { $('#btn-cleanup-storage')?.click(); } },
-  ];
+    { title: 'Onboard an application', desc: 'Guided setup with repository and cluster discovery', category: 'Action', role: 'admin', action: () => openAppWizard() },
+    { title: 'Add runner profile', desc: 'Open Configuration, Profiles and start a new profile', category: 'Action', role: 'admin', action: async () => { configActiveTab = 'profiles'; await render('config'); $('#btn-open-add-profile')?.click(); } },
+    { title: 'Add credential', desc: 'Open Configuration, Credentials and start a new credential', category: 'Action', role: 'admin', action: async () => { configActiveTab = 'credentials'; await render('config'); $('#btn-open-add-cred')?.click(); } },
+    { title: 'Switch theme', desc: 'Light or dark', category: 'Action', action: () => toggleTheme() },
+    { title: 'Clean stale storage', desc: 'Open Cleanup and remove stopped containers and dangling images', category: 'Action', role: 'admin', action: async () => { await render('cleanup'); $('#btn-prune-storage')?.click(); } },
+  ].filter((item) => !item.role || currentUserRole === 'admin' || (item.role === 'audit' && currentUserRole === 'audit'));
 
   // Dynamically index registered release applications
   try {
@@ -4597,7 +4673,7 @@ function filterCommandPalette(query) {
       const isSel = renderIdx === paletteSelectedIndex;
       html += `
         <div class="palette-item ${isSel ? 'selected' : ''}" data-palette-index="${renderIdx}" role="option" aria-selected="${isSel}">
-          <span class="palette-item-icon" aria-hidden="true">${PALETTE_GLYPHS[item.category] || '·'}</span>
+          <span class="palette-item-icon">${icon(PALETTE_ICONS[item.category] || 'chevron-right')}</span>
           <div class="palette-item-content">
             <div class="palette-item-title">${esc(item.title)}</div>
             <div class="palette-item-desc">${esc(item.desc)}</div>
@@ -4730,11 +4806,13 @@ function wizardNextStep() {
     const appName = $('#wiz-app-name').value.trim();
     if (!appName) {
       msg.className = 'msg err';
+      msg.style.display = 'block';
       msg.textContent = 'Application identifier is required.';
       return;
     }
     if (!/^[a-zA-Z0-9_.-]+$/.test(appName)) {
       msg.className = 'msg err';
+      msg.style.display = 'block';
       msg.textContent = 'Application identifier must contain only alphanumeric characters, underscores, hyphens, and periods.';
       return;
     }
@@ -4748,11 +4826,13 @@ function wizardNextStep() {
     const deployRepo = $('#wiz-deploy-repo').value.trim();
     if (!sourceRepo || !deployRepo) {
       msg.className = 'msg err';
+      msg.style.display = 'block';
       msg.textContent = 'Both source and deploy repositories are required.';
       return;
     }
     if (!$('#wiz-k8s-ns').value.trim()) {
       msg.className = 'msg err';
+      msg.style.display = 'block';
       msg.textContent = 'Kubernetes namespace is required. Discovery uses it to find ingress hosts.';
       return;
     }
@@ -4771,6 +4851,7 @@ function wizardNextStep() {
     const envsVal = $('#wiz-discovered-envs').value.trim();
     if (!envsVal) {
       msg.className = 'msg err';
+      msg.style.display = 'block';
       msg.textContent = 'At least one environment is required.';
       return;
     }
@@ -4811,7 +4892,8 @@ async function runWizardDiscovery() {
       body: JSON.stringify({
         source_repo,
         deploy_repo,
-        pattern,
+        gitops_file_pattern: pattern,
+        credential_name: $('#wiz-cred-name').value.trim() || undefined,
         k8s_namespace,
       }),
     });
@@ -4821,9 +4903,8 @@ async function runWizardDiscovery() {
     btn.textContent = 'Run discovery again';
 
     const envs = (res.discovered_environments || []).map(e => e.toUpperCase());
-    const ingress = res.discovered_ingress || {};
-    const commits = res.recent_commits || [];
-    const workloads = res.workload_images || {};
+    const hosts = (res.discovered_ingresses || []).map((h) => (typeof h === 'string' ? h : (h && h.host) || '')).filter(Boolean);
+    const services = res.discovered_services || [];
 
     if (envs.length) $('#wiz-discovered-envs').value = envs.join(', ');
 
@@ -4833,7 +4914,7 @@ async function runWizardDiscovery() {
           Discovery finished
         </div>
         <div class="muted small" style="margin-bottom:0.5rem;">
-          Found <strong>${envs.length}</strong> environment manifest(s) and <strong>${Object.keys(ingress).length}</strong> live cluster ingress host(s).${envs.length ? '' : ' Enter the environments yourself in the next step.'}
+          Found <strong>${envs.length}</strong> environment manifest(s) and <strong>${services.length}</strong> service(s) and <strong>${hosts.length}</strong> live cluster ingress host(s).${envs.length ? '' : ' Enter the environments yourself in the next step.'}
         </div>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
           ${envs.map(e => `<span class="pill pill-run">Stage: ${esc(e)}</span>`).join(' ')}
@@ -4844,14 +4925,13 @@ async function runWizardDiscovery() {
     // Populate verification table for Step 4
     let tableRows = '';
     envs.forEach(env => {
-      const hostList = ingress[env] || [];
-      const imgMap = workloads[env] || {};
-      const imgCount = Object.keys(imgMap).length;
+      const hostList = hosts.filter((h) => h.toLowerCase().includes(env.toLowerCase()));
+      const imgCount = services.length;
       tableRows += `
         <tr>
           <td><strong>${esc(env)}</strong></td>
           <td class="mono small">${esc(pattern.replace('{env}', env.toLowerCase()))}</td>
-          <td>${imgCount > 0 ? `<span class="pill pill-ok">${imgCount} container service(s)</span>` : '<span class="pill pill-unknown">Template based</span>'}</td>
+          <td>${imgCount > 0 ? `<span class="pill pill-ok">${imgCount} service(s) in the repository</span>` : '<span class="pill pill-unknown">None found</span>'}</td>
           <td>
             ${hostList.length > 0 ? hostList.map(h => `<a href="https://${esc(h)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-text); display:block;" class="mono small">${esc(h)}</a>`).join('') : '<span class="muted small">—</span>'}
           </td>
@@ -4917,7 +4997,7 @@ function prepareWizardSummary() {
 }
 
 // Wizard Form Submission (Save and Activate)
-document.addEventListener('submit', async (e) => {
+document.addEventListener('submit', guardedSubmit('busy2', async (e) => {
   if (e.target.id === 'app-wizard-form') {
     e.preventDefault();
     const msg = $('#app-wizard-msg');
@@ -4952,7 +5032,7 @@ document.addEventListener('submit', async (e) => {
       });
 
       msg.className = 'msg ok';
-      msg.textContent = `Application "${app_name}" onboarded and activated. Set its deploy workflow under Settings, Edit configuration to enable releases.`;
+      msg.textContent = `Application "${app_name}" saved${is_active ? ' and active' : ' as inactive'}. To enable releases, open it under Applications, go to Configuration and choose Edit to set its deploy workflow.`;
       setTimeout(() => {
         closeAppWizard();
         render('applications');
@@ -4962,7 +5042,7 @@ document.addEventListener('submit', async (e) => {
       msg.textContent = err.message;
     }
   }
-});
+}));
 
 // --- Authoritative Release Control Plane Helpers & Stepper Engine ---------
 

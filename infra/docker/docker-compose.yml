@@ -1,24 +1,22 @@
+name: gh-dynamic-runners
+
 services:
   postgres:
-    # Pinned major so a redeploy never silently upgrades the data directory.
     image: postgres:17-alpine
     container_name: gh-dynamic-runners-postgres
     restart: unless-stopped
+    user: "70:70"
     environment:
       POSTGRES_DB: ${DATABASE_NAME:-runners}
       POSTGRES_USER: ${DATABASE_USER:-runners}
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?DATABASE_PASSWORD must be set}
-      # Keep PGDATA in a subdirectory so the volume root staying non-empty
-      # never confuses initdb.
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
-      # Named volume, declared external:false but never pruned by deploy.yml.
-      # Nothing in this repository issues docker volume rm / prune.
       - postgres-data:/var/lib/postgresql/data
-    # Not published to the host: only the controller needs it, over the
-    # compose network. Avoids colliding with any existing 5432 on the host.
     expose:
       - "5432"
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USER:-runners} -d ${DATABASE_NAME:-runners}"]
       interval: 10s
@@ -30,8 +28,8 @@ services:
       options: {max-size: "20m", max-file: "5"}
 
   controller:
-    build: ../../backend/controller
-    image: gh-dynamic-runners-controller:latest
+    image: ${CONTROLLER_IMAGE:?CONTROLLER_IMAGE must be the digest-pinned image from the Build manifest}
+    pull_policy: never
     container_name: gh-dynamic-runners-controller
     restart: unless-stopped
     depends_on:
@@ -42,26 +40,17 @@ services:
       DATABASE_URL: postgresql://${DATABASE_USER:-runners}:${DATABASE_PASSWORD}@postgres:5432/${DATABASE_NAME:-runners}
       RUNNER_CONFIG_PATH: /app/config/runners.yml
       LOG_DIR: /app/logs
-      CONTROLLER_VERSION: ${CONTROLLER_VERSION:-dev}
-      CONTROLLER_GIT_SHA: ${CONTROLLER_GIT_SHA:-unknown}
-    ports:
-      - "127.0.0.1:${CONTROLLER_PORT:-8889}:8080"
-      - "127.0.0.1:${METRICS_PORT:-9999}:9090"
-    # The controller user is non-root (uid 10001, see backend/controller/Dockerfile);
-    # it needs the host's docker.sock group membership to use the socket below,
-    # and that GID varies per host so it's supplied at deploy time.
+      DEPLOY_LOCAL_IMAGES: ${DEPLOY_LOCAL_IMAGES:-0}
+    expose:
+      - "8080"
     group_add:
-      - "${DOCKER_SOCK_GID:-999}"
+      - "${DOCKER_SOCK_GID:?DOCKER_SOCK_GID must be the group id of the Docker socket}"
     volumes:
-      # The controller needs the Docker socket to create runner containers.
-      # This is the platform's core trust boundary: the controller is trusted,
-      # the runners it creates are not, and they do NOT receive this socket.
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${LOG_HOST_PATH:-./logs}:/app/logs
+      - controller-logs:/app/logs
       - ./secrets:/run/secrets:ro
-      - ../../config:/app/config:ro
-      - ./secrets/docker-config.json:/home/controller/.docker/config.json:ro
-      - ${HOST_HOME:-/home/oci}:${HOST_HOME:-/home/oci}:ro
+      - ./config:/app/config:ro
+      - ${HOST_HOME:?HOST_HOME must be set}:${HOST_HOME}:ro
     security_opt:
       - no-new-privileges:true
     read_only: true
@@ -77,20 +66,40 @@ services:
       driver: json-file
       options: {max-size: "20m", max-file: "5"}
 
-  frontend:
-    image: nginx:1.27-alpine
-    container_name: gh-dynamic-runners-frontend
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: gh-dynamic-runners-proxy
     restart: unless-stopped
+    user: "10002:10002"
     depends_on:
-      - controller
+      controller:
+        condition: service_healthy
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN must be set}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL must be set}
     ports:
-      #- "127.0.0.1:${FRONTEND_PORT:-8888}:80"
-      - "${FRONTEND_PORT:-8888}:80"
+      - "${PROXY_HTTP_PORT:-80}:80"
+      - "${PROXY_HTTPS_PORT:-443}:443"
     volumes:
-      - ../../frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ../../frontend/src:/usr/share/nginx/html:ro
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./frontend/src:/srv:ro
+      - ./caddy-data:/data
+      - ./caddy-config:/config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
     security_opt:
       - no-new-privileges:true
+    read_only: true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}
@@ -98,3 +107,5 @@ services:
 volumes:
   postgres-data:
     name: gh-dynamic-runners-postgres-data
+  controller-logs:
+    name: gh-dynamic-runners-controller-logs

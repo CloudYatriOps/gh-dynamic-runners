@@ -194,8 +194,8 @@ class ReleaseConfig:
     kubeconfig_path: str = ""
     k8s_namespace: str = ""
     release_app: str = ""
-    deploy_repo: str = "WinfoSolutions/winfotest-deploy"
-    source_repo: str = "WinfoSolutions/winfotest2.0"
+    deploy_repo: str = ""
+    source_repo: str = ""
     configured_environments: List[str] = field(default_factory=list)
     refresh_interval: int = 30  # seconds
 
@@ -219,8 +219,8 @@ class ReleaseConfig:
             kubeconfig_path=os.getenv("KUBECONFIG", "").strip(),
             k8s_namespace=os.getenv("K8S_NAMESPACE", "").strip(),
             release_app=os.getenv("RELEASE_APP", "").strip(),
-            deploy_repo=os.getenv("RELEASE_DEPLOY_REPO", "WinfoSolutions/winfotest-deploy").strip(),
-            source_repo=os.getenv("RELEASE_SOURCE_REPO", "WinfoSolutions/winfotest2.0").strip(),
+            deploy_repo=os.getenv("RELEASE_DEPLOY_REPO", "").strip(),
+            source_repo=os.getenv("RELEASE_SOURCE_REPO", "").strip(),
             configured_environments=envs,
             refresh_interval=int(os.getenv("RELEASE_REFRESH_INTERVAL", "30")),
         )
@@ -392,9 +392,9 @@ class KubernetesReleaseProvider:
     """Discovers workloads and active image tags/revisions from Kubernetes cluster.
 
     Uses kubeconfig (e.g. from KUBECONFIG env var or default host locations such
-    as ~/.kube/config or /home/oci/.kube/config).
-    Optionally correlates with GitOps configuration files (e.g. winfotest-deploy
-    manifests) if available.
+    as ~/.kube/config).
+    Optionally correlates with GitOps configuration files (for example a deploy
+    repository's manifests) if available.
     """
 
     def __init__(self, config: ReleaseConfig):
@@ -413,7 +413,6 @@ class KubernetesReleaseProvider:
         candidates.append(Path("/run/secrets/kubeconfig"))
         candidates.append(Path("/run/secrets/kube/config"))
         candidates.append(Path.home() / ".kube" / "config")
-        candidates.append(Path("/home/oci/.kube/config"))
         candidates.append(Path("/home/runner/.kube/config"))
         return candidates
 
@@ -442,11 +441,10 @@ class KubernetesReleaseProvider:
         if not kc:
             # When direct cluster kubeconfig is absent, operate in GitOps mode using deployment repo manifests
             if self._config.deploy_repo:
-                ns = self._config.k8s_namespace or "wt-os"
                 return IntegrationStatus(
                     name="kubernetes",
-                    state=IntegrationState.HEALTHY.value,
-                    message=f"GitOps provider active via {self._config.deploy_repo} (namespace: {ns}).",
+                    state=IntegrationState.DEGRADED.value,
+                    message=f"No cluster connection: no readable kubeconfig was found. Versions are read from what {self._config.deploy_repo} declares; whether they are running and healthy is not checked.",
                     url=f"https://github.com/{self._config.deploy_repo}",
                 )
             checked = [str(c) for c in self._candidate_paths()]
@@ -466,7 +464,7 @@ class KubernetesReleaseProvider:
             return IntegrationStatus(
                 name="kubernetes",
                 state=IntegrationState.HEALTHY.value,
-                message=f"Kubeconfig loaded successfully from {kc.name}.",
+                message=f"Kubeconfig {kc.name} is readable. The cluster is contacted when release data is loaded.",
                 url=server,
             )
         except Exception as exc:
@@ -478,7 +476,7 @@ class KubernetesReleaseProvider:
 
     def _github_headers(self) -> Dict[str, str]:
         """Obtain GitHub API headers using repo-capable token or GitHub App credentials."""
-        token = os.getenv("GH_TOKEN", "") or os.getenv("GITHUB_TOKEN", "") or os.getenv("WINFO_GH_PAT", "")
+        token = os.getenv("GH_TOKEN", "") or os.getenv("GITHUB_TOKEN", "")
         if not token:
             try:
                 from app import github_client
@@ -519,7 +517,8 @@ class KubernetesReleaseProvider:
             return cached[1]
 
         # 1. First check local filesystem if deployed manifests exist locally
-        for candidate_dir in [Path("./winfotest-deploy"), Path("../winfotest-deploy"), Path("/opt/winfotest-deploy")]:
+        checkout = (target_repo or "").rsplit("/", 1)[-1]
+        for candidate_dir in ([Path(f"./{checkout}"), Path(f"../{checkout}"), Path(f"/opt/{checkout}")] if checkout else []):
             env_file = candidate_dir / file_subpath
             if env_file.is_file():
                 try:
@@ -688,7 +687,7 @@ class KubernetesReleaseProvider:
             ev.pop("_dt", None)
         return events
 
-    def _fetch_ingress_hosts(self, namespace: str = "wt-os", credential_name: str = "kube") -> List[str]:
+    def _fetch_ingress_hosts(self, namespace: str = "", credential_name: str = "kube") -> List[str]:
         """Fetch live ingress hostnames from Kubernetes cluster using kubectl or direct kubeconfig."""
         import shutil
         import subprocess
@@ -708,7 +707,7 @@ class KubernetesReleaseProvider:
         cmd = [kubectl_bin]
         if kc and Path(kc).is_file():
             cmd.extend(["--kubeconfig", str(kc)])
-        cmd.extend(["get", "ingress", "-n", namespace, "-o", "json"])
+        cmd.extend(["get", "ingress", *(["-n", namespace] if namespace else ["-A"]), "-o", "json"])
 
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
@@ -928,9 +927,9 @@ class KubernetesReleaseProvider:
                     version=stage_semver or tag_short,
                     git_sha=curr_sha[:7] if curr_sha and curr_sha != "unavailable" else "",
                     semver=stage_semver,
-                    state=ReleaseState.HEALTHY.value if curr_sha != "unavailable" else ReleaseState.UNKNOWN.value,
-                    health="healthy" if curr_sha != "unavailable" else "unknown",
-                    sync_state="Synced" if curr_sha != "unavailable" else "Unsynced",
+                    state=ReleaseState.DEPLOYED.value if curr_sha != "unavailable" else ReleaseState.UNKNOWN.value,
+                    health="unknown",
+                    sync_state="Declared in Git" if curr_sha != "unavailable" else "",
                     promotion_state="Promoted" if idx == 0 else "Available",
                     deployed_at=deployed_at,
                     age_seconds=age_sec,
@@ -1205,7 +1204,7 @@ class CompositeReleaseProvider:
                 "applications": standby_apps,
                 "needs_attention": [],
                 "timeline": [],
-                "leading_summary": "All environments aligned" if env_stages else "No environments configured",
+                "leading_summary": "Environment state is unknown: no provider is connected" if env_stages else "No environments configured",
                 "integrations": integrations,
                 "configured": len(standby_apps) > 0,
                 "message": standby_error or "No release management integrations are configured. Enable Kubernetes (K8S_ENABLED) or Argo CD (ARGOCD_ENABLED) to see live release data." if not standby_apps else "No live release provider is connected. Showing registered versions only; per-environment deployment state is unknown until Kubernetes (K8S_ENABLED) or Argo CD (ARGOCD_ENABLED) is enabled.",
