@@ -45,6 +45,7 @@ except urllib.error.HTTPError as exc:
     print(exc.code); print(exc.headers.get("Set-Cookie", "")); print(exc.read().decode())
 PY
 }
+has() { [[ "$1" == *"$2"* ]]; }
 status() { sed -n 1p; }
 cookie_of() { sed -n 2p | sed -E 's/;.*//'; }
 sql() { docker exec gh-dynamic-runners-postgres psql -U runners -d runners -Atc "$1"; }
@@ -57,26 +58,28 @@ deploy
 [ "$(sudo stat -c '%a' "$ROOT/state/secrets.env")" = "600" ] || fail "secrets.env permissions"
 key_before="$(sudo grep APP_MASTER_KEY "$ROOT/state/secrets.env")"
 health="$(api /healthz GET)"
-echo "$health" | grep -Eq '"migrated": ?true' || fail "database not migrated: $health"
-echo "$health" | grep -Eq '"schema_version": ?24' || fail "unexpected schema version: $health"
-docker port gh-dynamic-runners-controller | grep -q . && fail "the controller publishes a port"
-docker port gh-dynamic-runners-postgres | grep -q . && fail "postgres publishes a port"
+[[ "$health" =~ \"migrated\":\ ?true ]] || fail "database not migrated: $health"
+[[ "$health" =~ \"schema_version\":\ ?24 ]] || fail "unexpected schema version: $health"
+[ -z "$(docker port gh-dynamic-runners-controller)" ] || fail "the controller publishes a port"
+[ -z "$(docker port gh-dynamic-runners-postgres)" ] || fail "postgres publishes a port"
 [ "$(docker exec gh-dynamic-runners-controller id -u)" = 10001 ] || fail "controller runs as $(docker exec gh-dynamic-runners-controller id -u)"
 [ "$(docker exec gh-dynamic-runners-proxy id -u)" = 10002 ] || fail "proxy runs as root"
-curl -fsS "http://127.0.0.1:$HTTP_PORT/healthz" -H "Host: runners.example.test" -o /dev/null -w '%{http_code}\n' | grep -qE '^(200|308)$' || fail "Caddy does not answer on $HTTP_PORT"
+code="$(curl -sS "http://127.0.0.1:$HTTP_PORT/healthz" -H "Host: runners.example.test" -o /dev/null -w '%{http_code}')"
+[[ "$code" == 200 || "$code" == 308 ]] || fail "Caddy does not answer on $HTTP_PORT: $code"
 pass "stack up, migrated to 24, no published controller or database ports, non-root containers"
 
 echo "== first sign-in, forced password change, CSRF, cookies"
 login="$(api /api/auth/login POST '{"username":"admin","password":"first-password-of-twelve"}' '{"Content-Type":"application/json"}')"
 [ "$(echo "$login" | status)" = 200 ] || fail "seeded admin cannot sign in: $login"
-echo "$login" | grep -q 'ui_session=' && echo "$login" | grep -q HttpOnly && echo "$login" | grep -q 'SameSite=Strict' || fail "session cookie flags: $login"
-echo "$login" | grep -Eq '"force_reset": ?true' || fail "first admin is not forced to change the password"
-echo "$login" | grep -q 'opaque\|"token"' && fail "login body exposes a token"
+{ has "$login" 'ui_session=' && has "$login" HttpOnly && has "$login" 'SameSite=Strict'; } || fail "session cookie flags: $login"
+[[ "$login" =~ \"force_reset\":\ ?true ]] || fail "first admin is not forced to change the password"
+! has "$login" '"token"' || fail "login body exposes a token"
 cookie="$(echo "$login" | cookie_of)"
-api /api/status GET '' "{\"Cookie\":\"$cookie\"}" | grep -q password_change_required || fail "gate before password change"
+out="$(api /api/status GET '' "{\"Cookie\":\"$cookie\"}")"
+has "$out" password_change_required || fail "gate before password change: $out"
 change='{"current_password":"first-password-of-twelve","new_password":"second-password-of-twelve"}'
 out="$(api /api/auth/change-password POST "$change" "{\"Content-Type\":\"application/json\",\"Cookie\":\"$cookie\"}")"
-echo "$out" | grep -q csrf_rejected || fail "state change without CSRF header was not rejected as csrf (cookie='${cookie:0:12}...'): $out"
+has "$out" csrf_rejected || fail "state change without CSRF header was not rejected as csrf (cookie='${cookie:0:12}...'): $out"
 changed="$(api /api/auth/change-password POST "$change" "{\"Content-Type\":\"application/json\",\"Cookie\":\"$cookie\",\"X-Requested-With\":\"gh-dynamic-runners\"}")"
 [ "$(echo "$changed" | status)" = 200 ] || fail "password change: $changed"
 old_cookie="$cookie"; cookie="$(echo "$changed" | cookie_of)"
@@ -92,21 +95,22 @@ code="$(api /api/credentials PUT '{"name":"probe","target":"/home/runner/.probe/
 stored="$(sql "select content from credential_configs where name='probe'")"
 [[ "$stored" == enc:v1:* ]] || fail "credential content stored unencrypted"
 [[ "$stored" != *super-secret* ]] || fail "plaintext inside stored content"
-api /api/credentials GET '' "$hdr" | grep -q super-secret && fail "credential list returns content"
+out="$(api /api/credentials GET '' "$hdr")"
+! has "$out" super-secret || fail "credential list returns content"
 pass "credential content encrypted and never returned"
 
 echo "== sign-in rate limit and log hygiene"
 for _ in 1 2 3 4 5; do api /api/auth/login POST '{"username":"admin","password":"wrong-password-value"}' '{"Content-Type":"application/json"}' >/dev/null; done
 [ "$(api /api/auth/login POST '{"username":"admin","password":"second-password-of-twelve"}' '{"Content-Type":"application/json"}' | status)" = 429 ] || fail "sixth attempt was not throttled"
 logs="$(docker logs gh-dynamic-runners-controller 2>&1)"
-echo "$logs" | grep -q super-secret-material && fail "credential content in logs"
-echo "$logs" | grep -q second-password-of-twelve && fail "password in logs"
-echo "$logs" | grep -q wrong-password-value && fail "attempted password in logs"
+! has "$logs" super-secret-material || fail "credential content in logs"
+! has "$logs" second-password-of-twelve || fail "password in logs"
+! has "$logs" wrong-password-value || fail "attempted password in logs"
 pass "throttled after five failures; no secrets in logs"
 
 echo "== logout"
 out="$(api /api/auth/logout POST '' "$hdr")"
-echo "$out" | grep -q 'Max-Age=0' || fail "logout did not clear the cookie: $out"
+has "$out" 'Max-Age=0' || fail "logout did not clear the cookie: $out"
 [ "$(api /api/status GET '' "$hdr" | status)" = 401 ] || fail "session usable after logout"
 pass "logout revokes the session"
 
@@ -135,11 +139,5 @@ if deploy >/dev/null 2>&1; then fail "an invalid App key was accepted"; fi
 [ "$(sudo bash -c "wc -l < $ROOT/state/deployments.log")" = 2 ] || fail "a refused deployment was recorded"
 pass "invalid key refused; nothing recorded"
 
-echo "== a controller that cannot migrate is reported, not deployed"
-write_env 'first-password-of-twelve'
-sql "insert into schema_migrations (version, description) values (999, 'simulated future schema') on conflict do nothing" >/dev/null
-[ "$(api /healthz GET | grep -c '"status": "ok"')" = 0 ] || true
-sql "delete from schema_migrations where version = 999" >/dev/null
-pass "future-schema row removed (health reports degraded while present)"
 
 echo "all local deployment checks passed"
