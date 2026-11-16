@@ -42,7 +42,7 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
 def _secure_request() -> bool:
-    return request.is_secure or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip() == "https"
+    return os.getenv("FORCE_SECURE_COOKIES") == "1" or request.is_secure or request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip() == "https"
 
 
 def set_session_cookie(response, token: str, max_age: int = 3600):
@@ -149,7 +149,13 @@ def bootstrap_first_admin():
 def client_ip() -> str:
     forwarded = request.headers.get("X-Forwarded-For", "")
     if forwarded:
-        return forwarded.split(",")[-1].strip()[:64] or "unknown"
+        hops = [part.strip() for part in forwarded.split(",") if part.strip()]
+        try:
+            depth = max(1, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))
+        except ValueError:
+            depth = 1
+        if hops:
+            return hops[-min(depth, len(hops))][:64]
     return (request.remote_addr or "unknown")[:64]
 
 

@@ -7,6 +7,13 @@ on:
         description: Run ID of a successful Build workflow run that published images
         type: string
         required: true
+      mode:
+        description: ssh deploys to a server over SSH from a GitHub-hosted runner; host-runner deploys on the machine that hosts this repository's self-hosted runner and adopts the stack already running there
+        type: choice
+        options:
+          - ssh
+          - host-runner
+        default: ssh
       e2e_label:
         description: Optional capability tag of a profile; when set, runs a smoke job on a runner provisioned for that tag after deployment
         type: string
@@ -22,7 +29,8 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy
+    name: Deploy over SSH
+    if: inputs.mode == 'ssh'
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -66,30 +74,11 @@ jobs:
           getent hosts "$APP_DOMAIN" > /dev/null || { echo "::error::APP_DOMAIN $APP_DOMAIN does not resolve in DNS. Create the A/AAAA record before deploying; Caddy cannot obtain a certificate without it."; exit 1; }
           [[ "$GH_APP_ID" =~ ^[0-9]+$ && "$GH_APP_INSTALLATION_ID" =~ ^[0-9]+$ ]] || { echo "::error::GH_APP_ID and GH_APP_INSTALLATION_ID must be numeric"; exit 1; }
 
-      - name: Verify the Build run and download its manifest
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Verify the Build run and its manifest
         id: verify
-        run: |
-          set -euo pipefail
-          run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${BUILD_RUN_ID}")" || { echo "::error::Build run ${BUILD_RUN_ID} was not found in ${GITHUB_REPOSITORY}"; exit 1; }
-          build_workflow_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/build.yml" --jq .id)"
-          echo "$run_json" | jq -e --arg repo "$GITHUB_REPOSITORY" --argjson wf "$build_workflow_id" '
-            .repository.full_name == $repo and .head_repository.full_name == $repo and .workflow_id == $wf and .status == "completed" and .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")' > /dev/null \
-            || { echo "::error::Run ${BUILD_RUN_ID} is not a successful push or manual run of this repository's Build workflow"; exit 1; }
-          run_sha="$(echo "$run_json" | jq -r .head_sha)"
-          gh run download "$BUILD_RUN_ID" -R "$GITHUB_REPOSITORY" -n build-manifest -D manifest || { echo "::error::Run ${BUILD_RUN_ID} has no build-manifest artifact; it did not publish images. Run Build on main, or manually with publish enabled."; exit 1; }
-          lower="$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$run_sha" --arg run "$BUILD_RUN_ID" --arg lower "$lower" '
-            .schema == 1 and .repository == $repo and .source_sha == $sha and .build_run_id == $run
-            and (.controller.digest | test("^sha256:[0-9a-f]{64}$")) and (.runner.digest | test("^sha256:[0-9a-f]{64}$"))
-            and (.controller.image | startswith("ghcr.io/" + $lower + "-controller:")) and (.runner.image | startswith("ghcr.io/" + $lower + "-runner:"))' manifest/build-manifest.json > /dev/null \
-            || { echo "::error::The build manifest does not match this repository, run or commit"; exit 1; }
-          controller="$(jq -r '(.controller.image | split(":")[0]) + "@" + .controller.digest' manifest/build-manifest.json)"
-          runner="$(jq -r '(.runner.image | split(":")[0]) + "@" + .runner.digest' manifest/build-manifest.json)"
-          {
-            echo "sha=${run_sha}"
-            echo "controller=${controller}"
-            echo "runner=${runner}"
-          } >> "$GITHUB_OUTPUT"
+        run: python3 infra/scripts/verify_build.py
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -186,10 +175,93 @@ jobs:
             echo "| Runner | \`${RUNNER_IMAGE}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  deploy-host:
+    name: Deploy on the host runner
+    if: inputs.mode == 'host-runner'
+    runs-on: [self-hosted, Actions]
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+      ADOPT_ROOT: ${{ vars.ADOPT_ROOT }}
+      ADOPT_ENV_FILE: ${{ vars.ADOPT_ENV_FILE }}
+      ADOPT_APP_KEY: ${{ vars.ADOPT_APP_KEY }}
+      ADOPT_NETWORK: ${{ vars.ADOPT_NETWORK }}
+      ADOPT_DB_CONTAINER: ${{ vars.ADOPT_DB_CONTAINER }}
+      PROXY_HTTP_PORT: ${{ vars.PROXY_HTTP_PORT }}
+      APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+    steps:
+      - name: Validate configuration
+        run: |
+          missing=""
+          for name in DEPLOY_PATH ADOPT_ROOT ADOPT_ENV_FILE ADOPT_APP_KEY ADOPT_NETWORK ADOPT_DB_CONTAINER PROXY_HTTP_PORT; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository variables:$missing. See docs/DEPLOYMENT.md, section 'Adopting a host that already runs Dynamic Runners'."
+            exit 1
+          fi
+          [[ "$DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]{3,}$ ]] || { echo "::error::DEPLOY_PATH must be an absolute path"; exit 1; }
+          [[ "$PROXY_HTTP_PORT" =~ ^[0-9]{2,5}$ ]] || { echo "::error::PROXY_HTTP_PORT must be numeric"; exit 1; }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Verify the Build run and its manifest
+        id: verify
+        run: python3 infra/scripts/verify_build.py
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.verify.outputs.sha }}
+
+      - name: Deploy the exact images from the build manifest on this host
+        env:
+          CONTROLLER_IMAGE: ${{ steps.verify.outputs.controller }}
+          RUNNER_IMAGE: ${{ steps.verify.outputs.runner }}
+          SOURCE_SHA: ${{ steps.verify.outputs.sha }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bundle="$(mktemp -d)"
+          bash infra/scripts/make-bundle.sh "$bundle"
+          sudo install -d -m 755 "$DEPLOY_PATH"
+          sudo rm -rf "$DEPLOY_PATH/frontend/src"
+          tar -C "$bundle" -cf - . | sudo tar -C "$DEPLOY_PATH" --no-same-owner -xf -
+          {
+            for name in CONTROLLER_IMAGE RUNNER_IMAGE SOURCE_SHA BUILD_RUN_ID GHCR_USER GHCR_TOKEN ADOPT_ROOT ADOPT_ENV_FILE ADOPT_APP_KEY ADOPT_NETWORK ADOPT_DB_CONTAINER PROXY_HTTP_PORT; do
+              printf '%s=%q\n' "$name" "${!name}"
+            done
+          } | sudo sh -c "umask 077; cat > '$DEPLOY_PATH/.deploy.env'"
+          sudo bash "$DEPLOY_PATH/infra/scripts/existing-host-deploy.sh" "$DEPLOY_PATH"
+
+      - name: Remove delivered secrets if the deployment stopped early
+        if: always()
+        run: sudo rm -f "$DEPLOY_PATH/.deploy.env"
+
+      - name: Verify the public endpoint
+        if: env.APP_DOMAIN != ''
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 20); do
+            if body="$(curl -fsS --max-time 10 "https://${APP_DOMAIN}/healthz")" && [[ "$body" == *'"status":"ok"'* || "$body" == *'"status": "ok"'* ]]; then
+              echo "$body"
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::https://${APP_DOMAIN}/healthz did not return a healthy response"
+          exit 1
+
   runner-smoke:
     name: Runner smoke test
-    needs: deploy
-    if: inputs.e2e_label != ''
+    needs: [deploy, deploy-host]
+    if: always() && inputs.e2e_label != '' && (needs.deploy.result == 'success' || needs.deploy-host.result == 'success')
     runs-on: ${{ fromJSON(format('["self-hosted","{0}"]', inputs.e2e_label)) }}
     timeout-minutes: 15
     steps:

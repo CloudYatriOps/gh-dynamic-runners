@@ -63,6 +63,9 @@ jobs:
           bash -n infra/scripts/remote-deploy.sh
           bash -n infra/scripts/make-bundle.sh
           bash -n infra/scripts/test-deploy-locally.sh
+          bash -n infra/scripts/existing-host-deploy.sh
+          bash -n infra/scripts/test-existing-host-locally.sh
+          python3 -m py_compile infra/scripts/verify_build.py
           bash -n runner/image/base/entrypoint.sh
 
       - name: Deployment bundle and Compose validate
@@ -161,6 +164,14 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
           BUILD_RUN_ID: ${{ github.run_id }}
         run: bash infra/scripts/test-deploy-locally.sh
+
+      - name: Adopt a simulated running stack with the existing-host script and prove nothing else is touched
+        env:
+          CONTROLLER_IMAGE: ${{ steps.ref.outputs.controller }}:sha-${{ github.sha }}
+          RUNNER_IMAGE: ${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}
+          SOURCE_SHA: ${{ github.sha }}
+          BUILD_RUN_ID: ${{ github.run_id }}
+        run: bash infra/scripts/test-existing-host-locally.sh
 
       - name: Verify the registry serves the pushed digests and write the build manifest
         if: env.PUBLISH == 'true'

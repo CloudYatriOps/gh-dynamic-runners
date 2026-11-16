@@ -343,3 +343,36 @@ docker compose -f docker-compose.yml down
 ```
 
 This stops the three services and keeps the data. To delete the data as well, remove the two named volumes (`gh-dynamic-runners-postgres-data`, `gh-dynamic-runners-controller-logs`) and the deployment directory, and delete `state/secrets.env` only once you are sure no backup needs its key. Uninstall the GitHub App from the organization to revoke its access, and delete the runner group if nothing else uses it.
+
+## 23. Adopting a host that already runs Dynamic Runners
+
+Use this path when the host already runs an older Dynamic Runners stack, sits behind a load balancer that terminates TLS, and cannot be reached by a GitHub-hosted runner. It is not the standard installation; sections 1 to 22 remain the supported route for a fresh server.
+
+What it does, and what it never does:
+
+- It runs **on the host**, in the repository's self-hosted runner labelled `Actions`, so the job's own `GITHUB_TOKEN` pulls the controller image by digest and no SSH is involved. It does not pull the runner image (existing profiles keep the image they already use, and the host may have little free disk); to switch a profile to the new runner image, pull the digest shown in the Build summary on the host yourself, then edit the profile's image in the console.
+- It takes a `pg_dump` of the existing database first and stops if the dump is empty.
+- It stops and **renames** the existing `gh-dynamic-runners-controller` and `gh-dynamic-runners-frontend` containers to `<name>-previous-<timestamp>` and sets them not to restart. It removes no container, image or volume, and touches no other container on the host.
+- It leaves the existing PostgreSQL container and volume exactly as they are. The new controller joins the network the database is on and migrates the schema forward on start.
+- It carries over the existing `.env` values it knows about (GitHub App ids, database credentials, admin API token, release settings), the existing App private key, the runner configuration, the execution logs directory and the credential host path.
+- It starts the new controller and a plain-HTTP Caddy proxy on `PROXY_HTTP_PORT` for the load balancer, with cookies forced `Secure` and the load balancer's hop counted when working out the client address for sign-in limits.
+- If the new controller is not healthy within three minutes, it stops the new containers and starts the renamed ones again. The database is only ever migrated forward; the dump taken first is the rollback for data.
+
+Repository variables for this mode (in addition to the build prerequisites):
+
+| Name | Required | Value |
+|---|---|---|
+| `DEPLOY_PATH` | Yes | A new directory for this version, for example `/opt/dynamic-runners-next`. Do not reuse the old directory. |
+| `ADOPT_ROOT` | Yes | The old deployment's root, the directory that contains `config/runners.yml` and `infra/docker`. |
+| `ADOPT_ENV_FILE` | Yes | The old stack's `.env` file. Only the known keys are read; secrets are never printed. |
+| `ADOPT_APP_KEY` | Yes | Path to the existing GitHub App private key file. |
+| `ADOPT_NETWORK` | Yes | The Docker network the existing database container is attached to (`docker network inspect` on it). |
+| `ADOPT_DB_CONTAINER` | Yes | The running database container's name. |
+| `PROXY_HTTP_PORT` | Yes | The host port the load balancer forwards to. |
+| `APP_DOMAIN` | No | The public name; when set, Deploy checks `https://<APP_DOMAIN>/healthz` afterwards. |
+
+Run **Actions, Deploy, Run workflow** with `mode` set to `host-runner` and the Build run ID, then approve it in the `production` environment.
+
+To go back to the previous version after a successful deployment, stop the new controller and proxy (`docker stop gh-dynamic-runners-controller gh-dynamic-runners-proxy`), rename the two `-previous-` containers back, and start them. If the schema was migrated, the previous controller still runs against it, because migrations are additive.
+
+Known limits of this path: it has been exercised in CI against a simulated stack (a stand-in database, old containers and an unrelated container) and not on a customer host; the proxy listens on plain HTTP on every interface, so restrict the port to the load balancer with the host firewall; and the host still carries the controller's Docker socket alongside other workloads.

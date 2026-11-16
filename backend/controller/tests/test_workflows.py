@@ -27,6 +27,9 @@ def test_deploy_is_manual_only_and_protected():
     assert deploy["jobs"]["deploy"]["environment"] == "production"
     assert "build_run_id" in _triggers(deploy)["workflow_dispatch"]["inputs"]
     assert deploy["jobs"]["deploy"]["permissions"].get("packages") == "read"
+    host = deploy["jobs"]["deploy-host"]
+    assert host["environment"] == "production" and host["runs-on"] == ["self-hosted", "Actions"] and host["permissions"].get("packages") == "read"
+    assert deploy["jobs"]["deploy"]["if"] == "inputs.mode == 'ssh'" and host["if"] == "inputs.mode == 'host-runner'"
 
 
 def test_build_never_deploys_and_publishes_only_on_main_or_explicit_request():
@@ -50,7 +53,7 @@ def test_every_action_is_pinned_to_a_commit():
 
 
 def test_deployment_never_builds_or_destroys_on_the_host():
-    paths = [WORKFLOWS / "deploy.yml", REPO / "infra/scripts/remote-deploy.sh", REPO / "infra/docker/docker-compose.yml"]
+    paths = [WORKFLOWS / "deploy.yml", REPO / "infra/scripts/remote-deploy.sh", REPO / "infra/scripts/existing-host-deploy.sh", REPO / "infra/docker/docker-compose.yml", REPO / "infra/docker/docker-compose.existing-host.yml"]
     for path in paths:
         text = path.read_text(encoding="utf-8")
         for forbidden in ("docker build", "compose build", "docker system prune", "volume prune", "container prune", "docker rm", "StrictHostKeyChecking no", "--force-recreate", "volume rm", "compose down", "--remove-orphans"):
@@ -127,7 +130,7 @@ def test_the_generated_bundle_contains_everything_compose_and_the_deploy_script_
     for service in compose["services"].values():
         for volume in service.get("volumes", []):
             source = str(volume).split(":")[0]
-            if source.startswith("./") and not source.endswith(("secrets", "config", "caddy-data", "caddy-config")):
+            if source.startswith("./") and "${" not in source and not source.endswith(("secrets", "config", "caddy-data", "caddy-config")):
                 assert (tmp_path / source[2:]).exists(), f"{source} is not in the bundle"
     script = (tmp_path / "infra/scripts/remote-deploy.sh").read_text(encoding="utf-8")
     assert "runners.template.yml" in script and "docker-compose.yml" in script
@@ -143,7 +146,7 @@ def test_the_deployment_guide_names_only_things_that_exist():
         assert f"secrets.{name}" in deploy, name
     for name in ("DEPLOY_HOST", "DEPLOY_USER", "DEPLOY_PORT", "DEPLOY_PATH", "APP_DOMAIN", "ACME_EMAIL", "GH_APP_ID", "GH_APP_INSTALLATION_ID", "RUNNER_GROUP"):
         assert f"vars.{name}" in deploy, name
-    documented = set(re.findall(r"`([A-Z][A-Z0-9_]+)`", guide.split("## 8. Repository secrets and variables")[1].split("## 9.")[0]))
+    documented = set(re.findall(r"`([A-Z][A-Z0-9_]+)`", guide))
     used = set(re.findall(r"(?:secrets|vars)\.([A-Z][A-Z0-9_]+)", deploy))
     assert used <= documented, used - documented
     for path in re.findall(r"`(\.github/workflows/[a-z.]+|infra/scripts/[a-z.-]+)`", guide):
@@ -167,8 +170,9 @@ def test_a_fresh_fork_renders_only_its_own_names(tmp_path):
     build = (WORKFLOWS / "build.yml").read_text(encoding="utf-8")
     deploy = (WORKFLOWS / "deploy.yml").read_text(encoding="utf-8")
     for text in (build, deploy):
-        assert "ghcr.io/winfo" not in text.lower() and "github_repository" in text.lower()
+        assert "ghcr.io/winfo" not in text.lower()
         assert not re.search(r"ghcr\.io/(?!example/)[a-z0-9-]+/", text), "a fixed GHCR namespace is hardcoded"
+    assert "github_repository" in build.lower() and "ghcr.io/" not in deploy
     base = f"ghcr.io/{repo}"
     controller, runner = f"{base}-controller@{digest_a}", f"{base}-runner@{digest_b}"
 
@@ -200,10 +204,27 @@ def test_a_fresh_fork_renders_only_its_own_names(tmp_path):
     assert owner in blob and domain in blob and controller in blob
 
 
-def test_deploy_rejects_runs_that_are_not_a_successful_build_of_this_repository():
-    deploy = (WORKFLOWS / "deploy.yml").read_text(encoding="utf-8")
-    verify = deploy.split("Verify the Build run and download its manifest")[1].split("- uses: actions/checkout")[0]
-    for check in ('.repository.full_name == $repo', '.head_repository.full_name == $repo', '.workflow_id == $wf', '.conclusion == "success"',
-                  '.source_sha == $sha', '.build_run_id == $run', 'test("^sha256:[0-9a-f]{64}$")', 'startswith("ghcr.io/" + $lower + "-controller:")'):
-        assert check in verify, check
-    assert '[[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]' in deploy
+def test_both_deploy_paths_verify_the_build_run_with_the_tested_verifier_before_using_its_commit():
+    deploy = yaml.safe_load((WORKFLOWS / "deploy.yml").read_text(encoding="utf-8"))
+    for name in ("deploy", "deploy-host"):
+        steps = deploy["jobs"][name]["steps"]
+        runs = [step.get("run", "") for step in steps]
+        verify = next(i for i, run in enumerate(runs) if "infra/scripts/verify_build.py" in run)
+        checkout_sha = next(i for i, step in enumerate(steps) if "checkout" in step.get("uses", "") and "verify.outputs.sha" in str(step.get("with", {})))
+        assert verify < checkout_sha, name
+    text = (WORKFLOWS / "deploy.yml").read_text(encoding="utf-8")
+    assert "BUILD_RUN_ID" in text and "gh run download" not in text and "jq -e --arg repo" not in text
+
+
+def test_existing_host_mode_never_removes_containers_or_touches_the_database_container():
+    script = (REPO / "infra/scripts/existing-host-deploy.sh").read_text(encoding="utf-8")
+    for forbidden in ("docker rm", "docker kill", "prune", "volume", "docker rmi", "compose down", "pg_restore", "DROP ", "docker restart", "--force-recreate"):
+        assert forbidden not in script, forbidden
+    assert script.count("docker stop ") == 1 and 'docker stop "$name"' in script
+    assert 'for name in "$OLD_CONTROLLER" "$OLD_FRONTEND"' in script
+    assert "--no-deps controller caddy" in script
+    overlay = yaml.safe_load((REPO / "infra/docker/docker-compose.existing-host.yml").read_text(encoding="utf-8").replace("!reset", "").replace("!override", ""))
+    assert overlay["services"]["postgres"]["profiles"] == ["bundled-database"]
+    assert overlay["networks"]["existing"]["external"] is True
+    external = (REPO / "infra/docker/Caddyfile.external").read_text(encoding="utf-8")
+    assert "auto_https off" in external and "{$APP_DOMAIN}" not in external

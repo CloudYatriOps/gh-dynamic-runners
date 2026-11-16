@@ -462,3 +462,31 @@ def test_a_runner_image_already_on_the_host_is_used_without_any_registry_call(mo
     monkeypatch.setattr(rn, "client_", lambda: type("Client", (), {"containers": registry, "images": Images()})())
     assert rn.start_runner({"id": 5, "run_id": 1, "name": "b", "labels": ["cap"]}, delivery="", repository="o/r")["started"]
     assert calls == [("get", "img:1")]
+
+
+def test_client_address_counts_proxy_hops_from_the_right_so_a_spoofed_header_cannot_dodge_the_limit(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(db, "login_retry_after", lambda i, p: seen.append(p) or 0)
+    monkeypatch.setattr(db, "record_login_failure", lambda i, p: None)
+    monkeypatch.setattr(db, "verify_user_credentials", lambda i, p: (False, None, "invalid_credentials"))
+    chain = {"X-Forwarded-For": "6.6.6.6, 203.0.113.9, 10.0.0.2"}
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "1")
+    client.post("/api/auth/login", json={"username": "u", "password": "p"}, headers=chain)
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "2")
+    client.post("/api/auth/login", json={"username": "u", "password": "p"}, headers=chain)
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "garbage")
+    client.post("/api/auth/login", json={"username": "u", "password": "p"}, headers=chain)
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "9")
+    client.post("/api/auth/login", json={"username": "u", "password": "p"}, headers={"X-Forwarded-For": "198.51.100.1"})
+    assert seen == ["10.0.0.2", "203.0.113.9", "10.0.0.2", "198.51.100.1"]
+
+
+def test_cookies_are_secure_behind_a_tls_terminating_load_balancer_when_forced(client, monkeypatch):
+    monkeypatch.setattr(db, "login_retry_after", lambda i, p: 0)
+    monkeypatch.setattr(db, "clear_login_failures", lambda *a: None)
+    monkeypatch.setattr(db, "verify_user_credentials", lambda i, p: (True, {"username": "u", "role": "admin"}, None))
+    monkeypatch.setattr(db, "create_session", lambda *a, **k: {"session_token": "t", "username": "u"})
+    monkeypatch.delenv("FORCE_SECURE_COOKIES", raising=False)
+    assert "Secure" not in client.post("/api/auth/login", json={"username": "u", "password": "p"}).headers["Set-Cookie"]
+    monkeypatch.setenv("FORCE_SECURE_COOKIES", "1")
+    assert "Secure" in client.post("/api/auth/login", json={"username": "u", "password": "p"}).headers["Set-Cookie"]

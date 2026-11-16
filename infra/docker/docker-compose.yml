@@ -47,7 +47,7 @@ services:
       - "${DOCKER_SOCK_GID:?DOCKER_SOCK_GID must be the group id of the Docker socket}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - controller-logs:/app/logs
+      - ${LOG_MOUNT:-controller-logs}:/app/logs
       - ./secrets:/run/secrets:ro
       - ./config:/app/config:ro
       - ${HOST_HOME:?HOST_HOME must be set}:${HOST_HOME}:ro
@@ -75,13 +75,13 @@ services:
       controller:
         condition: service_healthy
     environment:
-      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN must be set}
-      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL must be set}
+      APP_DOMAIN: ${APP_DOMAIN:-}
+      ACME_EMAIL: ${ACME_EMAIL:-}
     ports:
       - "${PROXY_HTTP_PORT:-80}:80"
       - "${PROXY_HTTPS_PORT:-443}:443"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./${CADDYFILE:-Caddyfile}:/etc/caddy/Caddyfile:ro
       - ./frontend/src:/srv:ro
       - ./caddy-data:/data
       - ./caddy-config:/config
