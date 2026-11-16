@@ -187,25 +187,24 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ github.token }}
       BUILD_RUN_ID: ${{ inputs.build_run_id }}
-      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
-      ADOPT_ROOT: ${{ vars.ADOPT_ROOT }}
-      ADOPT_ENV_FILE: ${{ vars.ADOPT_ENV_FILE }}
-      ADOPT_APP_KEY: ${{ vars.ADOPT_APP_KEY }}
-      ADOPT_NETWORK: ${{ vars.ADOPT_NETWORK }}
-      ADOPT_DB_CONTAINER: ${{ vars.ADOPT_DB_CONTAINER }}
-      PROXY_HTTP_PORT: ${{ vars.PROXY_HTTP_PORT }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/gha-dynamic-runners' }}
+      ADOPT_ROOT: ${{ vars.ADOPT_ROOT || '/opt/winfo-github-dynamic-runners' }}
+      ADOPT_ENV_FILE: ${{ vars.ADOPT_ENV_FILE || format('{0}/infra/docker/.env', vars.ADOPT_ROOT || '/opt/winfo-github-dynamic-runners') }}
+      ADOPT_APP_KEY: ${{ vars.ADOPT_APP_KEY || format('{0}/infra/docker/secrets/github-app.pem', vars.ADOPT_ROOT || '/opt/winfo-github-dynamic-runners') }}
+      ADOPT_NETWORK: ${{ vars.ADOPT_NETWORK || 'docker_default' }}
+      ADOPT_DB_CONTAINER: ${{ vars.ADOPT_DB_CONTAINER || 'gh-dynamic-runners-postgres' }}
+      PROXY_HTTP_PORT: ${{ vars.PROXY_HTTP_PORT || '8888' }}
       APP_DOMAIN: ${{ vars.APP_DOMAIN }}
     steps:
       - name: Validate configuration
         run: |
           missing=""
-          for name in DEPLOY_PATH ADOPT_ROOT ADOPT_ENV_FILE ADOPT_APP_KEY ADOPT_NETWORK ADOPT_DB_CONTAINER PROXY_HTTP_PORT; do
-            [ -n "${!name}" ] || missing="$missing $name"
-          done
+          [ -n "$APP_DOMAIN" ] || missing=" APP_DOMAIN"
           if [ -n "$missing" ]; then
-            echo "::error::Missing repository variables:$missing. See docs/DEPLOYMENT.md, section 'Adopting a host that already runs Dynamic Runners'."
+            echo "::error::Missing repository variable:$missing (the public name of this installation, for example runners.example.com). See docs/DEPLOYMENT.md, section 'Adopting a host that already runs Dynamic Runners'."
             exit 1
           fi
+          [[ "$APP_DOMAIN" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || { echo "::error::APP_DOMAIN must be a lowercase DNS name"; exit 1; }
           [[ "$DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]{3,}$ ]] || { echo "::error::DEPLOY_PATH must be an absolute path"; exit 1; }
           [[ "$PROXY_HTTP_PORT" =~ ^[0-9]{2,5}$ ]] || { echo "::error::PROXY_HTTP_PORT must be numeric"; exit 1; }
 
@@ -245,7 +244,6 @@ jobs:
         run: sudo rm -f "$DEPLOY_PATH/.deploy.env"
 
       - name: Verify the public endpoint
-        if: env.APP_DOMAIN != ''
         run: |
           set -euo pipefail
           for _ in $(seq 1 20); do

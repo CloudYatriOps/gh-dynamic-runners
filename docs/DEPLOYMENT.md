@@ -358,18 +358,18 @@ What it does, and what it never does:
 - It starts the new controller and a plain-HTTP Caddy proxy on `PROXY_HTTP_PORT` for the load balancer, with cookies forced `Secure` and the load balancer's hop counted when working out the client address for sign-in limits.
 - If the new controller is not healthy within three minutes, it stops the new containers and starts the renamed ones again. The database is only ever migrated forward; the dump taken first is the rollback for data.
 
-Repository variables for this mode (in addition to the build prerequisites):
+Repository variables for this mode. Only `APP_DOMAIN` must be set; every other value has a default in `.github/workflows/deploy.yml` that matches the first host this mode was written for, and a repository variable of the same name overrides it. Check the defaults against your host before the first run.
 
-| Name | Required | Value |
-|---|---|---|
-| `DEPLOY_PATH` | Yes | A new directory for this version, for example `/opt/dynamic-runners-next`. Do not reuse the old directory. |
-| `ADOPT_ROOT` | Yes | The old deployment's root, the directory that contains `config/runners.yml` and `infra/docker`. |
-| `ADOPT_ENV_FILE` | Yes | The old stack's `.env` file. Only the known keys are read; secrets are never printed. |
-| `ADOPT_APP_KEY` | Yes | Path to the existing GitHub App private key file. |
-| `ADOPT_NETWORK` | Yes | The Docker network the existing database container is attached to (`docker network inspect` on it). |
-| `ADOPT_DB_CONTAINER` | Yes | The running database container's name. |
-| `PROXY_HTTP_PORT` | Yes | The host port the load balancer forwards to. |
-| `APP_DOMAIN` | No | The public name; when set, Deploy checks `https://<APP_DOMAIN>/healthz` afterwards. |
+| Name | Required | Default | Value |
+|---|---|---|---|
+| `APP_DOMAIN` | Yes | none | The public name of this installation; it differs per customer. Deploy checks `https://<APP_DOMAIN>/healthz` afterwards. |
+| `DEPLOY_PATH` | No | `/opt/gha-dynamic-runners` | A new directory for this version. Do not reuse the old directory. |
+| `ADOPT_ROOT` | No | `/opt/winfo-github-dynamic-runners` | The old deployment's root, the directory that contains `config/runners.yml` and `infra/docker`. |
+| `ADOPT_ENV_FILE` | No | `<ADOPT_ROOT>/infra/docker/.env` | The old stack's `.env` file. Only the known keys are read; secrets are never printed. |
+| `ADOPT_APP_KEY` | No | `<ADOPT_ROOT>/infra/docker/secrets/github-app.pem` | Path to the existing GitHub App private key file. |
+| `ADOPT_NETWORK` | No | `docker_default` | The Docker network the existing database container is attached to. |
+| `ADOPT_DB_CONTAINER` | No | `gh-dynamic-runners-postgres` | The running database container's name. |
+| `PROXY_HTTP_PORT` | No | `8888` | The host port the load balancer forwards to. |
 
 Run **Actions, Deploy, Run workflow** with `mode` set to `host-runner` and the Build run ID, then approve it in the `production` environment.
 
