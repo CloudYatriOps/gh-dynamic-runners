@@ -1069,9 +1069,9 @@
           <select id="add-cust-env" name="environment" required></select>
         </div>
         <div class="field-group">
-          <label for="add-cust-name">Customer Tenant Identifier</label>
-          <input id="add-cust-name" name="customer" placeholder="e.g. tenant-a" required pattern="^[a-zA-Z0-9_-]+$" autofocus>
-          <p class="muted small">URL-safe customer or overlay identifier.</p>
+          <label for="add-cust-name">Customer Tenant Identifiers</label>
+          <input id="add-cust-name" name="customer" placeholder="e.g. dev, dev2, dev3, sandbox" required pattern="^[a-zA-Z0-9_,\s-]+$" autofocus>
+          <p class="muted small">One or more names separated by commas or spaces: letters, numbers, hyphens and underscores.</p>
         </div>
       </div>
 

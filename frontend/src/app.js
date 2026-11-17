@@ -618,7 +618,7 @@ views.releases = async () => {
   const inFlight = releasesView.deployments.filter((d) => d.status === 'dispatched' || d.status === 'running').length;
   const anyDifferences = rows.some((r) => r.differences.length);
   const integrations = data.integrations || {};
-  const chips = Object.entries(integrations).filter(([name]) => name !== 'kargo').map(([name, st]) => `<span class="integration-chip"><strong>${esc(humanize(name))}</strong> ${pill(st.state || 'unknown')}</span>`).join(' ');
+  const chips = Object.entries(integrations).filter(([name]) => name !== 'kargo').map(([name, st]) => `<span class="integration-chip" title="${esc(st.message || '')}"><strong>${esc(humanize(name))}</strong> ${pill(st.state || 'unknown')}</span>`).join(' ');
   const isAdmin = currentUserRole === 'admin';
 
   const summaryStrip = `
@@ -1737,14 +1737,21 @@ views.audit = async () => {
 
 // 8. Documentation: operator guide
 const DOC_SECTIONS = [
+  ['overview', 'How the platform fits together'],
   ['getting-started', 'Getting started'],
-  ['runner-operations', 'Runner operations'],
+  ['execution', 'Job execution lifecycle'],
   ['routing', 'Routing and capability profiles'],
+  ['runners', 'Runners'],
+  ['capacity', 'Capacity and limits'],
   ['credentials', 'Credentials'],
-  ['releases', 'Releases'],
+  ['versions', 'How versions are created'],
   ['applications', 'Applications'],
-  ['users', 'Users and roles'],
-  ['cleanup', 'Cleanup'],
+  ['environments', 'Environments and tenants'],
+  ['deployments', 'Deploy, promote and roll back'],
+  ['releases', 'The Releases page'],
+  ['cleanup', 'Cleanup and storage'],
+  ['users', 'Users, roles and sessions'],
+  ['security', 'Security and data handling'],
   ['troubleshooting', 'Troubleshooting'],
   ['reference', 'Reference'],
 ];
@@ -1757,6 +1764,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: echo "Runs once on a fresh runner"`;
+
+const DOC_REGISTER_EXAMPLE = `POST /api/releases/<application>/versions/register
+Authorization: Bearer <admin API token>
+Content-Type: application/json
+
+{
+  "commit_sha": "<full commit sha>",
+  "change_type": "MINOR",
+  "source_repo": "<owner>/<repo>",
+  "source_ref": "main",
+  "image": "<registry>/<image>",
+  "image_digest": "sha256:<digest>"
+}`;
 
 views.docs = async () => {
   const [profileData, statusData] = await Promise.all([
@@ -1782,6 +1802,21 @@ views.docs = async () => {
         ${DOC_SECTIONS.map(([id, label]) => `<button type="button" class="doc-toc-link" data-doc-anchor="doc-${id}">${esc(label)}</button>`).join('')}
       </nav>
       <div class="doc-body">
+        ${section('overview', 'How the platform fits together', `
+          <p>The platform has two independent halves that share one console and one database. Neither half depends on the other to work.</p>
+          <dl class="kv">
+            <dt>Runner engine</dt><dd>Finds queued GitHub Actions jobs, picks a profile for each, starts one container per job and removes it afterwards. It needs GitHub and Docker only.</dd>
+            <dt>Release management</dt><dd>Records application versions, shows what each environment is running, and starts deployments by dispatching your own deploy workflow. It needs GitHub, and optionally Kubernetes, Argo CD or Kargo for live state.</dd>
+          </dl>
+          <p>The parts you will see named in this guide:</p>
+          <dl class="kv">
+            <dt>Controller</dt><dd>The service behind this console. It runs three loops: the poller (finds queued jobs), the reaper (removes finished, stale and orphaned runners) and the cleanup scheduler. It also serves the API.</dd>
+            <dt>PostgreSQL</dt><dd>Holds configuration, credentials (encrypted), executions, versions, deployments, users, sessions and the audit trail. Container logs are archived to the controller's log directory.</dd>
+            <dt>Docker host</dt><dd>Where runner containers are created. The controller reaches Docker through its socket and never uses another machine.</dd>
+            <dt>GitHub App</dt><dd>The controller's identity. It lists repositories and queued jobs, creates single-use runner registrations, and, for releases, reads the deploy repository and dispatches workflows. The Dashboard shows whether it is connected.</dd>
+            <dt>Reverse proxy</dt><dd>Serves this console and forwards the API to the controller. Behind a load balancer it receives plain HTTP and cookies are marked Secure regardless.</dd>
+          </dl>
+          <p>Nothing connects into the controller from GitHub. The controller only makes outbound requests, so no webhook or public address is needed.</p>`)}
         ${section('getting-started', 'Getting started', `
           <p>This console manages ephemeral GitHub Actions runners. Each queued job gets its own container, which is removed when the job ends. It also tracks application releases and deployments.</p>
           <ol class="doc-steps">
@@ -1789,47 +1824,95 @@ views.docs = async () => {
             <li><strong>Check the Dashboard.</strong> It answers whether the platform is healthy and lists anything that needs attention. Red items name the failing service.</li>
             <li><strong>Create a credential</strong> if jobs need one, under ${jump('config-credentials', 'Configuration, Credentials')}.</li>
             <li><strong>Create a profile</strong> that maps a capability tag to a container image, resources and credentials, under ${jump('config-profiles', 'Configuration, Profiles and tags')}.</li>
+            <li><strong>Resume provisioning</strong> from the Dashboard if it is paused. While paused no runner starts and jobs stay queued.</li>
             <li><strong>Target the tag</strong> from a workflow with <code>runs-on</code>. A runner starts when the job queues.</li>
             <li><strong>Register applications</strong> under ${jump('applications', 'Applications')} to track and deploy their releases.</li>
           </ol>`)}
-        ${section('runner-operations', 'Runner operations', `
-          <p>The controller polls GitHub for queued jobs. For each job whose labels match an active profile, it creates a single-use registration, starts a container in the profile's runner group, and removes both after the job.</p>
-          <ul>
-            <li><strong>Provisioning</strong> can be paused from the Dashboard or from Configuration, Platform. While paused, jobs stay queued and running runners keep running.</li>
-            <li><strong>Capacity</strong> limits how many runners run at once, globally and per runner group. Set it under ${jump('config-capacity', 'Configuration, Groups and capacity')}.</li>
-            <li><strong>Runners</strong> lists live containers. <strong>Executions</strong> lists each job with its routing decision and logs.</li>
-          </ul>`)}
+        ${section('execution', 'Job execution lifecycle', `
+          <p>An execution is the record of one GitHub job being matched to one runner. It is created when the controller decides to start a runner and is kept after the container is gone.</p>
+          <ol class="doc-steps">
+            <li><strong>Discover.</strong> By default every 5 seconds (<code>CONTROLLER_POLL_INTERVAL_SECONDS</code>) the poller lists the repositories the GitHub App can see, then their queued workflow runs and each run's jobs. Only jobs in the <code>queued</code> state are considered. When provisioning is paused the cycle is skipped entirely.</li>
+            <li><strong>Skip what is already handled.</strong> A job that already has an execution is left alone while its container is running, created or restarting, and during the first 60 seconds of provisioning, which covers image pulls.</li>
+            <li><strong>Route.</strong> The job's <code>runs-on</code> labels are matched to one active profile, see Routing. A job that matches nothing is not an error and nothing is recorded; it simply is not ours.</li>
+            <li><strong>Check capacity.</strong> The total ceiling and then the profile's runner group limit are checked. If either is full the job stays queued and is tried again on the next cycle.</li>
+            <li><strong>Check credentials.</strong> Every credential the profile requires must be available. If one is missing the execution is recorded as <code>failed</code> with <code>missing_required_credentials</code> and the names of the missing ones, and no container is started. Optional credentials that are missing are skipped.</li>
+            <li><strong>Register.</strong> The controller asks GitHub for a just-in-time configuration for a new runner in the profile's runner group. It is single use: the runner can take one job, and GitHub removes the registration when that job finishes.</li>
+            <li><strong>Provision.</strong> The state is <code>provisioning</code>. The image is pulled if it is not present, then the container is created with the profile's limits, started, and the state becomes <code>starting</code>.</li>
+            <li><strong>Run.</strong> The runner inside the container connects to GitHub, takes the job and runs it. Output goes to the container log.</li>
+            <li><strong>Finish.</strong> When the container exits the reaper reads its exit code, archives its log, removes it and closes the execution. Exit code 0 is <code>completed</code>. Anything else is <code>failed</code> with <code>runner_exit_code:N</code>.</li>
+          </ol>
+          <dl class="kv">
+            <dt>Retries</dt><dd>If a job is still queued but its container is gone or never became active, the poller starts a replacement, up to three times, and records each attempt in the audit trail as <code>queued_job_reprovision_retry</code>. After three it stops trying; use Executions to see why.</dd>
+            <dt>Other end states</dt><dd>An execution that is stopped by cleanup ends in the reason it was removed: <code>stale</code>, <code>idle</code>, <code>manual_termination</code> or <code>stale_stopped_cleanup</code>.</dd>
+            <dt>Logs</dt><dd>Executions lists every job with its routing decision. Open one to read the controller's own steps (resolved routing, container started, container removed) and the runner's container output, which is archived when the container is removed.</dd>
+            <dt>Provisioning failures</dt><dd>If the container cannot be created, the execution is closed as <code>failed</code> with the error type as the reason.</dd>
+          </dl>`)}
         ${section('routing', 'Routing and capability profiles', `
-          <p>A job is routed by its <code>runs-on</code> labels. The controller picks the active profile whose capability tags match.${dynamicLabel ? ` This installation's dynamic label is <span class="tag-pill">${esc(dynamicLabel)}</span>.` : ''}</p>
+          <p>A job is routed by its <code>runs-on</code> labels. Profiles are the only source of truth: there are no built-in tags.${dynamicLabel ? ` This installation's dynamic label is <span class="tag-pill">${esc(dynamicLabel)}</span>.` : ''}</p>
           <pre class="log-data">${esc(DOC_WORKFLOW_EXAMPLE)}</pre>
           <p>Replace <code>&lt;capability-tag&gt;</code> with a tag from one of your profiles:</p>
           ${profileTable}
-          <p class="muted small">A job whose labels match no active profile is not picked up. Disabled profiles are ignored.</p>`)}
+          <p>The controller applies these rules in order:</p>
+          <ol class="doc-steps">
+            <li>The labels <code>self-hosted</code>, <code>linux</code>, <code>windows</code>, <code>macos</code>, <code>x64</code>, <code>x86</code>, <code>arm</code> and <code>arm64</code> are ignored. What remains are the job's capability tags.</li>
+            <li>If no capability tag remains, or any remaining tag belongs to no active profile, the job is not picked up (<code>no_matching_capability_tag</code>).</li>
+            <li>The job needs one active profile that carries every requested tag. Tags that exist only on different profiles are <code>conflicting_capabilities</code>. Two profiles that both carry all of them are <code>ambiguous_profile_match</code>. Fix this by making tags unique or by requesting a more specific set.</li>
+            <li>The profile must name a runner group (<code>profile_missing_runner_group</code>) that exists in GitHub (<code>unknown_runner_group</code>) and whose maximum is above zero (<code>group_disabled</code>).</li>
+          </ol>
+          <p class="muted small">Disabled profiles are ignored. Routing never guesses: it either finds exactly one profile or it declines the job.</p>`)}
+        ${section('runners', 'Runners', `
+          <p>A runner is one Docker container, created for one job and removed afterwards. The Runners page lists live ones.</p>
+          <dl class="kv">
+            <dt>Name</dt><dd>Built from the person who triggered the job, the runner group and the capability tags, ending in the first six characters of the execution id, for example <code>alice-default-build-3f9a1c</code>.</dd>
+            <dt>Labels</dt><dd>Every runner container carries labels for the group, profile, execution id, GitHub job and run ids, and creation time. Only containers with the managed label are ever touched by cleanup.</dd>
+            <dt>Image</dt><dd>Set per profile. The controller pulls it if it is not on the host.</dd>
+            <dt>Resources</dt><dd>CPU, memory and process limits come from the profile. A job cannot exceed them.</dd>
+            <dt>Docker access</dt><dd>Only profiles with Docker socket access mount the host's socket. That gives the job control of the host's Docker, so enable it deliberately.</dd>
+            <dt>GitHub token</dt><dd>Only profiles with the GitHub token option receive a short-lived <code>GH_TOKEN</code> and <code>GITHUB_TOKEN</code>, so <code>gh</code> works without a login.</dd>
+            <dt>Privileges</dt><dd>Steps can use <code>sudo</code> inside the container, for example to install packages. The container is not read only.</dd>
+            <dt>Credentials</dt><dd>Mounted or copied in before the container starts. See Credentials.</dd>
+            <dt>Removal</dt><dd>Normally when the job ends. The reaper also removes exited containers, containers that outlive the stale limit without running a job (default 600 seconds, <code>RUNNER_STALE_SECONDS</code>), and offline registrations in GitHub that have no container. It never removes a runner GitHub reports as busy, and if GitHub cannot be asked it treats every running runner as busy.</dd>
+            <dt>Terminate</dt><dd>Stops one runner now from the Runners or Cleanup page. A job running in it fails.</dd>
+          </dl>`)}
+        ${section('capacity', 'Capacity and limits', `
+          <p>Two limits apply to every job, checked in this order. Set them under ${jump('config-capacity', 'Configuration, Groups and capacity')}.</p>
+          <dl class="kv">
+            <dt>Total ceiling</dt><dd>The most runner containers that may exist at once on the host. The deployment default is 10.</dd>
+            <dt>Group maximum</dt><dd>The most runners for one runner group. A maximum of zero disables the group, and jobs for it are declined.</dd>
+          </dl>
+          <p>When a limit is reached the job is not failed. It stays queued in GitHub and is started when a runner finishes and frees a slot. The Dashboard shows how many are in use of how many are allowed.</p>`)}
         ${section('credentials', 'Credentials', `
           <p>A credential gives runners access to something they need, such as a kubeconfig, an API key or a key file. Add one with the guided flow under ${jump('config-credentials', 'Configuration, Credentials')}.</p>
           <dl class="kv">
-            <dt>Upload file</dt><dd>The file is stored in the controller database and copied into the container before it starts.</dd>
+            <dt>Upload file</dt><dd>The file is stored encrypted in the controller database and copied into the container before it starts.</dd>
             <dt>Paste content</dt><dd>Pasted text is stored the same way. It is never shown again after saving.</dd>
             <dt>Path on the controller host</dt><dd>An existing file or directory inside the credentials home on the runtime host is mounted into the container. Validate reports it as available only when the controller can read it.</dd>
           </dl>
-          <p>A credential reaches a job only when it is associated with the profile that job uses.</p>
+          <p>A credential reaches a job only when it is associated with the profile that job uses, as required or optional.</p>
           <dl class="kv">
+            <dt>Required</dt><dd>If it is unavailable the job is not started and the execution fails with <code>missing_required_credentials</code>. Other jobs are unaffected.</dd>
+            <dt>Optional</dt><dd>If it is unavailable it is skipped silently.</dd>
+            <dt>Destination and permissions</dt><dd>Where it appears inside the container, whether it is read only, and any environment variables set alongside it.</dd>
             <dt>Edit</dt><dd>Changes the destination, permissions, environment variables or profile associations. The name cannot be changed and the stored secret is kept.</dd>
             <dt>Replace</dt><dd>Swaps the secret or its source. The old secret is overwritten and cannot be recovered.</dd>
             <dt>Validate</dt><dd>Available means the secret is stored or the host path is readable. Missing means the host path does not exist. Inaccessible means it exists but the controller cannot read it.</dd>
             <dt>Delete</dt><dd>Removes the credential and destroys any stored secret. Profiles that use it are named in the confirmation and keep its name in their list, so edit them afterwards.</dd>
           </dl>
-          <p>Runners also receive a short-lived GitHub token as <code>GH_TOKEN</code> and <code>GITHUB_TOKEN</code>, so <code>gh</code> commands work without a login.</p>`)}
-        ${section('releases', 'Releases', `
-          <p>The Releases page compares what is registered with what each environment reports as running.</p>
-          <ul>
-            <li><strong>Registered release</strong> is the authoritative version recorded when the release workflow ran.</li>
-            <li><strong>Environment state</strong> is the version and health an environment reports. Without a connected Kubernetes or Argo CD provider, environment state is unknown and says so.</li>
-            <li><strong>Deploy</strong> starts the application's deploy workflow for a registered version and an environment. <strong>Promote</strong> deploys the version running in one environment to the next. <strong>Roll back</strong> deploys an earlier registered version to an environment; images are reused, nothing is rebuilt. <strong>Release from source</strong> starts the workflow that builds the source and registers a new version.</li>
-            <li>Each action shows the version, target, what is running there now, and whether it is available. When it is unavailable, it says why.</li>
-            <li>After you confirm, the deployment is <strong>dispatched</strong>. It becomes completed or failed only when the workflow reports back. Follow it under the application's Deployments section, and open Details for steps, log and any error.</li>
-          </ul>
-          <p>Which of these an application supports depends on its deploy workflow. See Applications.</p>`)}
+          <p>Stored secrets are encrypted with a key held on the host, not in the database. A database backup alone does not reveal them, and without the key they cannot be recovered.</p>`)}
+        ${section('versions', 'How versions are created', `
+          <p>A version is a permanent record that a specific commit of an application was built, with the images that were produced. Versions use <code>MAJOR.MINOR.PATCH</code>. They are created by the build, not by clicking in this console.</p>
+          <dl class="kv">
+            <dt>Who creates one</dt><dd>The application's release workflow, by calling the register endpoint with the administrator API token, or an administrator who uses Release from source, which dispatches that same workflow.</dd>
+            <dt>Required</dt><dd>The full commit sha. A version always belongs to one commit.</dd>
+            <dt>Number</dt><dd>The controller takes the highest existing version for the application and bumps it by the change type: <strong>MAJOR</strong> adds one to major and resets minor and patch, <strong>MINOR</strong> adds one to minor and resets patch, <strong>PATCH</strong> adds one to patch. Any other value is treated as PATCH. The first version of an application is 0.0.1, 0.1.0 or 1.0.0.</dd>
+            <dt>Explicit version</dt><dd>A workflow may supply its own <code>MAJOR.MINOR.PATCH</code> instead. A leading <code>v</code> is accepted and stored without it.</dd>
+            <dt>Concurrency</dt><dd>Registration for one application is serialised, so two simultaneous builds cannot receive the same number.</dd>
+            <dt>Immutable</dt><dd>A version cannot be re-registered for a different commit, and an image digest recorded for a version or service cannot be replaced. Either attempt is refused with a conflict. Registering the same commit again is harmless.</dd>
+            <dt>Artifacts</dt><dd>Each service's image and digest is attached to the version. Deploying and rolling back reuse these exact images; nothing is rebuilt.</dd>
+            <dt>Recorded</dt><dd>Source ref, commit, author, pull request, release summary, classification source and previous version, plus an audit entry.</dd>
+          </dl>
+          <pre class="log-data">${esc(DOC_REGISTER_EXAMPLE)}</pre>
+          <p class="muted small">Artifacts are attached afterwards with <code>POST /api/releases/&lt;application&gt;/versions/&lt;version&gt;/artifacts</code>, one call per service.</p>`)}
         ${section('applications', 'Applications', `
           <p>Open an application from ${jump('applications', 'Applications')}. Its page has five sections:</p>
           <dl class="kv">
@@ -1839,8 +1922,72 @@ views.docs = async () => {
             <dt>Deployments</dt><dd>Requests made from this console and the outcome the workflow reported.</dd>
             <dt>Configuration</dt><dd>Repositories, namespace, environments and the deploy workflow.</dd>
           </dl>
-          <p>The deploy workflow decides what an application can do: deploy an existing version, release from source, both, or neither if none is configured.</p>`)}
-        ${section('users', 'Users and roles', `
+          <p>What you set when you register or edit one:</p>
+          <dl class="kv">
+            <dt>Name and display name</dt><dd>The name is permanent and is what release workflows use in the API path.</dd>
+            <dt>Source repository</dt><dd>Where the code is built. The deploy workflow is dispatched here.</dd>
+            <dt>Deploy repository</dt><dd>The GitOps repository that declares what each environment runs.</dd>
+            <dt>Environments</dt><dd>The stages in promotion order, for example DEV, TST, UAT. Promote moves a version to the next one in this list.</dd>
+            <dt>Tenants</dt><dd>Customer overlays inside each environment. See Environments and tenants.</dd>
+            <dt>Namespace and credential</dt><dd>The Kubernetes namespace and the kubeconfig credential used to read live ingress hosts.</dd>
+            <dt>File pattern</dt><dd>Where an environment's file lives in the deploy repository. The default is <code>_env/{env}.yaml</code>, with <code>{env}</code> in lower case.</dd>
+            <dt>Deploy workflow, ref and inputs</dt><dd>The workflow file in the source repository, the branch or tag to dispatch on, and the inputs to send. Inputs are templates that may use <code>{environment}</code>, <code>{environment_lower}</code>, <code>{customer}</code>, <code>{target}</code>, <code>{version}</code>, <code>{version_tag}</code>, <code>{commit_sha}</code>, <code>{deployment_id}</code>, <code>{action}</code>, <code>{source_ref}</code>, <code>{service}</code> and <code>{change_type}</code>. Empty results are not sent.</dd>
+          </dl>
+          <p>The inputs decide what the application can do. Inputs that use <code>{version}</code> or <code>{version_tag}</code> mean the workflow deploys a registered version. Inputs that use <code>{source_ref}</code>, <code>{service}</code> or <code>{change_type}</code> mean it builds from source and registers a new one. Both together mean both. With no workflow, ref or inputs the application is tracked but nothing can be started from here, and each action says so.</p>`)}
+        ${section('environments', 'Environments and tenants', `
+          <p>An <strong>environment</strong> is a promotion stage such as DEV, TST or UAT. A <strong>tenant</strong> is a named customer or overlay that runs inside one environment, such as <code>dev</code>, <code>dev2</code>, <code>sandbox</code>, <code>qa</code>, <code>demo</code> or <code>edemo</code>. The same tenant name can be used in different environments.</p>
+          <dl class="kv">
+            <dt>Add tenants</dt><dd>Environments tab, Add tenant. Choose the environment and type one name or several separated by commas or spaces, for example <code>dev, dev2, dev3</code>. Names use letters, numbers, hyphens and underscores and are stored in lower case. Adding a name that exists is harmless.</dd>
+            <dt>Verify against the cluster</dt><dd>Optional. Validate in Cluster looks for the name among the cluster's ingress hosts and namespaces using the application's kubeconfig credential, so a typo is caught. It needs kubectl and a readable kubeconfig on the controller. Leave Enforce off to add names without a cluster check.</dd>
+            <dt>Remove a tenant</dt><dd>Stops tracking it in that environment. Nothing in the cluster or in Git is changed.</dd>
+            <dt>Deploy to a tenant</dt><dd>Choose the tenant in the Deploy dialog. The workflow receives it as <code>{customer}</code>, and <code>{target}</code> is the tenant, or the environment in lower case when none is chosen. After a deployment to one tenant the console offers to deploy the same version to the environment's other tenants.</dd>
+          </dl>
+          <h3>Where an environment's running version comes from</h3>
+          <ol class="doc-steps">
+            <li>The controller reads the environment's file from the deploy repository, for example <code>_env/dev.yaml</code>, on the repository's default branch. Results are cached for two minutes.</li>
+            <li>In that file's <code>services</code> section it takes the first long image tag (30 or more characters, a commit sha) from a main service, or any service, as the commit running there.</li>
+            <li>The lead environment, the first in the list, is the reference. Every other environment is compared to it by commit and labelled CURRENT, N BEHIND, DIVERGED or Comparison unavailable.</li>
+            <li>With a kubeconfig the controller also reads live ingress hosts for the namespace. Without one it states that health is not checked.</li>
+          </ol>
+          <p>If an environment shows <strong>No data reported</strong>, the file was not found or could not be read. The Releases page marks Kubernetes as Degraded and its tooltip gives the reason. The usual cause is that the GitHub App has no <strong>Contents: Read</strong> permission on the deploy repository; see Troubleshooting.</p>`)}
+        ${section('deployments', 'Deploy, promote and roll back', `
+          <p>All four actions work the same way: the controller records a deployment, then dispatches your deploy workflow with the inputs you configured. It does not change the cluster itself.</p>
+          <dl class="kv">
+            <dt>Deploy</dt><dd>Registered version to an environment, optionally a tenant.</dd>
+            <dt>Promote</dt><dd>The version running in one environment to the next in the list. Nothing is rebuilt.</dd>
+            <dt>Roll back</dt><dd>An earlier registered version to an environment. Its stored images are reused.</dd>
+            <dt>Release from source</dt><dd>Dispatches the workflow that builds the code, registers a new version and deploys it.</dd>
+          </dl>
+          <p>A deployment moves through these states:</p>
+          <ol class="doc-steps">
+            <li><strong>Created.</strong> Steps are listed, the dispatch is attempted. If it is blocked or GitHub rejects it, the deployment is <code>failed</code> at once and the reason is shown.</li>
+            <li><strong>Dispatched.</strong> GitHub accepted the workflow run. The controller does not know the outcome yet.</li>
+            <li><strong>Running.</strong> The workflow has called back with progress, a step name, a status and log lines.</li>
+            <li><strong>Completed or failed.</strong> Set only when the workflow reports it. A finished deployment cannot be changed.</li>
+          </ol>
+          <p>The workflow reports with <code>POST /api/releases/deployments/&lt;deployment_id&gt;/callback</code> using the administrator API token; the deployment id is passed to it through the <code>{deployment_id}</code> input. A deployment whose workflow never calls back stays <strong>dispatched</strong>, so a workflow that is meant to be tracked must call back at least once at the end. If it reports a version that is registered, it is linked to the deployment.</p>`)}
+        ${section('releases', 'The Releases page', `
+          <p>The Releases page compares what is registered with what each environment reports as running.</p>
+          <ul>
+            <li><strong>Registered release</strong> is the authoritative version recorded when the release workflow ran.</li>
+            <li><strong>Environment state</strong> is the version and health an environment reports. Without a connected provider, environment state is unknown and says so.</li>
+            <li><strong>Leading and behind</strong> compares each environment to the lead one by commit, so it says how many commits an environment is behind.</li>
+            <li><strong>Needs attention</strong> lists failed deployments, environments that diverged or are behind, and integrations that are degraded.</li>
+            <li>Each action shows the version, target, what is running there now, and whether it is available. When it is unavailable, it says why.</li>
+          </ul>
+          <p>Kubernetes, Argo CD and Kargo are optional. The page works without them and shows only what is known.</p>`)}
+        ${section('cleanup', 'Cleanup and storage', `
+          <p>${jump('cleanup', 'Cleanup')} separates four kinds of action. Automatic cleanup also runs on its own, so most of this happens without you.</p>
+          <dl class="kv">
+            <dt>Reaper, every 60 seconds</dt><dd>Removes runner containers that have exited, archives their logs and closes their executions, removes containers that are past the stale limit and not running a job, and deletes offline runner registrations that have no container. Registrations whose name contains <code>bootstrap</code> or <code>static</code> and runners the platform did not create are never touched.</dd>
+            <dt>Schedules</dt><dd>An administrator can add schedules that also remove containers older than an idle threshold whose runner GitHub reports as not busy. Both the idle threshold and the interval are between 60 and 86400 seconds. Each run is recorded in History.</dd>
+            <dt>Safe maintenance</dt><dd>Removes only stopped runner containers older than 30 minutes and dangling images.</dd>
+            <dt>Run sweep</dt><dd>Runs the idle clean now with a threshold you choose, then the reaper.</dd>
+            <dt>Terminate</dt><dd>Stops one running container. Use it for stuck runners only.</dd>
+            <dt>History</dt><dd>One entry per sweep, started by an administrator or by a schedule, with what it removed. It is read only.</dd>
+          </dl>
+          <p>Host storage turns to warning at 80 percent used and critical at 90 percent. Every action that removes something shows what will happen and asks for confirmation, and each is written to the Audit Trail.</p>`)}
+        ${section('users', 'Users, roles and sessions', `
           <p>Manage accounts under ${jump('users', 'Users')}.</p>
           <dl class="kv">
             <dt>Administrator</dt><dd>Changes configuration, credentials, users, releases and cleanup.</dd>
@@ -1853,24 +2000,30 @@ views.docs = async () => {
             <dt>Update password</dt><dd>The lock icon in the sidebar changes your own password and signs out your other sessions. Passwords you choose do not expire; only temporary passwords do.</dd>
             <dt>Disable</dt><dd>Blocks sign-in and signs the user out without deleting the account. The only active administrator cannot be disabled.</dd>
             <dt>Delete</dt><dd>Removes the account. Its Audit Trail entries are kept.</dd>
+            <dt>Sessions</dt><dd>A sign-in lasts one hour. The session lives in a cookie that scripts cannot read and that is sent only to this site.</dd>
+            <dt>Repeated failures</dt><dd>Too many failed sign-ins for an account or from an address make further attempts wait. The message says how long.</dd>
           </dl>
           <p>The Audit Trail is visible to Auditors and Administrators. Select an event to see its details. Sensitive values are redacted.</p>`)}
-        ${section('cleanup', 'Cleanup', `
-          <p>${jump('cleanup', 'Cleanup')} separates four kinds of action.</p>
+        ${section('security', 'Security and data handling', `
           <dl class="kv">
-            <dt>Safe maintenance</dt><dd>Removes only finished containers, stopped containers and dangling images.</dd>
-            <dt>Stale or orphaned containers</dt><dd>Runner containers that are not running. Removing them loses nothing that is still in use.</dd>
-            <dt>Running containers</dt><dd>Terminating one stops its job. Use it for stuck runners only.</dd>
-            <dt>History</dt><dd>One entry per sweep, started by an administrator or by a schedule, with how many containers and registrations it removed. It is read only.</dd>
-          </dl>
-          <p>Every action that removes something shows what will happen and asks for confirmation.</p>`)}
+            <dt>Credentials at rest</dt><dd>Encrypted with AES-256-GCM using a key kept on the host.</dd>
+            <dt>Sessions</dt><dd>Only a hash of the session token is stored. State-changing requests must carry the console's request header, which blocks cross-site requests.</dd>
+            <dt>Secrets in output</dt><dd>The audit trail and logs redact tokens, passwords and keys before they are stored or shown.</dd>
+            <dt>Runner isolation</dt><dd>One container per job, with resource limits, removed afterwards. The Docker socket is mounted only when a profile asks for it.</dd>
+            <dt>API token</dt><dd>The administrator API token used by release workflows has full administrator rights. Keep it in your workflow secrets and rotate it if it leaks.</dd>
+            <dt>Outbound only</dt><dd>GitHub never connects to the controller. Only the console needs to be reachable, and only by your users.</dd>
+          </dl>`)}
         ${section('troubleshooting', 'Troubleshooting', `
           <dl class="kv">
-            <dt>A job stays queued</dt><dd>Check that provisioning is active, capacity is available, and the job's <code>runs-on</code> tag belongs to an active profile.</dd>
+            <dt>A job stays queued</dt><dd>Check that provisioning is active, capacity is available, and the job's <code>runs-on</code> tag belongs to an active profile. Jobs that match no profile leave no execution; the reason is written to the controller log as <code>start_runner_rejected</code>.</dd>
             <dt>A job cannot authenticate</dt><dd>Check that the credential is associated with the profile, and that a host path credential passes Validate.</dd>
-            <dt>Environment state is unknown</dt><dd>No Kubernetes or Argo CD provider is connected. Registered versions are still accurate.</dd>
+            <dt>Execution failed with missing_required_credentials</dt><dd>A credential the profile requires is not stored or its host path is not readable. Validate it, or make it optional.</dd>
+            <dt>Execution failed with runner_exit_code</dt><dd>The runner process exited with that code. Open the execution's container log.</dd>
+            <dt>Environment state is unknown or No data reported</dt><dd>The controller could not read the environment's file. The Kubernetes chip on the Releases page explains why. If it says <strong>Resource not accessible by integration</strong>, open the GitHub App's settings, grant <strong>Repository permissions, Contents: Read-only</strong>, and accept the new permission on the installation under the organization's Installed GitHub Apps. Also confirm the app is installed on the deploy repository. Values refresh within two minutes.</dd>
+            <dt>An environment is missing from the Environments tab</dt><dd>Environments are listed by the application, in Configuration. Add or reorder them there. Tenant names are added under each environment.</dd>
             <dt>Deploy is unavailable</dt><dd>The application's deploy workflow is not configured, or it cannot deploy a registered version. The action card says which.</dd>
-            <dt>Deployment stays dispatched</dt><dd>The workflow has started but has not reported back. Open its details to see the last step and log.</dd>
+            <dt>Deployment stays dispatched</dt><dd>The workflow has started but has not reported back. Open its details to see the last step and log, and check that the workflow calls the callback.</dd>
+            <dt>GitHub rejected the dispatch</dt><dd>The workflow file does not exist on that ref, it has no <code>workflow_dispatch</code> trigger, an input name does not match, or the GitHub App lacks Actions write permission.</dd>
             <dt>GitHub App or Docker unavailable</dt><dd>The Dashboard lists the failing service. Fix it on the host, then refresh.</dd>
             <dt>"Current password is incorrect"</dt><dd>Update password needs your current password. Nothing was changed.</dd>
             <dt>Reset says no email was sent</dt><dd>The reset happened but the temporary password could not be delivered. Configure email, then reset again.</dd>
@@ -1880,10 +2033,17 @@ views.docs = async () => {
             <dt>Statuses</dt><dd>Healthy and completed are good. Dispatched and in progress are still working. Failed needs action. Unknown means the state was not reported.</dd>
             <dt>Actions</dt><dd>Add creates something. Edit changes it. Replace swaps a secret or its source. Validate checks it works. Delete removes it. Details opens the record.</dd>
             <dt>Pause provisioning</dt><dd>Dashboard. New runners stop starting and jobs stay queued. Running runners continue. Resume undoes it.</dd>
-            <dt>Run sweep, Clean storage</dt><dd>Cleanup. Removes finished or stopped containers and dangling images. A confirmation lists what is and is not touched.</dd>
-            <dt>Terminate</dt><dd>Cleanup. Stops and removes one container. A job running in it fails.</dd>
             <dt>Keyboard</dt><dd>Ctrl K opens search. Escape closes the open dialog or drawer.</dd>
-          </dl>`)}
+          </dl>
+          <table class="data-table"><thead><tr><th>Setting</th><th>Default</th><th>Effect</th></tr></thead><tbody>
+            <tr><td><code>CONTROLLER_POLL_INTERVAL_SECONDS</code></td><td>5</td><td>How often queued jobs are looked for.</td></tr>
+            <tr><td><code>CONTROLLER_POLL_ENABLED</code></td><td>true</td><td>Turns job discovery on or off.</td></tr>
+            <tr><td><code>MAX_RUNNERS_TOTAL</code></td><td>10</td><td>Total runner ceiling before it is changed in the console.</td></tr>
+            <tr><td><code>RUNNER_STALE_SECONDS</code></td><td>600</td><td>Age after which a runner that is not running a job is removed.</td></tr>
+            <tr><td><code>CLEANUP_INTERVAL_SECONDS</code></td><td>60</td><td>How often the reaper runs.</td></tr>
+            <tr><td><code>RELEASE_ENVIRONMENTS</code></td><td>none</td><td>Fallback environment list when an application has none.</td></tr>
+            <tr><td><code>K8S_ENABLED</code></td><td>false</td><td>Reads release state from Git and, with a kubeconfig, the cluster.</td></tr>
+          </tbody></table>`)}
       </div>
     </div>
   `;
@@ -3850,7 +4010,7 @@ document.addEventListener('click', async (event) => {
 
   // Validate Customer in Live Cluster
   if (clicked.id === 'btn-validate-customer') {
-    const custName = $('#add-cust-name') ? $('#add-cust-name').value.trim() : '';
+    const custName = $('#add-cust-name') ? $('#add-cust-name').value.split(/[\s,]+/).filter(Boolean)[0] || '' : '';
     const env = $('#add-cust-env') ? $('#add-cust-env').value : '';
     const appName = $('#add-cust-app-name').value;
     const kubeconfig = $('#add-cust-kubeconfig').value.trim();
@@ -4423,7 +4583,7 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
 
     const app_name = $('#add-cust-app-name').value;
     const environment = $('#add-cust-env').value;
-    const customer = $('#add-cust-name').value.trim();
+    const customers = [...new Set($('#add-cust-name').value.split(/[\s,]+/).map((c) => c.trim().toLowerCase()).filter(Boolean))];
     const requireValidation = $('#add-cust-require-validation').checked;
     const kubeconfig = $('#add-cust-kubeconfig').value.trim();
     const namespace = $('#add-cust-ns').value.trim();
@@ -4433,31 +4593,37 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
       msg.textContent = 'Choose an application and one of its environments first.';
       return;
     }
+    if (!customers.length) {
+      msg.className = 'msg err';
+      msg.textContent = 'Enter at least one tenant name.';
+      return;
+    }
 
     try {
-      if (requireValidation) {
-        msg.textContent = 'Validating against live cluster via kubectl & OCI profile…';
-        const valRes = await api(`/api/release-applications/${encodeURIComponent(app_name)}/customers/validate`, {
-          method: 'POST',
-          body: JSON.stringify({
-            customer_name: customer,
-            environment: environment,
-            kubeconfig: kubeconfig,
-            namespace: namespace,
-            oci_profile: oci_profile,
-          }),
-        });
-        if (!valRes.valid) {
-          throw new Error(valRes.message || 'Live cluster validation failed. Ingress or namespace not found.');
+      for (const customer of customers) {
+        if (requireValidation) {
+          msg.textContent = `Validating ${customer} against the live cluster…`;
+          const valRes = await api(`/api/release-applications/${encodeURIComponent(app_name)}/customers/validate`, {
+            method: 'POST',
+            body: JSON.stringify({
+              customer_name: customer,
+              environment: environment,
+              kubeconfig: kubeconfig,
+              namespace: namespace,
+              oci_profile: oci_profile,
+            }),
+          });
+          if (!valRes.valid) {
+            throw new Error(`${customer}: ${valRes.message || 'Live cluster validation failed. Ingress or namespace not found.'}`);
+          }
         }
+        await api(`/api/release-applications/${encodeURIComponent(app_name)}/customers`, {
+          method: 'POST',
+          body: JSON.stringify({ environment, customer }),
+        });
       }
-
-      await api(`/api/release-applications/${encodeURIComponent(app_name)}/customers`, {
-        method: 'POST',
-        body: JSON.stringify({ environment, customer }),
-      });
       msg.className = 'msg ok';
-      msg.textContent = `Customer tenant "${customer}" ${!$('#add-cust-require-validation').checked ? 'added' : 'verified in the cluster and added'} to ${environment}.`;
+      msg.textContent = `${customers.length === 1 ? `Tenant "${customers[0]}"` : `${customers.length} tenants (${customers.join(', ')})`} ${requireValidation ? 'verified in the cluster and ' : ''}added to ${environment}.`;
       const returnView = $('#add-customer-modal')?.dataset?.returnView || 'applications';
       setTimeout(() => {
         $('#add-customer-modal').hidden = true;

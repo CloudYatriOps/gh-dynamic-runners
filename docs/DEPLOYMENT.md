@@ -77,9 +77,11 @@ These are the minimum permissions for the endpoints the controller calls. They a
 |---|---|---|---|
 | Organization | **Self-hosted runners** | Read and write | `GET /orgs/{org}/actions/runner-groups` (read) to validate the runner group; `POST /orgs/{org}/actions/runners/generate-jitconfig` (write) to register each runner; `GET /orgs/{org}/actions/runners` (read) to see which runners are busy before cleanup; `DELETE /orgs/{org}/actions/runners/{id}` (write) to remove registrations whose container is gone. |
 | Repository | **Actions** | Read-only | `GET /repos/{owner}/{repo}/actions/runs` and `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` to find queued jobs. |
+| Repository | **Contents** | Read-only | Only for Release management. `GET /repos/{owner}/{repo}/contents/_env/{env}.yaml` reads which version each environment declares in the deploy repository, and `GET /repos/{owner}/{repo}/commits` and `.../compare` describe the commits. Without it every environment shows "No data reported" and the Releases page marks Kubernetes as Degraded with the reason. Skip it if you do not use the Releases pages. |
+| Repository | **Actions** | Read and write | Only to start deployments: `POST /repos/{owner}/{repo}/actions/workflows/{file}/dispatches` on the application's source repository. Read-only is enough for runners alone. |
 | Repository | **Metadata** | Read-only | Set automatically; needed for `GET /installation/repositories` and `GET /orgs/{org}/repos`, which list the repositories the installation can see. |
 
-No other permission is required. Do not grant **Administration** or **Contents**.
+No other permission is required. Do not grant **Administration**. After changing a permission, the organization owner must accept the update under Settings, GitHub Apps, the app's installation, or the old permissions stay in force. The App must also be installed on every deploy repository it should read.
 
 The App must be installed on an **organization**, because runner registration (`/orgs/{org}/actions/runners/...`) is an organization endpoint. Personal accounts have no runner groups.
 

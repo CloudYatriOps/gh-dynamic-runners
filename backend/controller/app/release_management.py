@@ -431,6 +431,19 @@ class KubernetesReleaseProvider:
         return self._config.k8s_enabled and (self._resolve_kubeconfig() is not None or bool(self._config.deploy_repo))
 
     def get_integration_status(self) -> IntegrationStatus:
+        status = self._kube_status()
+        if self._gitops_errors and status.state != IntegrationState.NOT_CONFIGURED.value:
+            problems = "; ".join(f"{repo}: {why}" for repo, why in sorted(self._gitops_errors.items()))
+            hint = " Grant the GitHub App Repository > Contents: Read on that repository and accept the permission update on the installation." if "403" in problems else ""
+            status = IntegrationStatus(
+                name=status.name,
+                state=IntegrationState.DEGRADED.value,
+                message=f"Environment versions cannot be read from the deploy repository ({problems}).{hint} {status.message}",
+                url=status.url,
+            )
+        return status
+
+    def _kube_status(self) -> IntegrationStatus:
         if not self._config.k8s_enabled:
             return IntegrationStatus(
                 name="kubernetes",
@@ -500,6 +513,7 @@ class KubernetesReleaseProvider:
         return headers
 
     _gitops_tags_cache: Dict[str, Tuple[float, Any]] = {}
+    _gitops_errors: Dict[str, str] = {}
     _commit_info_cache: Dict[str, Tuple[float, Any]] = {}
     _compare_cache: Dict[str, Tuple[float, Any]] = {}
     _deploy_commits_cache: Dict[str, Tuple[float, Any]] = {}
@@ -542,7 +556,17 @@ class KubernetesReleaseProvider:
                     raw = base64.b64decode(content_b64).decode("utf-8")
                     parsed = yaml.safe_load(raw) or {}
                     self._gitops_tags_cache[cache_key] = (now_ts, parsed)
+                    self._gitops_errors.pop(target_repo, None)
                     return parsed
+            elif resp.status_code != 404:
+                try:
+                    reason = resp.json().get("message", "")
+                except ValueError:
+                    reason = ""
+                self._gitops_errors[target_repo] = f"HTTP {resp.status_code} reading {file_subpath}: {reason}".strip()
+                logger.warning("GitOps read failed for %s: %s", target_repo, self._gitops_errors[target_repo])
+            else:
+                self._gitops_errors[target_repo] = f"{file_subpath} was not found on the default branch"
         except Exception as exc:
             logger.warning("Failed fetching gitops file for %s in %s: %s", env_name, target_repo, exc)
         return {}

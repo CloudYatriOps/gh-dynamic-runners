@@ -544,3 +544,22 @@ def test_provider_invents_no_application_when_none_is_registered_or_configured(m
     with patch.dict(os.environ, {"K8S_ENABLED": "true", "KUBECONFIG": "", "RELEASE_APP": "", "RELEASE_DEPLOY_REPO": "acme/deploy"}, clear=False):
         overview = KubernetesReleaseProvider(ReleaseConfig.from_env()).get_overview()
     assert overview is None or overview.applications == []
+
+
+def test_unreadable_deploy_repo_degrades_the_integration_with_the_reason():
+    class Denied:
+        status_code = 403
+
+        def json(self):
+            return {"message": "Resource not accessible by integration"}
+
+    env = {"K8S_ENABLED": "true", "RELEASE_DEPLOY_REPO": "acme/deploy-denied"}
+    with patch.dict(os.environ, env, clear=False):
+        provider = KubernetesReleaseProvider(ReleaseConfig.from_env())
+        with patch("app.release_management.requests.get", return_value=Denied()):
+            assert provider._fetch_gitops_env_tags("dev", deploy_repo="acme/deploy-denied") == {}
+        status = provider.get_integration_status()
+        assert status.state == IntegrationState.DEGRADED.value
+        assert "Resource not accessible by integration" in status.message
+        assert "Contents: Read" in status.message
+        KubernetesReleaseProvider._gitops_errors.clear()

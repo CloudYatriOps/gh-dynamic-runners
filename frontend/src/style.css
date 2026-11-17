@@ -2954,9 +2954,8 @@ em, .serif { font-family: var(--font-serif); font-style: italic; font-weight: 40
 .brand-name em { color: var(--craft-pink); }
 .brand-subtitle { text-transform: uppercase; font-size: 0.62rem; letter-spacing: 0.16em; color: var(--sidebar-text); }
 
-#tabs { counter-reset: nav; padding: 1.25rem 0; gap: 0; }
+#tabs { padding: 1.25rem 0; gap: 0; }
 #tabs button {
-  counter-increment: nav;
   border: 0;
   border-radius: 0;
   padding: 0.78rem 1.5rem;
@@ -2968,19 +2967,9 @@ em, .serif { font-family: var(--font-serif); font-style: italic; font-weight: 40
   gap: 0.9rem;
   transition: color 0.4s var(--expo-ease), background-color 0.4s var(--expo-ease), padding-left 0.4s var(--expo-ease);
 }
-#tabs button::before {
-  content: counter(nav, decimal-leading-zero);
-  font-family: var(--mono);
-  font-size: 0.66rem;
-  letter-spacing: 0;
-  color: #646464;
-  min-width: 1.3rem;
-  transition: color 0.4s var(--expo-ease);
-}
 #tabs button .nav-icon { display: none; }
 #tabs button:hover { color: var(--sidebar-text-active); padding-left: 1.85rem; background: transparent; }
 #tabs button.active { background: var(--sidebar-surface); color: var(--sidebar-text-active); border: 0; }
-#tabs button.active::before { color: var(--craft-pink); }
 #tabs button.active::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--craft-pink); }
 
 .sidebar-foot { border-top: 1px solid var(--sidebar-border); }
@@ -3128,7 +3117,6 @@ table tbody tr:hover td { background: var(--surface-hover); }
   .login-aside h1 { font-size: clamp(2.4rem, 11vw, 3.6rem); }
   .page-head, #main { padding-left: 1.25rem; padding-right: 1.25rem; }
   .topbar { padding: 0.7rem 1.25rem; }
-  #tabs button::before { display: none; }
   #tabs button .nav-icon { display: inline-flex; }
   #tabs button { letter-spacing: 0.06em; }
 }
