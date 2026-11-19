@@ -489,13 +489,13 @@ class KubernetesReleaseProvider:
 
     def _github_headers(self) -> Dict[str, str]:
         """Obtain GitHub API headers using repo-capable token or GitHub App credentials."""
+        try:
+            from app import github_client
+            return github_client.gh_headers()
+        except Exception:
+            pass
+
         token = os.getenv("GH_TOKEN", "") or os.getenv("GITHUB_TOKEN", "")
-        if not token:
-            try:
-                from app import github_client
-                return github_client.gh_headers()
-            except Exception:
-                pass
 
         if not token:
             import shutil

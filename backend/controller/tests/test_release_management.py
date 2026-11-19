@@ -563,3 +563,15 @@ def test_unreadable_deploy_repo_degrades_the_integration_with_the_reason():
         assert "Resource not accessible by integration" in status.message
         assert "Contents: Read" in status.message
         KubernetesReleaseProvider._gitops_errors.clear()
+
+
+def test_release_reads_use_the_app_token_before_a_stale_environment_token():
+    from app import github_client
+
+    provider = KubernetesReleaseProvider(ReleaseConfig.from_env())
+    with patch.dict(os.environ, {"GH_TOKEN": "stale-personal-token"}, clear=False), \
+         patch.object(github_client, "gh_headers", return_value={"Authorization": "Bearer app-token"}):
+        assert provider._github_headers()["Authorization"] == "Bearer app-token"
+    with patch.dict(os.environ, {"GH_TOKEN": "fallback-token"}, clear=False), \
+         patch.object(github_client, "gh_headers", side_effect=RuntimeError("no app")):
+        assert provider._github_headers()["Authorization"] == "Bearer fallback-token"
