@@ -12,6 +12,7 @@ from flask import Flask
 from prometheus_client import start_http_server
 
 from app import database
+from app.activity import bp as activity_bp
 from app.api import bp as api_bp
 from app.platform_config import ConfigError, env_bool, logger, platform, settings
 from app.poller import poller
@@ -22,6 +23,7 @@ from app.runners import reaper, stop_event
 def create_app() -> Flask:
     app = Flask(__name__)
     app.register_blueprint(api_bp)
+    app.register_blueprint(activity_bp)
 
     # Fail fast on genuinely fatal misconfiguration (no org,
     # unparseable runner config). Everything optional is checked lazily.

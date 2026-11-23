@@ -1746,6 +1746,7 @@ const DOC_SECTIONS = [
   ['credentials', 'Credentials'],
   ['versions', 'How versions are created'],
   ['applications', 'Applications'],
+  ['activity', 'Activity'],
   ['environments', 'Environments and tenants'],
   ['deployments', 'Deploy, promote and roll back'],
   ['releases', 'The Releases page'],
@@ -1934,6 +1935,15 @@ views.docs = async () => {
             <dt>Deploy workflow, ref and inputs</dt><dd>The workflow file in the source repository, the branch or tag to dispatch on, and the inputs to send. Inputs are templates that may use <code>{environment}</code>, <code>{environment_lower}</code>, <code>{customer}</code>, <code>{target}</code>, <code>{version}</code>, <code>{version_tag}</code>, <code>{commit_sha}</code>, <code>{deployment_id}</code>, <code>{action}</code>, <code>{source_ref}</code>, <code>{service}</code> and <code>{change_type}</code>. Empty results are not sent.</dd>
           </dl>
           <p>The inputs decide what the application can do. Inputs that use <code>{version}</code> or <code>{version_tag}</code> mean the workflow deploys a registered version. Inputs that use <code>{source_ref}</code>, <code>{service}</code> or <code>{change_type}</code> mean it builds from source and registers a new one. Both together mean both. With no workflow, ref or inputs the application is tracked but nothing can be started from here, and each action says so.</p>`)}
+        ${section('activity', 'Activity', `
+          <p>Activity shows what is happening in your repositories without leaving the console. It reads GitHub live through the GitHub App, keeps nothing of its own, and caches each answer for 60 seconds.</p>
+          <dl class="kv">
+            <dt>Repository</dt><dd>Every repository the App is installed on, most recently pushed first. Only repositories of the configured organization are shown.</dd>
+            <dt>Commits</dt><dd>Newest first for the default branch, or the branch you type. Each commit shows its short sha, its first line, the author and the time. A conventional prefix such as <code>feat</code> or <code>fix</code> is shown as a tag, <code>!</code> or a BREAKING CHANGE note as Breaking, a title that starts with Revert as Revert, and commits with two parents as Merge.</dd>
+            <dt>Pull requests</dt><dd>Open, closed or all, most recently updated first, with state (open, merged or closed), draft flag, labels, author and branches.</dd>
+            <dt>Workflow runs</dt><dd>The latest runs with workflow, branch, commit, result, who started them and when.</dd>
+          </dl>
+          <p>Each App permission it needs is read-only: Contents for commits, Pull requests for pull requests and Actions for workflow runs. If one is missing the tab says which, and the fix is the same as for release data: grant it on the App and accept the update on the installation.</p>`)}
         ${section('environments', 'Environments and tenants', `
           <p>An <strong>environment</strong> is a promotion stage such as DEV, TST or UAT. A <strong>tenant</strong> is a named customer or overlay that runs inside one environment, such as <code>dev</code>, <code>dev2</code>, <code>sandbox</code>, <code>qa</code>, <code>demo</code> or <code>edemo</code>. The same tenant name can be used in different environments.</p>
           <dl class="kv">
@@ -2049,6 +2059,86 @@ views.docs = async () => {
   `;
 };
 
+const activityView = { repos: null, repo: '', tab: 'commits', branch: '', state: 'all', data: null, error: '' };
+const ACTIVITY_TABS = [['commits', 'Commits'], ['pulls', 'Pull requests'], ['runs', 'Workflow runs']];
+
+async function loadActivity() {
+  const v = activityView;
+  v.error = '';
+  v.data = null;
+  if (!v.repos) v.repos = (await api('/api/activity/repos')).repositories || [];
+  if (!v.repo && v.repos.length) v.repo = v.repos[0].full_name;
+  if (!v.repo) return;
+  const [owner, name] = v.repo.split('/');
+  const params = new URLSearchParams({ per_page: '50' });
+  if (v.tab === 'commits' && v.branch) params.set('branch', v.branch);
+  if (v.tab === 'pulls') params.set('state', v.state);
+  try {
+    v.data = await api(`/api/activity/${v.tab}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}?${params}`);
+  } catch (err) {
+    v.error = err.message;
+  }
+}
+
+function activityLink(url, label) {
+  return url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : esc(label);
+}
+
+function renderActivityResults() {
+  const v = activityView;
+  if (!v.repos || !v.repos.length) return emptyState('No repositories', 'The GitHub App is not installed on any repository.');
+  if (v.error) return `<div class="msg err">${esc(v.error)}</div>`;
+  const data = v.data || {};
+  if (v.tab === 'commits') {
+    return table([
+      { label: 'Commit', key: 'short', render: (c) => `<span class="mono">${activityLink(c.url, c.short)}</span>` },
+      { label: 'Change', key: 'title', cls: 'col-summary', render: (c) => `<strong>${esc(c.title)}</strong> ${c.type !== 'other' ? `<span class="tag-pill">${esc(c.type)}</span>` : ''}${c.breaking ? ' <span class="pill pill-err">Breaking</span>' : ''}${c.revert ? ' <span class="pill pill-warn">Revert</span>' : ''}${c.merge ? ' <span class="pill pill-unknown">Merge</span>' : ''}` },
+      { label: 'Author', key: 'author', render: (c) => esc(c.author || '—') },
+      { label: 'When', key: 'date', render: (c) => `<span class="nowrap">${when(c.date)}</span>` },
+    ], data.commits || [], null, (c) => c.sha, emptyState('No commits', 'This branch has no commits to show.'));
+  }
+  if (v.tab === 'pulls') {
+    const tone = { open: 'pill-ok', merged: 'pill-unknown', closed: 'pill-err' };
+    return table([
+      { label: '#', key: 'number', render: (p) => `<span class="mono">${activityLink(p.url, `#${p.number}`)}</span>` },
+      { label: 'Title', key: 'title', cls: 'col-summary', render: (p) => `<strong>${esc(p.title)}</strong>${p.draft ? ' <span class="tag-pill">draft</span>' : ''}${(p.labels || []).map((l) => ` <span class="tag-pill">${esc(l)}</span>`).join('')}` },
+      { label: 'State', key: 'state', render: (p) => `<span class="pill ${tone[p.state] || 'pill-unknown'}">${esc(humanize(p.state))}</span>` },
+      { label: 'Author', key: 'author', render: (p) => esc(p.author || '—') },
+      { label: 'Branch', key: 'head', render: (p) => `<span class="mono">${esc(p.head)} → ${esc(p.base)}</span>` },
+      { label: 'Updated', key: 'updated_at', render: (p) => `<span class="nowrap">${when(p.updated_at)}</span>` },
+    ], data.pulls || [], null, (p) => String(p.number), emptyState('No pull requests', 'Nothing matches this filter.'));
+  }
+  const outcome = (r) => (r.status !== 'completed' ? humanize(r.status) : (r.conclusion === 'success' ? 'succeeded' : (r.conclusion === 'failure' ? 'failed' : humanize(r.conclusion || 'unknown'))));
+  return table([
+    { label: 'Workflow', key: 'name', render: (r) => `<strong>${activityLink(r.url, r.name || 'Workflow')}</strong><div class="config-sub">${esc(r.title)}</div>` },
+    { label: 'Branch', key: 'branch', render: (r) => `<span class="mono">${esc(r.branch)}</span>` },
+    { label: 'Commit', key: 'sha', render: (r) => `<span class="mono">${esc(r.sha)}</span>` },
+    { label: 'Result', key: 'conclusion', render: (r) => pill(outcome(r)) },
+    { label: 'By', key: 'actor', render: (r) => esc(r.actor || '—') },
+    { label: 'When', key: 'created_at', render: (r) => `<span class="nowrap">${when(r.created_at)}</span>` },
+  ], data.runs || [], null, (r) => String(r.id), emptyState('No workflow runs', 'This repository has not run a workflow.'));
+}
+
+views.activity = async () => {
+  await loadActivity();
+  const v = activityView;
+  return `
+    <div class="table-toolbar">
+      <label class="apps-select"><span>Repository</span>
+        <select id="activity-repo-select">
+          ${(v.repos || []).map((r) => `<option value="${esc(r.full_name)}" ${v.repo === r.full_name ? 'selected' : ''}>${esc(r.name)}${r.private ? '' : ' (public)'}</option>`).join('')}
+        </select>
+      </label>
+      ${v.tab === 'commits' ? `<label class="apps-select"><span>Branch</span><input id="activity-branch" placeholder="Default branch" value="${esc(v.branch)}" autocomplete="off"></label>` : ''}
+      ${v.tab === 'pulls' ? `<label class="apps-select"><span>State</span><select id="activity-pr-state">${[['all', 'All'], ['open', 'Open'], ['closed', 'Closed']].map(([k, l]) => `<option value="${k}" ${v.state === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
+    </div>
+    <div class="subnav-tabs" role="group" aria-label="Activity sections">
+      ${ACTIVITY_TABS.map(([k, l]) => `<button type="button" class="${v.tab === k ? 'active' : ''}" aria-pressed="${v.tab === k}" data-activity-tab="${k}">${l}</button>`).join('')}
+    </div>
+    <div id="activity-results">${renderActivityResults()}</div>
+  `;
+};
+
 // --- Page Renderer & Headers ---------------------------------------------
 
 const PAGE_META = {
@@ -2056,6 +2146,7 @@ const PAGE_META = {
   runners: { title: 'Runners', desc: 'Single-use runner containers currently on this host.' },
   executions: { title: 'Executions', desc: 'Every job the platform matched to a runner, with its outcome and logs.' },
   releases: { title: 'Releases', desc: 'Registered versions compared with what each environment is running.' },
+  activity: { title: 'Activity', desc: 'Commits, pull requests and workflow runs for every repository the platform can see.' },
   applications: { title: 'Applications', desc: 'Every registered application, its current release and where it is deployed.' },
   config: { title: 'Configuration', desc: 'How jobs are routed, which runners they get, and what those runners can access.' },
   users: { title: 'Users', desc: 'Who can sign in and what they are allowed to do.' },
@@ -3426,6 +3517,12 @@ document.addEventListener('click', async (event) => {
     await render('applications');
     return;
   }
+  const activityTab = event.target.closest('[data-activity-tab]');
+  if (activityTab) {
+    activityView.tab = activityTab.dataset.activityTab;
+    render('activity', { silent: true });
+    return;
+  }
   const appTab = event.target.closest('[data-app-tab]');
   if (appTab) {
     appsView.tab = appTab.dataset.appTab;
@@ -4167,6 +4264,13 @@ document.addEventListener('input', (event) => {
 
 // Change event handlers
 document.addEventListener('change', (event) => {
+  const activityKey = { 'activity-repo-select': 'repo', 'activity-branch': 'branch', 'activity-pr-state': 'state' }[event.target.id];
+  if (activityKey) {
+    activityView[activityKey] = event.target.value.trim();
+    if (activityKey === 'repo') activityView.branch = '';
+    render('activity', { silent: true });
+    return;
+  }
   if (event.target.id === 'audit-result-select') {
     auditView.result = event.target.value;
     refreshAuditResults();
@@ -4730,6 +4834,7 @@ async function buildCommandPaletteIndex() {
     { title: 'Configuration: Groups and capacity', desc: 'Runner group limits', category: 'Navigation', action: () => { configActiveTab = 'groups'; render('config'); } },
     { title: 'Users', desc: 'Accounts and roles', category: 'Navigation', role: 'admin', action: () => render('users') },
     { title: 'Cleanup', desc: 'Remove finished runner containers and reclaim disk space', category: 'Navigation', action: () => render('cleanup') },
+    { title: 'Activity', desc: 'Commits, pull requests and workflow runs', category: 'Navigation', action: () => render('activity') },
     { title: 'Audit Trail', desc: 'Who changed what, and when', category: 'Navigation', role: 'audit', action: () => render('audit') },
     { title: 'Documentation', desc: 'Operator guide for every page', category: 'Navigation', action: () => render('docs') },
 
