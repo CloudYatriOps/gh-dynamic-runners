@@ -432,6 +432,10 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
     if profile.app_token:
         environment["GH_TOKEN"] = environment["GITHUB_TOKEN"] = api_token()
 
+    docker_cred = mounts.get("docker")
+    if (docker_cred is not None or profile.docker_socket) and "DOCKER_CONFIG" not in environment:
+        environment["DOCKER_CONFIG"] = "/tmp/.docker-runner"
+
     database.record_execution(
         execution_id=execution_id, delivery_id=delivery, repository=repository,
         workflow_name=workflow_name, job_name=job_name,
@@ -499,6 +503,30 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
             )
             if stored:
                 container.put_archive("/", credential_archive(stored))
+            if environment.get("DOCKER_CONFIG") == "/tmp/.docker-runner":
+                docker_cfg_bytes = b"{}\n"
+                if docker_cred is not None and docker_cred.source:
+                    host_cfg = Path(docker_cred.source) / "config.json"
+                    try:
+                        if host_cfg.is_file():
+                            docker_cfg_bytes = host_cfg.read_bytes()
+                    except OSError:
+                        pass
+                buf = io.BytesIO()
+                with tarfile.open(fileobj=buf, mode="w") as archive:
+                    dir_info = tarfile.TarInfo("tmp/.docker-runner")
+                    dir_info.type = tarfile.DIRTYPE
+                    dir_info.mode = 0o700
+                    dir_info.uid = dir_info.gid = RUNNER_UID
+                    dir_info.mtime = int(time.time())
+                    archive.addfile(dir_info)
+                    cfg_info = tarfile.TarInfo("tmp/.docker-runner/config.json")
+                    cfg_info.size = len(docker_cfg_bytes)
+                    cfg_info.mode = 0o600
+                    cfg_info.uid = cfg_info.gid = RUNNER_UID
+                    cfg_info.mtime = int(time.time())
+                    archive.addfile(cfg_info, io.BytesIO(docker_cfg_bytes))
+                container.put_archive("/", buf.getvalue())
             container.start()
     except Exception as exc:
         database.update_execution(
