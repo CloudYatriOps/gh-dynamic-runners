@@ -459,6 +459,19 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
     except Exception:
         pass
 
+    extra_groups = []
+    if docker_sock:
+        extra_groups.append(str(os.stat(docker_sock).st_gid))
+    for host_path in volumes:
+        if host_path == docker_sock:
+            continue
+        try:
+            gid = str(os.stat(host_path).st_gid)
+            if gid not in extra_groups:
+                extra_groups.append(gid)
+        except OSError:
+            pass
+
     try:
         with START_TIME.labels(group=group.name).time():
             container = client_().containers.create(
@@ -482,7 +495,7 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
                 # and SETUID/SETGID capabilities must be retained.
                 security_opt=["no-new-privileges:false"],
                 read_only=False,
-                group_add=[str(os.stat(docker_sock).st_gid)] if docker_sock else None,
+                group_add=extra_groups or None,
             )
             if stored:
                 container.put_archive("/", credential_archive(stored))

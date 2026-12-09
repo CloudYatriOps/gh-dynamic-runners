@@ -38,5 +38,12 @@ if [ -d /home/runner/.aws ]; then
   echo "AWS_CONFIG_FILE=/home/runner/.aws/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
   echo "AWS_SHARED_CREDENTIALS_FILE=/home/runner/.aws/credentials" >> /home/runner/actions-runner/.env 2>/dev/null || true
 fi
+if [ -d /home/runner/.docker ] && { [ ! -w /home/runner/.docker ] || { [ -d /home/runner/.docker/buildx/activity ] && [ ! -w /home/runner/.docker/buildx/activity ]; }; }; then
+  mkdir -p /tmp/.docker-runner
+  if [ -r /home/runner/.docker/config.json ]; then
+    cp /home/runner/.docker/config.json /tmp/.docker-runner/config.json 2>/dev/null || true
+  fi
+  echo "DOCKER_CONFIG=/tmp/.docker-runner" >> /home/runner/actions-runner/.env 2>/dev/null || true
+fi
 
 exec ./run.sh --jitconfig "$JIT_CONFIG"
