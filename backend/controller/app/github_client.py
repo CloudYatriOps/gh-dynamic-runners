@@ -109,8 +109,13 @@ def generate_jit_config(name: str, runner_group_id: int, labels: list, work_fold
     the old registration-token endpoint needed.
     """
     s = settings()
-    reserved = {"self-hosted", "linux", "x64", "arm64", "windows", "macos"}
-    custom_labels = [lbl for lbl in labels if isinstance(lbl, str) and lbl.lower() not in reserved]
+    # Keep "self-hosted" so JIT runners match workflows specifying
+    # `runs-on: [self-hosted, ...]`; GitHub's generate-jitconfig endpoint does
+    # not add it automatically when omitted.
+    reserved_os_arch = {"linux", "x64", "arm64", "windows", "macos"}
+    custom_labels = [lbl for lbl in labels if isinstance(lbl, str) and lbl.lower() not in reserved_os_arch]
+    if "self-hosted" not in [lbl.lower() for lbl in custom_labels]:
+        custom_labels = ["self-hosted", *custom_labels]
     if not custom_labels:
         custom_labels = labels
 

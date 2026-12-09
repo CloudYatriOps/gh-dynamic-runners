@@ -1720,6 +1720,33 @@ def test_dashboard_24h_filter(monkeypatch):
     assert data["completed"] == 5
 
 
+def test_generate_jit_config_preserves_self_hosted_label(monkeypatch):
+    import app.github_client as gc
+
+    captured = {}
+
+    class MockResp:
+        status_code = 201
+        text = "{}"
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"runner": {"id": 1}, "encoded_jit_config": "abc"}
+
+    def fake_post(url, headers=None, timeout=None, json=None):
+        captured["json"] = json
+        return MockResp()
+
+    monkeypatch.setattr(gc, "gh_headers", lambda: {"Authorization": "Bearer tok"})
+    monkeypatch.setattr(gc.requests, "post", fake_post)
+
+    gc.generate_jit_config("r1", 4, ["self-hosted", "Linux", "X64", "dynamic-runner"])
+    assert captured["json"]["labels"] == ["self-hosted", "dynamic-runner"]
+
+    gc.generate_jit_config("r2", 4, ["OCI"])
+    assert captured["json"]["labels"] == ["self-hosted", "OCI"]
+
+
 
 
 
