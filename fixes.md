@@ -344,3 +344,44 @@ access to confirm the file, once applied, actually fixes the live rendering
 issue. `/github/webhook` and `/healthz` blocks are untouched byte-for-byte
 except comments — signature validation and webhook routing behavior are
 unchanged.
+
+## 9. Queued job never gets a runner after its runner ran a different job (2026-12-09)
+
+File: `backend/controller/app/poller.py` (tests in
+`backend/controller/tests/test_api_and_features.py`)
+
+Live finding: `WinfoSolutions/Cloudx-Cortex` job `148107489592` (run
+`48246887529`, Helmfile diff) stayed queued for hours with provisioning
+active and 0 of 5 runners in use. The controller had started runner
+`...-dynamic-runner-20261209-065220-52f208` for it at 06:52:21 UTC, but
+GitHub gave that runner to job `148056958687` (a diff queued since 04:52
+with the same `self-hosted, dynamic-runner` labels). The runner exited 0 and
+the execution recorded against `148107489592` became `completed`. Apply job
+`148063879090` was stranded the same way at 05:11. The 05:45 batch shows it
+too: runners started for one job ran another.
+
+Root cause: a just-in-time runner is not bound to the job it was registered
+for; GitHub assigns it to any queued job whose labels match. The poller
+skipped every queued job whose latest execution was `completed`
+(`if state == "completed": continue`), so a job whose runner was taken was
+never served again. The existing retry (`queued_job_reprovision_retry`)
+only covered executions whose container died or never started.
+
+Fix: GitHub's job status is the truth. A `completed` execution whose job is
+still `queued` on GitHub means the runner served another job, so the poller
+starts a new one and audits `queued_job_runner_taken_by_another_job` with the
+previous runner's name. It waits 30 s after the runner exited
+(`HANDOFF_GRACE_SECONDS`) in case GitHub's API still briefly lists a picked-up
+job as queued, and allows at most 10 such re-provisions per job
+(`MAX_HANDOFF_RETRIES`) so a runner that exits 0 without taking any job
+cannot loop. The stuck-container path keeps its limit of 3
+(`MAX_STUCK_RETRIES`). Both paths share the job's `retry_count`.
+
+**Not done**: the controller still does not record which job a runner
+actually ran (the execution keeps the job it was started for). The webhook
+path (`workflow_job` `in_progress`) is not changed.
+
+**Not verified live**: tested with unit tests only (the new tests fail on the
+old poller). Takes effect after the controller is redeployed. Jobs already
+stranded before the redeploy (e.g. `148107489592`, `148063879090`) are
+picked up on the first poll after it, if they are still queued.

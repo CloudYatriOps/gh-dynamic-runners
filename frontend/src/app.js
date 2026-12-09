@@ -1844,6 +1844,7 @@ views.docs = async () => {
           </ol>
           <dl class="kv">
             <dt>Retries</dt><dd>If a job is still queued but its container is gone or never became active, the poller starts a replacement, up to three times, and records each attempt in the audit trail as <code>queued_job_reprovision_retry</code>. After three it stops trying; use Executions to see why.</dd>
+            <dt>A runner that ran another job</dt><dd>A runner is not tied to the job it was started for: GitHub gives it to any queued job with matching labels, usually the oldest. Its execution then shows <code>completed</code> while that job is still queued. The poller treats GitHub's status as the truth: 30 seconds after the runner exits, a job that is still queued gets a new runner, up to ten times, recorded as <code>queued_job_runner_taken_by_another_job</code> with the previous runner's name.</dd>
             <dt>Other end states</dt><dd>An execution that is stopped by cleanup ends in the reason it was removed: <code>stale</code>, <code>idle</code>, <code>manual_termination</code> or <code>stale_stopped_cleanup</code>.</dd>
             <dt>Logs</dt><dd>Executions lists every job with its routing decision. Open one to read the controller's own steps (resolved routing, container started, container removed) and the runner's container output, which is archived when the container is removed.</dd>
             <dt>Provisioning failures</dt><dd>If the container cannot be created, the execution is closed as <code>failed</code> with the error type as the reason.</dd>
