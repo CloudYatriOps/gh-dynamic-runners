@@ -949,6 +949,89 @@ def test_poller_stuck_queued_job_reconciliation_bounded(monkeypatch):
     assert len(dispatched) == 0
 
 
+def _poller_with_one_queued_job(monkeypatch, existing_execution):
+    """Wire the poller to one queued job (id 555) whose latest execution is given."""
+    import app.database as db
+    import app.poller as pl
+
+    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "WinfoSolutions/Cloudx-Cortex"}])
+    monkeypatch.setattr(pl, "list_queued_runs", lambda owner, repo: [{"id": 222, "name": "Helmfile", "created_at": "2026-12-09T06:50:06Z"}])
+    monkeypatch.setattr(pl, "list_jobs_for_run", lambda owner, repo, run_id: [{
+        "id": 555, "status": "queued", "labels": ["self-hosted", "dynamic-runner"], "workflow_name": "Helmfile",
+    }])
+    monkeypatch.setattr(db, "find_execution_by_job", lambda jid: existing_execution)
+    updated, audits, dispatched = [], [], []
+    monkeypatch.setattr(db, "update_execution", lambda eid, **kwargs: updated.append((eid, kwargs)))
+    monkeypatch.setattr(db, "audit", lambda actor, action, target, detail: audits.append((action, target, detail)))
+    monkeypatch.setattr(pl, "start_runner", lambda job, delivery, repository, metadata: dispatched.append((job, metadata)) or {"started": True})
+
+    class NoDocker:
+        @property
+        def containers(self):
+            raise AssertionError("a completed execution has no container to inspect")
+    monkeypatch.setattr(pl, "client_", lambda: NoDocker())
+    return updated, audits, dispatched
+
+
+def test_poller_reprovisions_a_job_whose_runner_was_taken_by_another_job(monkeypatch):
+    """A JIT runner can run any queued job with matching labels. When the runner
+    started for job 555 ran another job and exited 0, its execution is
+    'completed' but GitHub still lists 555 as queued: 555 must get a new runner."""
+    from datetime import datetime, timedelta
+    from app.poller import poll_once
+
+    existing = {
+        "execution_id": "exec-handed-off", "github_job_id": 555, "state": "completed",
+        "runner_name": "shiv-winfo-rg-dynamic-runner-20261209-065220-52f208",
+        "retry_count": 0, "completed_at": datetime.now(timezone.utc) - timedelta(minutes=5),
+    }
+    updated, audits, dispatched = _poller_with_one_queued_job(monkeypatch, existing)
+
+    summary = poll_once()
+
+    assert summary["started"] == 1
+    assert [job["id"] for job, _ in dispatched] == [555]
+    assert dispatched[0][1]["retry_count"] == 1
+    assert updated == [("exec-handed-off", {"retry_count": 1})]
+    assert audits[0][0] == "queued_job_runner_taken_by_another_job"
+    assert audits[0][1] == "555"
+    assert audits[0][2]["previous_runner"] == existing["runner_name"]
+
+
+def test_poller_waits_out_the_grace_period_before_reprovisioning_a_handed_off_job(monkeypatch):
+    """Right after the runner exits GitHub may still briefly report the job queued."""
+    from datetime import datetime, timedelta
+    from app.poller import poll_once
+
+    existing = {
+        "execution_id": "exec-just-done", "github_job_id": 555, "state": "completed",
+        "retry_count": 0, "completed_at": datetime.now(timezone.utc) - timedelta(seconds=5),
+    }
+    updated, audits, dispatched = _poller_with_one_queued_job(monkeypatch, existing)
+
+    assert poll_once()["started"] == 0
+    assert dispatched == [] and updated == [] and audits == []
+
+
+def test_poller_handed_off_reprovisioning_is_bounded(monkeypatch):
+    """A runner that keeps exiting 0 without taking the job must not loop forever."""
+    from datetime import datetime, timedelta
+    import app.poller as pl
+
+    existing = {
+        "execution_id": "exec-loop", "github_job_id": 555, "state": "completed",
+        "retry_count": pl.MAX_HANDOFF_RETRIES, "completed_at": datetime.now(timezone.utc) - timedelta(minutes=5),
+    }
+    updated, audits, dispatched = _poller_with_one_queued_job(monkeypatch, existing)
+
+    assert pl.poll_once()["started"] == 0
+    assert dispatched == [] and updated == [] and audits == []
+
+    # One below the bound still gets a runner.
+    existing["retry_count"] = pl.MAX_HANDOFF_RETRIES - 1
+    assert pl.poll_once()["started"] == 1
+
+
 def cookie_call(client, method, path, token):
     client.set_cookie("ui_session", token)
     return getattr(client, method)(path, headers={"X-Requested-With": "gh-dynamic-runners"})

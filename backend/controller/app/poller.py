@@ -5,6 +5,13 @@ as-is); GitHub never needs a path back in. Dedup uses the same
 database.find_execution_by_job the webhook's in_progress/completed handler
 already relies on, so a controller restart never reprovisions a job it
 already started - it just re-polls repos and skips jobs with a record.
+
+A just-in-time runner is not bound to the job it was started for: GitHub gives
+it to ANY queued job whose labels match, usually the oldest. So a runner
+started for job B can run job A, exit 0, and leave its execution (recorded
+against B) "completed" while B is still queued on GitHub. The job's status on
+GitHub is the truth: a "completed" execution whose job is still queued is
+treated as handed off and the job gets a new runner.
 """
 from datetime import datetime, timezone
 import threading
@@ -15,6 +22,26 @@ from app.platform_config import logger, settings
 from app.runners import client_, start_runner
 
 stop_event = threading.Event()
+
+# Re-provisions allowed after a runner that failed, died or never started.
+MAX_STUCK_RETRIES = 3
+# Re-provisions allowed after a runner that exited cleanly while its job stayed
+# queued (it ran another job). Each such runner served a real job, so this only
+# bounds the pathological case of a runner that exits 0 without taking any job.
+MAX_HANDOFF_RETRIES = 10
+# How long after a runner exits before its still-queued job is re-provisioned:
+# covers GitHub's API briefly reporting a job queued after it was picked up.
+HANDOFF_GRACE_SECONDS = 30.0
+# Startup/image-pull grace for an execution that is still provisioning.
+PROVISIONING_GRACE_SECONDS = 60.0
+
+
+def _seconds_since(value) -> float:
+    """Seconds since a DB timestamp; a large number when it is missing or unparseable."""
+    if not isinstance(value, datetime):
+        return 999.0
+    when = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - when).total_seconds()
 
 
 def poll_once() -> dict:
@@ -64,44 +91,51 @@ def poll_once() -> dict:
                 existing = database.find_execution_by_job(job_id) if job_id else None
                 if existing:
                     state = existing.get("state")
+                    retries = int(existing.get("retry_count") or 0)
+
                     if state == "completed":
-                        continue
+                        # The runner exited cleanly, yet GitHub still lists this
+                        # job as queued: GitHub gave that runner to another job.
+                        if _seconds_since(existing.get("completed_at")) < HANDOFF_GRACE_SECONDS:
+                            continue
+                        if retries >= MAX_HANDOFF_RETRIES:
+                            continue
+                        logger.warning("poll_reprovisioning_handed_off_job", extra={
+                            "component": "poller", "github_job_id": job_id, "retry_count": retries + 1,
+                            "previous_runner": existing.get("runner_name"),
+                        })
+                        database.update_execution(existing["execution_id"], retry_count=retries + 1)
+                        database.audit("poller", "queued_job_runner_taken_by_another_job", target=str(job_id),
+                                       detail={"retry_count": retries + 1, "repository": full_name,
+                                               "previous_runner": existing.get("runner_name") or ""})
+                    else:
+                        container_id = existing.get("container_id")
+                        container_active = False
+                        if container_id:
+                            try:
+                                c = client_().containers.get(container_id)
+                                container_active = c.status in ("running", "created", "restarting")
+                            except Exception:
+                                container_active = False
 
-                    container_id = existing.get("container_id")
-                    container_active = False
-                    if container_id:
-                        try:
-                            c = client_().containers.get(container_id)
-                            container_active = c.status in ("running", "created", "restarting")
-                        except Exception:
-                            container_active = False
-
-                    if container_active:
-                        continue
-
-                    # If the execution is actively provisioning/starting, give it at least 60s before considering it stuck
-                    created_at = existing.get("created_at")
-                    if created_at and state in ("provisioning", "starting"):
-                        now_utc = datetime.now(timezone.utc)
-                        if isinstance(created_at, datetime):
-                            elapsed = (now_utc - (created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc))).total_seconds()
-                        else:
-                            elapsed = 999.0
-                        if elapsed < 60.0:
-                            # Still within startup/image-pull grace period, don't duplicate
+                        if container_active:
                             continue
 
-                    # If container is not active, reconcile up to 3 times
-                    retries = int(existing.get("retry_count") or 0)
-                    if retries < 3:
+                        # Give an execution that is still provisioning/starting its
+                        # startup/image-pull grace period before calling it stuck.
+                        if (existing.get("created_at") and state in ("provisioning", "starting")
+                                and _seconds_since(existing.get("created_at")) < PROVISIONING_GRACE_SECONDS):
+                            continue
+
+                        # The container is gone without running the job: reconcile, bounded.
+                        if retries >= MAX_STUCK_RETRIES:
+                            continue
                         logger.warning("poll_reconciling_stuck_queued_job", extra={
                             "component": "poller", "github_job_id": job_id, "retry_count": retries + 1,
                         })
                         database.update_execution(existing["execution_id"], retry_count=retries + 1)
                         database.audit("poller", "queued_job_reprovision_retry", target=str(job_id),
                                        detail={"retry_count": retries + 1, "repository": full_name})
-                    else:
-                        continue
                 try:
                     job_actor = (job.get("triggering_actor") or {}).get("login") or actor
                     metadata = {
