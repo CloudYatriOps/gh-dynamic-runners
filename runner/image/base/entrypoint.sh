@@ -24,15 +24,13 @@ fi
 # Export standard credential paths into runner job environment
 if [ -d /home/runner/.oci ]; then
   echo "OCI_CONFIG_FILE=/home/runner/.oci/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
-elif [ -d /home/oci/.oci ]; then
-  [ -e /home/runner/.oci ] || ln -s /home/oci/.oci /home/runner/.oci 2>/dev/null || true
-  echo "OCI_CONFIG_FILE=/home/oci/.oci/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
+elif [ -n "${OCI_CONFIG_FILE:-}" ] && [ -d "$(dirname "${OCI_CONFIG_FILE}")" ]; then
+  [ -e /home/runner/.oci ] || ln -s "$(dirname "${OCI_CONFIG_FILE}")" /home/runner/.oci 2>/dev/null || true
 fi
 if [ -d /home/runner/.kube ]; then
   echo "KUBECONFIG=/home/runner/.kube/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
-elif [ -d /home/oci/.kube ]; then
-  [ -e /home/runner/.kube ] || ln -s /home/oci/.kube /home/runner/.kube 2>/dev/null || true
-  echo "KUBECONFIG=/home/oci/.kube/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
+elif [ -n "${KUBECONFIG:-}" ] && [ -d "$(dirname "${KUBECONFIG}")" ]; then
+  [ -e /home/runner/.kube ] || ln -s "$(dirname "${KUBECONFIG}")" /home/runner/.kube 2>/dev/null || true
 fi
 if [ -d /home/runner/.aws ]; then
   echo "AWS_CONFIG_FILE=/home/runner/.aws/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
