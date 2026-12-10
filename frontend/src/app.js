@@ -709,6 +709,7 @@ const CONFIG_TABS = [
   { id: 'profiles', label: 'Profiles and tags' },
   { id: 'groups', label: 'Groups and capacity' },
   { id: 'credentials', label: 'Credentials' },
+  { id: 'users', label: 'Users', adminOnly: true },
 ];
 let configDefaultGroup = '';
 let configDefaultImage = '';
@@ -742,7 +743,8 @@ function profileMissingCredentials(p) {
 
 views.config = async () => {
   const isAdmin = currentUserRole === 'admin';
-  const [cfg, credsData, profilesData, capacityData, provisioning, emailData, ssoData, retentionData] = await Promise.all([
+  if (!isAdmin && configActiveTab === 'users') configActiveTab = 'platform';
+  const [cfg, credsData, profilesData, capacityData, provisioning, emailData, ssoData, retentionData, usersData] = await Promise.all([
     api('/api/config'),
     api('/api/credentials'),
     api('/api/profiles'),
@@ -751,6 +753,7 @@ views.config = async () => {
     isAdmin ? api('/api/platform/email').catch(() => null) : Promise.resolve(null),
     isAdmin ? api('/api/platform/sso').catch(() => null) : Promise.resolve(null),
     isAdmin ? api('/api/platform/retention').catch(() => null) : Promise.resolve(null),
+    isAdmin ? api('/api/users').catch(() => null) : Promise.resolve(null),
   ]);
   const profiles = (profilesData && profilesData.profiles) || cfg.profiles || [];
   const credentials = (credsData && credsData.credentials) || [];
@@ -766,11 +769,17 @@ views.config = async () => {
   const profileIssues = profiles.filter((p) => p.is_active !== false && profileMissingCredentials(p).length);
   const monoList = (names) => names.map((n) => `<span class="mono">${esc(n)}</span>`).join(', ');
 
-  const counts = { profiles: profiles.length, groups: groups.length, credentials: credentials.length };
+  const visibleTabs = CONFIG_TABS.filter((t) => !t.adminOnly || isAdmin);
+  const counts = {
+    profiles: profiles.length,
+    groups: groups.length,
+    credentials: credentials.length,
+    users: (usersData && usersData.users) ? usersData.users.length : null,
+  };
   const flags = { profiles: profileIssues.length, credentials: credIssues.length };
   const tabs = `
     <div class="subnav-tabs config-tabs" role="group" aria-label="Configuration sections">
-      ${CONFIG_TABS.map((t) => {
+      ${visibleTabs.map((t) => {
         const on = configActiveTab === t.id;
         const flag = flags[t.id] ? `<span class="tab-flag">${flags[t.id]} need${flags[t.id] === 1 ? 's' : ''} action</span>` : '';
         return `<button type="button" aria-pressed="${on}" class="${on ? 'active' : ''}" data-config-tab="${t.id}">${esc(t.label)}${counts[t.id] != null ? `<span class="tab-count"> (${counts[t.id]})</span>` : ''}${flag}</button>`;
@@ -1064,6 +1073,8 @@ views.config = async () => {
         ` : emptyState('No credentials', `Runners start without any mounted secrets.${isAdmin ? ' Use Add credential above to give jobs a kubeconfig, cloud configuration or key.' : ''}`)}
       </section>
     `;
+  } else if (configActiveTab === 'users' && isAdmin) {
+    body = renderUsersSection(usersData || { users: [] });
   }
 
   return `${tabs}${body}`;
@@ -1614,9 +1625,8 @@ views.applications = async () => {
 };
 
 // 5. Users View
-views.users = async () => {
-  const data = await api('/api/users');
-  const users = data.users || [];
+function renderUsersSection(data) {
+  const users = (data && data.users) || [];
   const isAdmin = currentUserRole === 'admin';
   const stat = (label, value, hint) => `<div class="stat"><span class="stat-k">${esc(label)}</span><span class="stat-v">${esc(value)}</span><span class="stat-hint">${esc(hint)}</span></div>`;
   const active = users.filter((u) => u.is_active !== false).length;
@@ -1676,7 +1686,9 @@ views.users = async () => {
       </dl>
     </section>
   `;
-};
+}
+
+views.users = async () => renderUsersSection(await api('/api/users'));
 
 // 6. Cleanup View
 views.cleanup = async () => {
@@ -2755,6 +2767,30 @@ async function openReleaseDrawer(appName) {
 
 // --- Auth & Initial State -------------------------------------------------
 
+function refreshSsoLoginButton() {
+  const wrap = $('#sso-login-wrap');
+  const btn = $('#sso-login-btn');
+  const hint = $('#sso-login-hint');
+  if (!wrap || !btn) return;
+  wrap.hidden = false;
+  api('/api/auth/sso/status').then((sso) => {
+    const provider = (sso && sso.provider_name) || 'Microsoft Entra ID';
+    btn.textContent = `Sign in with ${provider}`;
+    if (sso && sso.enabled) {
+      btn.setAttribute('aria-disabled', 'false');
+      btn.style.opacity = '';
+      if (hint) hint.hidden = true;
+    } else {
+      btn.setAttribute('aria-disabled', 'true');
+      btn.style.opacity = '0.65';
+      if (hint) {
+        hint.textContent = 'SSO is not enabled yet. Sign in as admin to configure it under Configuration → Platform.';
+        hint.hidden = false;
+      }
+    }
+  }).catch(() => {});
+}
+
 function showLoginView(msg = '') {
   hideBootScreen();
   if (window._platformRefreshTimer) {
@@ -2766,6 +2802,7 @@ function showLoginView(msg = '') {
   $('#main').innerHTML = '';
   $('#app-view').hidden = true;
   $('#login-view').hidden = false;
+  refreshSsoLoginButton();
   if (msg) {
     const lMsg = $('#login-msg');
     lMsg.className = 'msg err';
@@ -3420,14 +3457,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   initOverlayFocus();
   initDialogSemantics();
 
-  api('/api/auth/sso/status').then((sso) => {
-    const wrap = $('#sso-login-wrap');
-    const btn = $('#sso-login-btn');
-    if (wrap && btn && sso && sso.enabled) {
-      btn.textContent = `Sign in with ${sso.provider_name || 'SSO'}`;
-      wrap.hidden = false;
-    }
-  }).catch(() => {});
+  refreshSsoLoginButton();
+  const ssoBtn = $('#sso-login-btn');
+  if (ssoBtn) {
+    ssoBtn.addEventListener('click', (e) => {
+      if (ssoBtn.getAttribute('aria-disabled') === 'true') {
+        e.preventDefault();
+        const loginMsg = $('#login-msg');
+        if (loginMsg) {
+          loginMsg.textContent = 'SSO is not enabled yet. Sign in as admin and configure SSO under Configuration → Platform.';
+          loginMsg.className = 'msg err';
+          loginMsg.style.display = 'block';
+        }
+      }
+    });
+  }
   const ssoErr = new URLSearchParams(window.location.search).get('sso_error');
   if (ssoErr) {
     const loginMsg = $('#login-msg');
@@ -3933,7 +3977,8 @@ document.addEventListener('click', async (event) => {
         body: JSON.stringify({ is_active: !currentActive }),
       });
       toast(currentActive ? `${username} is disabled and has been signed out.` : `${username} can sign in again.`);
-      render('users');
+      configActiveTab = 'users';
+      render('config');
     } catch (err) {
       toast(`Failed to update user status: ${err.message}`, 'err');
     }
@@ -3947,7 +3992,8 @@ document.addEventListener('click', async (event) => {
     if (await confirmAction({ title: `Delete ${username}`, body: `The account ${username} is deleted and can no longer sign in.`, consequences: ['This cannot be undone.', 'Audit Trail entries made by this user are kept.'], confirmLabel: 'Delete user', danger: true })) {
       try {
         await api(`/api/users/${encodeURIComponent(username)}`, { method: 'DELETE' });
-        render('users');
+        configActiveTab = 'users';
+        render('config');
       } catch (err) {
         toast(`Failed to delete user: ${err.message}`, 'err');
       }
@@ -4815,7 +4861,8 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
       });
       closeOverlay($('#user-modal'));
       toast(`User ${username} created.`);
-      render('users');
+      configActiveTab = 'users';
+      render('config');
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
@@ -4841,7 +4888,8 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
       submitBtn.hidden = true;
       $('#admin-reset-pwd-cancel').textContent = 'Close';
       toast(res.delivery === 'email' ? `Reset code sent to ${username}.` : `Temporary password set for ${username}.`);
-      render('users');
+      configActiveTab = 'users';
+      render('config');
     } catch (err) {
       msg.className = 'msg err';
       msg.textContent = err.message;
@@ -5081,7 +5129,7 @@ async function buildCommandPaletteIndex() {
     { title: 'Configuration: Profiles', desc: 'Images, resource limits and capability tags', category: 'Navigation', action: () => { configActiveTab = 'profiles'; render('config'); } },
     { title: 'Configuration: Credentials', desc: 'Secrets and host paths mounted into runners', category: 'Navigation', action: () => { configActiveTab = 'credentials'; render('config'); } },
     { title: 'Configuration: Groups and capacity', desc: 'Runner group limits', category: 'Navigation', action: () => { configActiveTab = 'groups'; render('config'); } },
-    { title: 'Users', desc: 'Accounts and roles', category: 'Navigation', role: 'admin', action: () => render('users') },
+    { title: 'Users', desc: 'Accounts and roles (Configuration)', category: 'Navigation', role: 'admin', action: () => { configActiveTab = 'users'; render('config'); } },
     { title: 'Cleanup', desc: 'Remove finished runner containers and reclaim disk space', category: 'Navigation', action: () => render('cleanup') },
     { title: 'Activity', desc: 'Commits, pull requests and workflow runs', category: 'Navigation', action: () => render('activity') },
     { title: 'Audit Trail', desc: 'Who changed what, and when', category: 'Navigation', role: 'audit', action: () => render('audit') },

@@ -59,8 +59,10 @@
         <button type="submit" class="primary full-width" id="login-submit-btn">Sign in</button>
       </form>
 
-      <div id="sso-login-wrap" hidden style="margin-top:0.75rem;">
-        <a href="/api/auth/sso/login" class="ghost full-width" id="sso-login-btn" style="display:flex;justify-content:center;align-items:center;text-decoration:none;">Sign in with SSO</a>
+      <div id="sso-login-wrap" style="margin-top:0.85rem;">
+        <div class="muted small" style="text-align:center;margin-bottom:0.55rem;">or</div>
+        <a href="/api/auth/sso/login" class="ghost full-width" id="sso-login-btn" aria-disabled="true" style="display:flex;justify-content:center;align-items:center;text-decoration:none;opacity:0.65;">Sign in with Microsoft Entra ID</a>
+        <p id="sso-login-hint" class="muted small" style="margin:0.45rem 0 0;text-align:center;">SSO is not enabled yet. Sign in as admin to configure it under Configuration → Platform.</p>
       </div>
 
       <div class="login-links">
@@ -685,10 +687,6 @@
       <button role="tab" data-view="config">
         <span class="nav-icon"><svg class="icon"><use href="#i-config"/></svg></span>
         <span>Configuration</span>
-      </button>
-      <button role="tab" data-view="users">
-        <span class="nav-icon"><svg class="icon"><use href="#i-users"/></svg></span>
-        <span>Users</span>
       </button>
       <button role="tab" data-view="cleanup">
         <span class="nav-icon"><svg class="icon"><use href="#i-cleanup"/></svg></span>
