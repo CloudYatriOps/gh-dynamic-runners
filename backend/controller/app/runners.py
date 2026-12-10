@@ -611,6 +611,19 @@ def archive_and_remove(container, reason: str) -> None:
                 clean = exit_code == 0
                 fields.update(state="completed" if clean else "failed", exit_code=exit_code,
                               failure_reason=None if clean else f"runner_exit_code:{exit_code if exit_code is not None else 'unknown'}")
+                if not clean:
+                    try:
+                        from app.mailer import send_notification
+                        exec_rec = database.get_execution(execution_id) or {}
+                        repo = exec_rec.get("repository") or "unknown"
+                        wf = exec_rec.get("workflow_name") or exec_rec.get("job_name") or container.name
+                        send_notification(
+                            "runner_failure",
+                            f"[GHA Runners] Runner failed: {repo} ({wf})",
+                            f"Runner {container.name} exited with code {exit_code}.\nRepository: {repo}\nWorkflow: {wf}\nExecution ID: {execution_id}\n",
+                        )
+                    except Exception:
+                        pass
             else:
                 fields.update(state=reason, exit_code=exit_code)
             database.update_execution(execution_id, **fields)
@@ -620,6 +633,23 @@ def archive_and_remove(container, reason: str) -> None:
         })
     except DockerException:
         logger.exception("runner_remove_failed", extra={"component": "cleanup", "runner": container.name})
+
+
+def live_container_logs(execution_id: str, tail: int = 500) -> str:
+    """Return live stdout/stderr from a running or un-archived runner container."""
+    if not execution_id:
+        return ""
+    try:
+        found = client_().containers.list(
+            all=True,
+            filters={"label": [f"{LABEL_MANAGED}=true", f"{LABEL_EXECUTION}={execution_id}"]},
+        )
+        if not found:
+            return ""
+        raw = found[0].logs(stdout=True, stderr=True, timestamps=True, tail=tail)
+        return raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+    except Exception:
+        return ""
 
 
 def busy_runner_names() -> Optional[set]:

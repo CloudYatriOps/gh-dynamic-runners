@@ -13,12 +13,13 @@ import re
 import secrets
 from pathlib import Path
 from typing import Callable, Optional, Dict, List, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
+import jwt
 import requests
 import yaml
 from docker.errors import DockerException
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, redirect, request
 
 from app import database, execution_log, github_client, platform_config, release_management, runners, secrets_store
 from app.platform_config import ConfigError, platform, settings
@@ -228,6 +229,154 @@ def session_check():
         "auth_type": user["auth_type"],
         "expires_at": str(user.get("expires_at", "")),
     })
+
+
+def _sso_discovery(issuer_url: str) -> Dict:
+    base = issuer_url.strip().rstrip("/")
+    if not base:
+        raise ValueError("SSO issuer URL is not configured")
+    resp = requests.get(f"{base}/.well-known/openid-configuration", timeout=10)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _sso_redirect_uri(sso_cfg: Dict) -> str:
+    configured = (sso_cfg.get("redirect_uri") or "").strip()
+    if configured:
+        return configured
+    proto = request.headers.get("X-Forwarded-Proto") or request.scheme or "https"
+    host = request.headers.get("X-Forwarded-Host") or request.host
+    return f"{proto}://{host}/api/auth/sso/callback"
+
+
+@bp.get("/api/auth/sso/status")
+def sso_status():
+    cfg = database.get_sso_settings(include_secret=False)
+    enabled = bool(cfg.get("enabled") and cfg.get("issuer_url") and cfg.get("client_id") and cfg.get("has_client_secret"))
+    return jsonify({
+        "enabled": enabled,
+        "provider_name": cfg.get("provider_name") or "SSO",
+    })
+
+
+@bp.get("/api/auth/sso/login")
+def sso_login():
+    cfg = database.get_sso_settings(include_secret=True)
+    if not (cfg.get("enabled") and cfg.get("issuer_url") and cfg.get("client_id") and cfg.get("client_secret")):
+        return jsonify({"error": "sso_not_configured", "detail": "SSO is not enabled or configured"}), 400
+    try:
+        doc = _sso_discovery(cfg["issuer_url"])
+    except Exception as exc:
+        logger.warning("sso_discovery_failed", extra={"component": "auth", "error": type(exc).__name__})
+        return jsonify({"error": "sso_discovery_failed", "detail": f"Could not reach OIDC discovery endpoint: {type(exc).__name__}"}), 502
+
+    auth_endpoint = doc.get("authorization_endpoint")
+    if not auth_endpoint:
+        return jsonify({"error": "sso_discovery_invalid", "detail": "authorization_endpoint missing from OIDC metadata"}), 502
+
+    state = secrets.token_urlsafe(24)
+    params = urlencode({
+        "client_id": cfg["client_id"],
+        "response_type": "code",
+        "scope": cfg.get("scopes") or "openid email profile",
+        "redirect_uri": _sso_redirect_uri(cfg),
+        "state": state,
+    })
+    resp = redirect(f"{auth_endpoint}?{params}", code=302)
+    resp.set_cookie("sso_state", state, max_age=300, httponly=True, samesite="Lax", path="/", secure=request.is_secure or request.headers.get("X-Forwarded-Proto") == "https")
+    return resp
+
+
+@bp.get("/api/auth/sso/callback")
+def sso_callback():
+    err = request.args.get("error")
+    if err:
+        return redirect(f"/?sso_error={quote(err)}", code=302)
+
+    code = request.args.get("code", "").strip()
+    state = request.args.get("state", "").strip()
+    cookie_state = request.cookies.get("sso_state", "").strip()
+    if not code or not state or not cookie_state or not hmac.compare_digest(state, cookie_state):
+        return redirect("/?sso_error=invalid_state", code=302)
+
+    cfg = database.get_sso_settings(include_secret=True)
+    if not (cfg.get("enabled") and cfg.get("issuer_url") and cfg.get("client_id") and cfg.get("client_secret")):
+        return redirect("/?sso_error=sso_not_configured", code=302)
+
+    try:
+        doc = _sso_discovery(cfg["issuer_url"])
+        token_endpoint = doc.get("token_endpoint")
+        if not token_endpoint:
+            return redirect("/?sso_error=missing_token_endpoint", code=302)
+
+        token_resp = requests.post(
+            token_endpoint,
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": _sso_redirect_uri(cfg),
+                "client_id": cfg["client_id"],
+                "client_secret": cfg["client_secret"],
+            },
+            timeout=15,
+        )
+        token_resp.raise_for_status()
+        tokens = token_resp.json()
+
+        claims = {}
+        if tokens.get("id_token"):
+            # Token was just received directly over TLS from the IdP token endpoint.
+            claims = jwt.decode(tokens["id_token"], options={"verify_signature": False})
+        if (not claims.get("email") and not claims.get("preferred_username")) and doc.get("userinfo_endpoint") and tokens.get("access_token"):
+            ui_resp = requests.get(
+                doc["userinfo_endpoint"],
+                headers={"Authorization": f"Bearer {tokens['access_token']}"},
+                timeout=10,
+            )
+            if ui_resp.status_code == 200:
+                claims.update(ui_resp.json())
+
+        email = (claims.get("email") or "").strip().lower()
+        preferred = (claims.get("preferred_username") or claims.get("upn") or claims.get("sub") or "").strip()
+        identifier = email or preferred
+        if not identifier:
+            return redirect("/?sso_error=missing_identity", code=302)
+
+        user_rec = database.get_user_by_username_or_email(identifier)
+        if not user_rec and email and preferred and email != preferred:
+            user_rec = database.get_user_by_username_or_email(preferred)
+
+        if not user_rec:
+            if not cfg.get("auto_create_users", True):
+                database.audit(identifier, "sso_login_denied", result="denied", detail={"reason": "user_not_provisioned"})
+                return redirect("/?sso_error=user_not_provisioned", code=302)
+            uname = re.sub(r"[^a-zA-Z0-9_.\-@]", "_", (preferred or email).split("@")[0] if "@" in (preferred or email) else identifier)[:64]
+            if database.get_user_by_username_or_email(uname):
+                uname = f"{uname}_{secrets.token_hex(2)}"
+            database.upsert_user(
+                username=uname,
+                password=secrets.token_urlsafe(32),
+                email=email or None,
+                role=cfg.get("default_role") or "viewer",
+                is_active=True,
+                force_reset=False,
+            )
+            user_rec = database.get_user_by_username_or_email(uname)
+
+        if not user_rec or not user_rec.get("is_active", True):
+            return redirect("/?sso_error=account_inactive", code=302)
+
+        auth_username = user_rec["username"]
+        database.record_user_login(auth_username)
+        session = database.create_session(auth_username, ttl_seconds=3600)
+        database.audit(auth_username, "sso_login_success", detail={"provider": cfg.get("provider_name"), "role": user_rec.get("role")})
+
+        resp = redirect("/", code=302)
+        resp.delete_cookie("sso_state", path="/")
+        return set_session_cookie(resp, session["session_token"])
+    except Exception as exc:
+        logger.exception("sso_callback_failed", extra={"component": "auth", "error": type(exc).__name__})
+        return redirect("/?sso_error=sso_callback_failed", code=302)
 
 
 @bp.post("/api/auth/change-password")
@@ -645,6 +794,64 @@ def resume_provisioning():
     })
 
 
+@bp.get("/api/platform/email")
+@require_admin
+def get_platform_email():
+    from app.mailer import get_smtp_config
+    db_cfg = database.get_email_settings(include_secret=False)
+    env_cfg = get_smtp_config()
+    return jsonify({
+        "email": db_cfg,
+        "effective_smtp": env_cfg,
+    })
+
+
+@bp.put("/api/platform/email")
+@require_admin
+def put_platform_email():
+    caller = request.user.get("username", "admin")
+    body = request.get_json(silent=True) or {}
+    saved = database.set_email_settings(body, updated_by=caller)
+    database.audit(caller, "email_settings_updated", detail={"enabled": saved["enabled"], "smtp_host": saved["smtp_host"]})
+    return jsonify({"status": "ok", "email": saved})
+
+
+@bp.post("/api/platform/email/test")
+@require_admin
+def post_platform_email_test():
+    from app.mailer import send_email
+    caller = request.user.get("username", "admin")
+    body = request.get_json(silent=True) or {}
+    to_email = str(body.get("to") or "").strip()
+    if not to_email or "@" not in to_email:
+        return jsonify({"error": "invalid_recipient", "detail": "A valid recipient email address is required"}), 400
+    ok, err = send_email(
+        to_email,
+        "[GHA Runners] Test Email Notification",
+        f"This is a test email from GHA Dynamic Runners Control Plane (triggered by {caller}).",
+    )
+    if not ok:
+        return jsonify({"error": "email_send_failed", "detail": err or "SMTP delivery failed"}), 400
+    database.audit(caller, "email_test_sent", target=to_email)
+    return jsonify({"status": "ok", "to": to_email})
+
+
+@bp.get("/api/platform/sso")
+@require_admin
+def get_platform_sso():
+    return jsonify({"sso": database.get_sso_settings(include_secret=False)})
+
+
+@bp.put("/api/platform/sso")
+@require_admin
+def put_platform_sso():
+    caller = request.user.get("username", "admin")
+    body = request.get_json(silent=True) or {}
+    saved = database.set_sso_settings(body, updated_by=caller)
+    database.audit(caller, "sso_settings_updated", detail={"enabled": saved["enabled"], "provider_name": saved["provider_name"]})
+    return jsonify({"status": "ok", "sso": saved})
+
+
 @bp.get("/api/platform/storage")
 @require_auth
 def get_storage_status():
@@ -690,9 +897,14 @@ def get_execution(execution_id):
 @bp.get("/api/executions/<execution_id>/logs")
 @require_auth
 def execution_logs(execution_id):
+    logs = {c: execution_log.read_log(execution_id, c) for c in execution_log.CATEGORIES}
+    if not (logs.get("runner") or "").strip():
+        live = runners.live_container_logs(execution_id)
+        if live:
+            logs["runner"] = live
     return jsonify({
         "execution_id": execution_id,
-        "logs": {c: execution_log.read_log(execution_id, c) for c in execution_log.CATEGORIES},
+        "logs": redact(logs),
     })
 
 
@@ -701,10 +913,13 @@ def execution_logs(execution_id):
 def execution_log_one(execution_id, category):
     if category not in execution_log.CATEGORIES:
         return jsonify({"error": "unknown_category", "known": list(execution_log.CATEGORIES)}), 400
+    content = execution_log.read_log(execution_id, category)
+    if category == "runner" and not (content or "").strip():
+        content = runners.live_container_logs(execution_id)
     return jsonify({
         "execution_id": execution_id,
         "category": category,
-        "content": execution_log.read_log(execution_id, category),
+        "content": redact(content),
     })
 
 
@@ -1537,6 +1752,15 @@ def post_register_release_version(app_name):
         target=f"{app_name}:{reg.get('version')}",
         detail=reg,
     )
+    try:
+        from app.mailer import send_notification
+        send_notification(
+            "release",
+            f"[GHA Runners] Release registered: {app_name} v{reg.get('version')}",
+            f"Application: {app_name}\nVersion: v{reg.get('version')}\nChange type: {change_type}\nAuthor: {author}\nCommit: {commit_sha}\nSummary: {release_summary or pr_title or 'N/A'}\n",
+        )
+    except Exception:
+        pass
 
     return jsonify({"registered": True, "release": reg}), 201
 

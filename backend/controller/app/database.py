@@ -533,6 +533,168 @@ def set_provisioning_paused(paused: bool, updated_by: str = "admin") -> None:
         )
 
 
+def get_platform_setting(key: str, default=None):
+    if not available():
+        return default
+    try:
+        with cursor() as cur:
+            cur.execute("SELECT value FROM platform_settings WHERE key = %s", (key,))
+            row = cur.fetchone()
+            return row["value"] if row else default
+    except Exception:
+        logger.exception("get_platform_setting_failed", extra={"component": "database", "key": key})
+        return default
+
+
+def set_platform_setting(key: str, value, updated_by: str = "admin") -> None:
+    if not available():
+        raise RuntimeError("Database not available")
+    with cursor(commit=True) as cur:
+        cur.execute(
+            """
+            INSERT INTO platform_settings (key, value, updated_by, updated_at)
+            VALUES (%s, %s::jsonb, %s, now())
+            ON CONFLICT (key) DO UPDATE SET
+                value = EXCLUDED.value,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = EXCLUDED.updated_at
+            """,
+            (key, json.dumps(value), updated_by),
+        )
+
+
+def _encrypt_setting_secret(key: str, plaintext: str) -> str:
+    if not plaintext:
+        return ""
+    if secrets_store.configured():
+        return secrets_store.encrypt("platform-setting", key, plaintext)
+    return plaintext
+
+
+def _decrypt_setting_secret(key: str, stored: str) -> str:
+    if not stored:
+        return ""
+    if secrets_store.is_encrypted(stored):
+        return secrets_store.decrypt("platform-setting", key, stored)
+    return stored
+
+
+def get_email_settings(include_secret: bool = False) -> Dict:
+    raw = get_platform_setting("email_settings", {}) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    stored_pw = str(raw.get("smtp_password") or "")
+    out = {
+        "enabled": bool(raw.get("enabled", False)),
+        "smtp_host": str(raw.get("smtp_host") or ""),
+        "smtp_port": int(raw.get("smtp_port") or 587),
+        "smtp_username": str(raw.get("smtp_username") or ""),
+        "smtp_from": str(raw.get("smtp_from") or ""),
+        "smtp_use_tls": bool(raw.get("smtp_use_tls", True)),
+        "notify_on_runner_failure": bool(raw.get("notify_on_runner_failure", True)),
+        "notify_on_release": bool(raw.get("notify_on_release", True)),
+        "notification_recipients": list(raw.get("notification_recipients") or []),
+        "has_smtp_password": bool(stored_pw),
+    }
+    if include_secret:
+        try:
+            out["smtp_password"] = _decrypt_setting_secret("email_settings.smtp_password", stored_pw)
+        except Exception:
+            out["smtp_password"] = ""
+    return out
+
+
+def set_email_settings(payload: Dict, updated_by: str = "admin") -> Dict:
+    existing = get_platform_setting("email_settings", {}) or {}
+    if not isinstance(existing, dict):
+        existing = {}
+    new_pw = payload.get("smtp_password")
+    if payload.get("clear_smtp_password"):
+        enc_pw = ""
+    elif isinstance(new_pw, str) and new_pw.strip():
+        enc_pw = _encrypt_setting_secret("email_settings.smtp_password", new_pw.strip())
+    else:
+        enc_pw = str(existing.get("smtp_password") or "")
+
+    recipients_raw = payload.get("notification_recipients", [])
+    if isinstance(recipients_raw, str):
+        recipients = [r.strip() for r in recipients_raw.split(",") if r.strip()]
+    elif isinstance(recipients_raw, list):
+        recipients = [str(r).strip() for r in recipients_raw if str(r).strip()]
+    else:
+        recipients = []
+
+    data = {
+        "enabled": bool(payload.get("enabled", False)),
+        "smtp_host": str(payload.get("smtp_host") or "").strip(),
+        "smtp_port": int(payload.get("smtp_port") or 587),
+        "smtp_username": str(payload.get("smtp_username") or "").strip(),
+        "smtp_password": enc_pw,
+        "smtp_from": str(payload.get("smtp_from") or "").strip(),
+        "smtp_use_tls": bool(payload.get("smtp_use_tls", True)),
+        "notify_on_runner_failure": bool(payload.get("notify_on_runner_failure", True)),
+        "notify_on_release": bool(payload.get("notify_on_release", True)),
+        "notification_recipients": recipients,
+    }
+    set_platform_setting("email_settings", data, updated_by=updated_by)
+    return get_email_settings(include_secret=False)
+
+
+def get_sso_settings(include_secret: bool = False) -> Dict:
+    raw = get_platform_setting("sso_settings", {}) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    stored_secret = str(raw.get("client_secret") or "")
+    out = {
+        "enabled": bool(raw.get("enabled", False)),
+        "provider_name": str(raw.get("provider_name") or "SSO"),
+        "issuer_url": str(raw.get("issuer_url") or ""),
+        "client_id": str(raw.get("client_id") or ""),
+        "redirect_uri": str(raw.get("redirect_uri") or ""),
+        "scopes": str(raw.get("scopes") or "openid email profile"),
+        "default_role": str(raw.get("default_role") or "viewer"),
+        "auto_create_users": bool(raw.get("auto_create_users", True)),
+        "has_client_secret": bool(stored_secret),
+    }
+    if include_secret:
+        try:
+            out["client_secret"] = _decrypt_setting_secret("sso_settings.client_secret", stored_secret)
+        except Exception:
+            out["client_secret"] = ""
+    return out
+
+
+def set_sso_settings(payload: Dict, updated_by: str = "admin") -> Dict:
+    existing = get_platform_setting("sso_settings", {}) or {}
+    if not isinstance(existing, dict):
+        existing = {}
+    new_secret = payload.get("client_secret")
+    if payload.get("clear_client_secret"):
+        enc_secret = ""
+    elif isinstance(new_secret, str) and new_secret.strip():
+        enc_secret = _encrypt_setting_secret("sso_settings.client_secret", new_secret.strip())
+    else:
+        enc_secret = str(existing.get("client_secret") or "")
+
+    role = str(payload.get("default_role") or "viewer").strip().lower()
+    if role not in ("viewer", "operator", "admin"):
+        role = "viewer"
+
+    data = {
+        "enabled": bool(payload.get("enabled", False)),
+        "provider_name": str(payload.get("provider_name") or "SSO").strip() or "SSO",
+        "issuer_url": str(payload.get("issuer_url") or "").strip().rstrip("/"),
+        "client_id": str(payload.get("client_id") or "").strip(),
+        "client_secret": enc_secret,
+        "redirect_uri": str(payload.get("redirect_uri") or "").strip(),
+        "scopes": str(payload.get("scopes") or "openid email profile").strip() or "openid email profile",
+        "default_role": role,
+        "auto_create_users": bool(payload.get("auto_create_users", True)),
+    }
+    set_platform_setting("sso_settings", data, updated_by=updated_by)
+    return get_sso_settings(include_secret=False)
+
+
 # --------------------------------------------------------------------------
 # Execution records
 # --------------------------------------------------------------------------

@@ -1830,6 +1830,68 @@ def test_generate_jit_config_preserves_self_hosted_label(monkeypatch):
     assert captured["json"]["labels"] == ["self-hosted", "OCI"]
 
 
+def test_execution_logs_live_container_fallback(monkeypatch):
+    from flask import Flask
+    from app.api import bp
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+    monkeypatch.setattr("app.execution_log.read_log", lambda eid, cat: "" if cat == "runner" else "ok")
+    monkeypatch.setattr("app.runners.live_container_logs", lambda eid: "2026-12-10Z Listening for Jobs")
+
+    res = client.get("/api/executions/exec123/logs")
+    assert res.status_code == 200
+    data = res.get_json()
+    assert "Listening for Jobs" in data["logs"]["runner"]
+
+
+def test_platform_email_and_sso_settings_endpoints(monkeypatch):
+    from flask import Flask
+    from app.api import bp
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+    monkeypatch.setattr("app.database.audit", lambda *a, **kw: None)
+
+    store = {}
+    monkeypatch.setattr("app.database.get_platform_setting", lambda k, default=None: store.get(k, default))
+    monkeypatch.setattr("app.database.set_platform_setting", lambda k, v, updated_by="admin": store.__setitem__(k, v))
+
+    res_put_email = client.put("/api/platform/email", json={
+        "enabled": True,
+        "smtp_host": "smtp.example.com",
+        "smtp_port": 587,
+        "smtp_username": "alerts@example.com",
+        "smtp_password": "secret-pw",
+        "notification_recipients": "ops@example.com",
+    })
+    assert res_put_email.status_code == 200
+    assert res_put_email.get_json()["email"]["has_smtp_password"] is True
+
+    res_put_sso = client.put("/api/platform/sso", json={
+        "enabled": True,
+        "provider_name": "Entra ID",
+        "issuer_url": "https://login.microsoftonline.com/tenant/v2.0",
+        "client_id": "cid-123",
+        "client_secret": "csec-456",
+        "default_role": "operator",
+    })
+    assert res_put_sso.status_code == 200
+    assert res_put_sso.get_json()["sso"]["has_client_secret"] is True
+
+    res_status = client.get("/api/auth/sso/status")
+    assert res_status.status_code == 200
+    assert res_status.get_json() == {"enabled": True, "provider_name": "Entra ID"}
+
+
 
 
 

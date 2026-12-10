@@ -361,7 +361,10 @@ views.dashboard = async () => {
         { label: 'State', key: 'state', render: (r) => pill(r.state) },
         { label: 'Requester', key: 'actor', render: (r) => r.actor ? `@${esc(r.actor)}` : '<span class="muted">Unknown</span>' },
         { label: 'Repository', key: 'repository' },
-        { label: 'Workflow', key: 'workflow_name' },
+        { label: 'Workflow', key: 'workflow_name', render: (r) => {
+          const url = workflowActionUrl(r);
+          return `${esc(r.workflow_name || '—')}${url ? ` <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="small">Action ↗</a>` : ''}`;
+        } },
         { label: 'Group', key: 'runner_group' },
         { label: 'Created', key: 'created_at', render: (r) => when(r.created_at) },
         { label: 'Duration', key: 'duration_seconds', render: (r) => duration(r.duration_seconds) },
@@ -481,7 +484,12 @@ views.executions = async () => {
     </div>
 
     ${table([
-      { label: 'Execution', key: 'execution_id', render: (r) => `<span class="mono"><strong>${esc((r.execution_id || '').slice(0, 12))}</strong></span><div class="config-sub">${r.workflow_name || r.job_name ? esc([r.workflow_name, r.job_name].filter(Boolean).join(' / ')) : 'No workflow recorded'}</div>` },
+      { label: 'Execution', key: 'execution_id', render: (r) => {
+        const url = workflowActionUrl(r);
+        const label = r.workflow_name || r.job_name ? esc([r.workflow_name, r.job_name].filter(Boolean).join(' / ')) : 'No workflow recorded';
+        const link = url ? ` · <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Open Action ↗</a>` : '';
+        return `<span class="mono"><strong>${esc((r.execution_id || '').slice(0, 12))}</strong></span><div class="config-sub">${label}${link}</div>`;
+      } },
       { label: 'State', key: 'state', render: (r) => pill(r.state) },
       { label: 'Requester', key: 'actor', render: (r) => r.actor ? `<span class="actor-badge">@${esc(r.actor)}</span>` : '<span class="muted">Unknown</span>' },
       { label: 'Repository', key: 'repository', render: (r) => r.repository ? esc(r.repository) : '<span class="muted">Unknown</span>' },
@@ -733,15 +741,16 @@ function profileMissingCredentials(p) {
 }
 
 views.config = async () => {
-  const [cfg, credsData, profilesData, capacityData, provisioning] = await Promise.all([
+  const isAdmin = currentUserRole === 'admin';
+  const [cfg, credsData, profilesData, capacityData, provisioning, emailData, ssoData] = await Promise.all([
     api('/api/config'),
     api('/api/credentials'),
     api('/api/profiles'),
     api('/api/config/capacity'),
     api('/api/platform/provisioning').catch(() => null),
+    isAdmin ? api('/api/platform/email').catch(() => null) : Promise.resolve(null),
+    isAdmin ? api('/api/platform/sso').catch(() => null) : Promise.resolve(null),
   ]);
-
-  const isAdmin = currentUserRole === 'admin';
   const profiles = (profilesData && profilesData.profiles) || cfg.profiles || [];
   const credentials = (credsData && credsData.credentials) || [];
   const overrides = (capacityData && capacityData.overrides) || {};
@@ -841,6 +850,72 @@ views.config = async () => {
             </ul>
           ` : '<p class="muted">Nothing needs attention. Every active profile has its required credentials available.</p>'}
         </div>
+
+        ${isAdmin ? (() => {
+          const em = (emailData && emailData.email) || {};
+          const eff = (emailData && emailData.effective_smtp) || {};
+          const sso = (ssoData && ssoData.sso) || {};
+          const callbackUrl = `${window.location.origin}/api/auth/sso/callback`;
+          return `
+            <div class="config-grid" style="margin-top:1.5rem;">
+              <div class="config-block">
+                <h3>Email &amp; Notifications (SMTP)</h3>
+                <p class="muted small">Configure SMTP for password resets and automated email alerts on runner failures or releases.${eff.configured && !em.smtp_host ? ' Currently inheriting SMTP host from environment.' : ''}</p>
+                <form id="platform-email-form" style="margin-top:0.75rem;display:flex;flex-direction:column;gap:0.65rem;">
+                  <label class="checkbox-label"><input type="checkbox" id="email-enabled" ${em.enabled ? 'checked' : ''}> Enable email notifications</label>
+                  <div style="display:grid;grid-template-columns:2fr 1fr;gap:0.5rem;">
+                    <div class="field-group"><label for="email-host">SMTP Host</label><input id="email-host" type="text" value="${esc(em.smtp_host || '')}" placeholder="${esc(eff.host || 'smtp.office365.com')}"></div>
+                    <div class="field-group"><label for="email-port">Port</label><input id="email-port" type="number" value="${esc(em.smtp_port || 587)}"></div>
+                  </div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
+                    <div class="field-group"><label for="email-user">SMTP Username</label><input id="email-user" type="text" value="${esc(em.smtp_username || '')}" placeholder="alerts@example.com"></div>
+                    <div class="field-group"><label for="email-pass">SMTP Password</label><input id="email-pass" type="password" placeholder="${em.has_smtp_password ? 'Saved (leave blank to keep)' : 'Enter SMTP password'}"></div>
+                  </div>
+                  <div class="field-group"><label for="email-from">From Address</label><input id="email-from" type="email" value="${esc(em.smtp_from || '')}" placeholder="gha-runners@example.com"></div>
+                  <div class="field-group"><label for="email-recipients">Alert Recipients (comma-separated)</label><input id="email-recipients" type="text" value="${esc((em.notification_recipients || []).join(', '))}" placeholder="devops@example.com, ops@example.com"></div>
+                  <div style="display:flex;gap:1rem;flex-wrap:wrap;">
+                    <label class="checkbox-label"><input type="checkbox" id="email-tls" ${em.smtp_use_tls !== false ? 'checked' : ''}> Use STARTTLS</label>
+                    <label class="checkbox-label"><input type="checkbox" id="email-notify-failure" ${em.notify_on_runner_failure !== false ? 'checked' : ''}> Runner failures</label>
+                    <label class="checkbox-label"><input type="checkbox" id="email-notify-release" ${em.notify_on_release !== false ? 'checked' : ''}> Releases</label>
+                  </div>
+                  <div style="display:flex;gap:0.5rem;align-items:center;margin-top:0.25rem;flex-wrap:wrap;">
+                    <button type="submit" class="primary btn-sm">Save Email Settings</button>
+                    <input id="email-test-to" type="email" placeholder="Test recipient email" style="max-width:210px;">
+                    <button type="button" class="ghost btn-sm" id="btn-test-email">Send Test</button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="config-block">
+                <h3>Single Sign-On (OIDC)</h3>
+                <p class="muted small">Configure OpenID Connect (Microsoft Entra ID, Okta, Google) for console login. Callback URL: <code class="mono">${esc(callbackUrl)}</code></p>
+                <form id="platform-sso-form" style="margin-top:0.75rem;display:flex;flex-direction:column;gap:0.65rem;">
+                  <label class="checkbox-label"><input type="checkbox" id="sso-enabled" ${sso.enabled ? 'checked' : ''}> Enable SSO Sign-In</label>
+                  <div class="field-group"><label for="sso-provider">Provider Display Name</label><input id="sso-provider" type="text" value="${esc(sso.provider_name || 'Microsoft Entra ID')}" placeholder="Microsoft Entra ID"></div>
+                  <div class="field-group"><label for="sso-issuer">OIDC Issuer URL</label><input id="sso-issuer" type="url" value="${esc(sso.issuer_url || '')}" placeholder="https://login.microsoftonline.com/<tenant-id>/v2.0"></div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
+                    <div class="field-group"><label for="sso-client-id">Client ID</label><input id="sso-client-id" type="text" value="${esc(sso.client_id || '')}" placeholder="Application (client) ID"></div>
+                    <div class="field-group"><label for="sso-client-secret">Client Secret</label><input id="sso-client-secret" type="password" placeholder="${sso.has_client_secret ? 'Saved (leave blank to keep)' : 'Enter client secret'}"></div>
+                  </div>
+                  <div style="display:grid;grid-template-columns:2fr 1fr;gap:0.5rem;">
+                    <div class="field-group"><label for="sso-scopes">Scopes</label><input id="sso-scopes" type="text" value="${esc(sso.scopes || 'openid email profile')}"></div>
+                    <div class="field-group"><label for="sso-role">Default Role</label>
+                      <select id="sso-role">
+                        <option value="viewer" ${sso.default_role === 'viewer' ? 'selected' : ''}>Viewer</option>
+                        <option value="operator" ${sso.default_role === 'operator' ? 'selected' : ''}>Operator</option>
+                        <option value="admin" ${sso.default_role === 'admin' ? 'selected' : ''}>Admin</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label class="checkbox-label"><input type="checkbox" id="sso-auto-create" ${sso.auto_create_users !== false ? 'checked' : ''}> Auto-create users on first SSO sign-in</label>
+                  <div style="margin-top:0.25rem;">
+                    <button type="submit" class="primary btn-sm">Save SSO Settings</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          `;
+        })() : ''}
       </section>
     `;
   } else if (configActiveTab === 'profiles') {
@@ -2313,6 +2388,12 @@ async function render(viewName = currentView, { silent = false } = {}) {
 
 // --- Detail Drawer --------------------------------------------------------
 
+function workflowActionUrl(exec) {
+  if (!exec || !exec.repository || !exec.github_run_id) return '';
+  const base = `https://github.com/${exec.repository}/actions/runs/${exec.github_run_id}`;
+  return exec.github_job_id ? `${base}/job/${exec.github_job_id}` : base;
+}
+
 async function openExecutionDrawer(executionId) {
   const drawer = $('#drawer');
   const body = $('#drawer-body');
@@ -2344,6 +2425,10 @@ async function openExecutionDrawer(executionId) {
           <dt>Requester</dt><dd>${exec.actor ? `<span class="actor-badge">@${esc(exec.actor)}</span>` : '—'}</dd>
           <dt>Repository</dt><dd>${esc(exec.repository || '—')}</dd>
           <dt>Workflow</dt><dd>${esc(exec.workflow_name || '—')}</dd>
+          <dt>GitHub Action</dt><dd>${(() => {
+            const url = workflowActionUrl(exec);
+            return url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="mono">View workflow run #${esc(exec.github_run_id)}${exec.github_job_id ? ` / job #${esc(exec.github_job_id)}` : ''} ↗</a>` : '<span class="muted">—</span>';
+          })()}</dd>
           <dt>Job Name</dt><dd>${esc(exec.job_name || '—')}</dd>
           <dt>Runner Group</dt><dd><span class="tag-pill">${esc(exec.runner_group || 'Default')}</span></dd>
           <dt>Profile</dt><dd>${exec.profile ? `<span class="mono">${esc(exec.profile)}</span>` : '<span class="muted">None recorded</span>'}</dd>
@@ -2358,7 +2443,7 @@ async function openExecutionDrawer(executionId) {
       <h4>Logs</h4>
       ${logs.length ? logs.map(([category, text]) => `
         <details class="log-section" open>
-          <summary>${esc(humanize(category))}</summary>
+          <summary>${esc(category === 'runner' ? 'Container Logs (Runner)' : humanize(category))}</summary>
           <pre class="log-data">${esc(text)}</pre>
         </details>`).join('') : '<p class="muted small">No log output has been recorded for this execution. Logs are written while the runner starts, runs the job and is cleaned up, so an execution that never started a container has none.</p>'}
     `;
@@ -3295,6 +3380,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   initOverlayFocus();
   initDialogSemantics();
 
+  api('/api/auth/sso/status').then((sso) => {
+    const wrap = $('#sso-login-wrap');
+    const btn = $('#sso-login-btn');
+    if (wrap && btn && sso && sso.enabled) {
+      btn.textContent = `Sign in with ${sso.provider_name || 'SSO'}`;
+      wrap.hidden = false;
+    }
+  }).catch(() => {});
+  const ssoErr = new URLSearchParams(window.location.search).get('sso_error');
+  if (ssoErr) {
+    const loginMsg = $('#login-msg');
+    if (loginMsg) {
+      loginMsg.textContent = `SSO sign-in failed: ${ssoErr}`;
+      loginMsg.className = 'msg err';
+    }
+  }
+
   $('#tabs').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-view]');
     if (btn) {
@@ -3848,6 +3950,26 @@ document.addEventListener('click', async (event) => {
   }
   if (clicked.id === 'release-app-modal-close' || clicked.id === 'release-app-modal-cancel') {
     $('#release-app-modal').hidden = true;
+    return;
+  }
+
+  // Test Email Button
+  if (clicked.id === 'btn-test-email') {
+    const toInput = $('#email-test-to');
+    const to = (toInput && toInput.value || '').trim();
+    if (!to) {
+      toast('Enter a test recipient email address first.', 'err');
+      return;
+    }
+    clicked.disabled = true;
+    try {
+      await api('/api/platform/email/test', { method: 'POST', body: JSON.stringify({ to }) });
+      toast(`Test email sent to ${to}.`);
+    } catch (err) {
+      toast(`Test email failed: ${err.message}`, 'err');
+    } finally {
+      clicked.disabled = false;
+    }
     return;
   }
 
@@ -4414,6 +4536,52 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
       show('err', err.message || 'The password could not be changed.');
     } finally {
       submitBtn.disabled = false;
+    }
+    return;
+  }
+
+  // Platform Email Settings Form
+  if (event.target.id === 'platform-email-form') {
+    try {
+      const payload = {
+        enabled: Boolean($('#email-enabled')?.checked),
+        smtp_host: ($('#email-host')?.value || '').trim(),
+        smtp_port: Number($('#email-port')?.value || 587),
+        smtp_username: ($('#email-user')?.value || '').trim(),
+        smtp_password: ($('#email-pass')?.value || ''),
+        smtp_from: ($('#email-from')?.value || '').trim(),
+        notification_recipients: ($('#email-recipients')?.value || ''),
+        smtp_use_tls: Boolean($('#email-tls')?.checked),
+        notify_on_runner_failure: Boolean($('#email-notify-failure')?.checked),
+        notify_on_release: Boolean($('#email-notify-release')?.checked),
+      };
+      await api('/api/platform/email', { method: 'PUT', body: JSON.stringify(payload) });
+      toast('Email & notification settings saved.');
+      render('config');
+    } catch (err) {
+      toast(`Failed to save email settings: ${err.message}`, 'err');
+    }
+    return;
+  }
+
+  // Platform SSO Settings Form
+  if (event.target.id === 'platform-sso-form') {
+    try {
+      const payload = {
+        enabled: Boolean($('#sso-enabled')?.checked),
+        provider_name: ($('#sso-provider')?.value || 'SSO').trim(),
+        issuer_url: ($('#sso-issuer')?.value || '').trim(),
+        client_id: ($('#sso-client-id')?.value || '').trim(),
+        client_secret: ($('#sso-client-secret')?.value || ''),
+        scopes: ($('#sso-scopes')?.value || 'openid email profile').trim(),
+        default_role: ($('#sso-role')?.value || 'viewer'),
+        auto_create_users: Boolean($('#sso-auto-create')?.checked),
+      };
+      await api('/api/platform/sso', { method: 'PUT', body: JSON.stringify(payload) });
+      toast('SSO settings saved.');
+      render('config');
+    } catch (err) {
+      toast(`Failed to save SSO settings: ${err.message}`, 'err');
     }
     return;
   }
