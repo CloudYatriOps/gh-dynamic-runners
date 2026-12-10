@@ -758,6 +758,7 @@ def cleanup_idle(idle_threshold_secs: int) -> Dict[str, int]:
 def reaper() -> None:
     """Background loop: reap containers, then run any due cleanup schedule."""
     interval = settings().cleanup_interval
+    last_retention_sweep = 0.0
     while not stop_event.wait(interval):
         try:
             reap_once()
@@ -765,6 +766,16 @@ def reaper() -> None:
             refresh_metrics()
         except Exception:
             logger.exception("reaper_cycle_failed", extra={"component": "cleanup"})
+        try:
+            now_ts = time.monotonic()
+            if now_ts - last_retention_sweep >= 900:
+                ret_cfg = database.get_retention_settings()
+                if ret_cfg.get("enabled", True):
+                    deleted = database.purge_old_data(ret_cfg.get("retention_hours", 24))
+                    logger.info("retention_sweep_complete", extra={"component": "cleanup", "deleted": deleted})
+                last_retention_sweep = now_ts
+        except Exception:
+            logger.exception("retention_sweep_failed", extra={"component": "cleanup"})
         try:
             for schedule in database.due_schedules():
                 try:

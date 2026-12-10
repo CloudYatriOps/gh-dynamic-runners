@@ -1892,6 +1892,65 @@ def test_platform_email_and_sso_settings_endpoints(monkeypatch):
     assert res_status.get_json() == {"enabled": True, "provider_name": "Entra ID"}
 
 
+def test_graph_email_and_retention_endpoints(monkeypatch):
+    from flask import Flask
+    from app.api import bp
+    import app.mailer as mailer
+
+    app = Flask(__name__)
+    app.register_blueprint(bp)
+    client = app.test_client()
+
+    admin_user = {"username": "admin", "role": "admin", "is_admin": True}
+    monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
+    monkeypatch.setattr("app.database.audit", lambda *a, **kw: None)
+
+    store = {}
+    monkeypatch.setattr("app.database.get_platform_setting", lambda k, default=None: store.get(k, default))
+    monkeypatch.setattr("app.database.set_platform_setting", lambda k, v, updated_by="admin": store.__setitem__(k, v))
+
+    res_email = client.put("/api/platform/email", json={
+        "enabled": True,
+        "mode": "graph",
+        "tenant_id": "1b0ba6b0-5f60-4696-acb6-ec91bfcc6425",
+        "client_id": "0d15e267-a2d3-4180-8515-6b0f547b12e9",
+        "client_secret": "graph-secret",
+        "from_email": "winfotest2-deV@winfotest.com",
+        "from_name": "WinfoTest",
+        "notification_recipients": "ops@winfotest.com",
+    })
+    assert res_email.status_code == 200
+    assert res_email.get_json()["email"]["mode"] == "graph"
+    assert res_email.get_json()["email"]["has_client_secret"] is True
+
+    calls = []
+    class MockResp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._data = data
+        def json(self):
+            return self._data
+    def fake_post(url, data=None, json=None, headers=None, timeout=None):
+        calls.append((url, data, json))
+        if "oauth2/v2.0/token" in url:
+            return MockResp(200, {"access_token": "tok-123"})
+        return MockResp(202, {})
+
+    monkeypatch.setattr(mailer.requests, "post", fake_post)
+    ok, err = mailer.send_email("ops@winfotest.com", "Subject", "Body")
+    assert ok is True and err is None
+    assert "graph.microsoft.com/v1.0/users/winfotest2-deV@winfotest.com/sendMail" in calls[1][0]
+
+    res_ret = client.put("/api/platform/retention", json={"enabled": True, "retention_hours": 24})
+    assert res_ret.status_code == 200
+    assert res_ret.get_json()["retention"]["retention_hours"] == 24
+
+    monkeypatch.setattr("app.database.purge_old_data", lambda hours=None: {"executions": 5, "audit_events": 12})
+    res_sweep = client.post("/api/platform/retention/sweep", json={"retention_hours": 24})
+    assert res_sweep.status_code == 200
+    assert res_sweep.get_json()["deleted"]["executions"] == 5
+
+
 
 
 

@@ -10,6 +10,8 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Dict, Optional, Tuple
 
+import requests
+
 from app import database
 from app.platform_config import logger
 
@@ -19,11 +21,24 @@ def _effective_smtp(include_secret: bool = False) -> Dict:
     host = (db_cfg.get("smtp_host") or os.getenv("SMTP_HOST", "")).strip()
     port = int(db_cfg.get("smtp_port") or os.getenv("SMTP_PORT", "587") or 587)
     user = (db_cfg.get("smtp_username") or os.getenv("SMTP_USERNAME") or os.getenv("SMTP_USER", "")).strip()
-    sender = (db_cfg.get("smtp_from") or os.getenv("SMTP_FROM") or os.getenv("SMTP_SENDER") or user).strip()
+    sender = (db_cfg.get("from_email") or db_cfg.get("smtp_from") or os.getenv("SMTP_FROM") or os.getenv("SMTP_SENDER") or user).strip()
     use_tls = db_cfg["smtp_use_tls"] if db_cfg.get("smtp_host") else os.getenv("SMTP_USE_TLS", "true").lower() in {"1", "true", "yes"}
+
+    tenant_id = (db_cfg.get("tenant_id") or "").strip()
+    client_id = (db_cfg.get("client_id") or "").strip()
+    from_name = (db_cfg.get("from_name") or "").strip()
+    has_graph = bool(tenant_id and client_id and sender and (db_cfg.get("has_client_secret") or db_cfg.get("client_secret")))
+    mode = db_cfg.get("mode") or ("smtp" if host else "graph")
+    if mode == "graph" and not has_graph and host:
+        mode = "smtp"
+
     out = {
-        "configured": bool(host),
+        "configured": has_graph if mode == "graph" else bool(host),
         "enabled": bool(db_cfg.get("enabled", False)) or bool(os.getenv("SMTP_HOST", "").strip()),
+        "mode": mode,
+        "tenant_id": tenant_id,
+        "client_id": client_id,
+        "from_name": from_name,
         "host": host,
         "port": port,
         "user": user,
@@ -35,26 +50,90 @@ def _effective_smtp(include_secret: bool = False) -> Dict:
     }
     if include_secret:
         out["password"] = (db_cfg.get("smtp_password") or os.getenv("SMTP_PASSWORD") or os.getenv("SMTP_PASS", "")).strip()
+        out["client_secret"] = (db_cfg.get("client_secret") or "").strip()
     return out
 
 
 def smtp_configured() -> bool:
-    """Returns True if SMTP host is configured in DB settings or environment."""
+    """Returns True if Microsoft Graph email or SMTP host is configured."""
     return bool(_effective_smtp(include_secret=False)["configured"])
 
 
 def get_smtp_config() -> Dict:
-    """Retrieves sanitized SMTP configuration metadata (no passwords)."""
+    """Retrieves sanitized email configuration metadata (no passwords/secrets)."""
     cfg = _effective_smtp(include_secret=False)
     return {
         "configured": cfg["configured"],
         "enabled": cfg["enabled"],
+        "mode": cfg["mode"],
         "host": cfg["host"],
         "port": str(cfg["port"]),
         "user": cfg["user"],
         "from": cfg["from"],
         "tls": str(cfg["tls"]).lower(),
     }
+
+
+def _send_via_graph(
+    cfg: Dict,
+    to_email: str,
+    subject: str,
+    text_content: str,
+    html_content: Optional[str] = None,
+    timeout: int = 15,
+) -> Tuple[bool, Optional[str]]:
+    tenant_id = cfg.get("tenant_id") or ""
+    client_id = cfg.get("client_id") or ""
+    client_secret = cfg.get("client_secret") or ""
+    from_email = cfg.get("from") or ""
+    from_name = cfg.get("from_name") or ""
+    if not (tenant_id and client_id and client_secret and from_email):
+        return False, "Microsoft Graph email requires Tenant ID, Client ID, Client Secret, and From Email"
+    try:
+        tok_resp = requests.post(
+            f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token",
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "scope": "https://graph.microsoft.com/.default",
+                "grant_type": "client_credentials",
+            },
+            timeout=timeout,
+        )
+        if tok_resp.status_code != 200:
+            return False, f"Entra token request failed (HTTP {tok_resp.status_code})"
+        access_token = tok_resp.json().get("access_token")
+        if not access_token:
+            return False, "Entra token response did not include access_token"
+
+        sender_addr: Dict = {"address": from_email}
+        if from_name:
+            sender_addr["name"] = from_name
+        mail_payload = {
+            "message": {
+                "subject": subject,
+                "body": {
+                    "contentType": "HTML" if html_content else "Text",
+                    "content": html_content or text_content,
+                },
+                "from": {"emailAddress": sender_addr},
+                "toRecipients": [{"emailAddress": {"address": to_email}}],
+            },
+            "saveToSentItems": False,
+        }
+        send_resp = requests.post(
+            f"https://graph.microsoft.com/v1.0/users/{from_email}/sendMail",
+            headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
+            json=mail_payload,
+            timeout=timeout,
+        )
+        if send_resp.status_code not in (200, 202):
+            return False, f"Graph sendMail failed (HTTP {send_resp.status_code})"
+        logger.info("graph_email_sent", extra={"component": "mailer", "recipient": to_email, "subject": subject})
+        return True, None
+    except Exception as exc:
+        logger.exception("graph_email_failed", extra={"component": "mailer", "recipient": to_email, "error_type": type(exc).__name__})
+        return False, f"Graph email failed: {type(exc).__name__}"
 
 
 def send_email(
@@ -64,11 +143,16 @@ def send_email(
     html_content: Optional[str] = None,
     timeout: int = 15,
 ) -> Tuple[bool, Optional[str]]:
-    """Sends an email securely using the configured SMTP server.
+    """Sends an email securely using Microsoft Graph (Client ID/Secret) or SMTP.
     
     Returns (success: bool, error_message: Optional[str]).
     """
     cfg = _effective_smtp(include_secret=True)
+    if (cfg.get("mode") == "graph" and (cfg.get("tenant_id") or cfg.get("client_id"))) or (
+        cfg.get("tenant_id") and cfg.get("client_id") and not cfg.get("host")
+    ):
+        return _send_via_graph(cfg, to_email, subject, text_content, html_content=html_content, timeout=timeout)
+
     host = cfg["host"]
     if not host:
         return False, "SMTP is not configured on this controller"

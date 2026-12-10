@@ -584,8 +584,18 @@ def get_email_settings(include_secret: bool = False) -> Dict:
     if not isinstance(raw, dict):
         raw = {}
     stored_pw = str(raw.get("smtp_password") or "")
+    stored_csec = str(raw.get("client_secret") or "")
+    mode = str(raw.get("mode") or ("smtp" if raw.get("smtp_host") else "graph")).lower()
+    if mode not in ("graph", "smtp"):
+        mode = "graph"
     out = {
         "enabled": bool(raw.get("enabled", False)),
+        "mode": mode,
+        "tenant_id": str(raw.get("tenant_id") or ""),
+        "client_id": str(raw.get("client_id") or ""),
+        "from_email": str(raw.get("from_email") or raw.get("smtp_from") or ""),
+        "from_name": str(raw.get("from_name") or ""),
+        "has_client_secret": bool(stored_csec),
         "smtp_host": str(raw.get("smtp_host") or ""),
         "smtp_port": int(raw.get("smtp_port") or 587),
         "smtp_username": str(raw.get("smtp_username") or ""),
@@ -601,6 +611,10 @@ def get_email_settings(include_secret: bool = False) -> Dict:
             out["smtp_password"] = _decrypt_setting_secret("email_settings.smtp_password", stored_pw)
         except Exception:
             out["smtp_password"] = ""
+        try:
+            out["client_secret"] = _decrypt_setting_secret("email_settings.client_secret", stored_csec)
+        except Exception:
+            out["client_secret"] = ""
     return out
 
 
@@ -616,6 +630,14 @@ def set_email_settings(payload: Dict, updated_by: str = "admin") -> Dict:
     else:
         enc_pw = str(existing.get("smtp_password") or "")
 
+    new_csec = payload.get("client_secret")
+    if payload.get("clear_client_secret"):
+        enc_csec = ""
+    elif isinstance(new_csec, str) and new_csec.strip():
+        enc_csec = _encrypt_setting_secret("email_settings.client_secret", new_csec.strip())
+    else:
+        enc_csec = str(existing.get("client_secret") or "")
+
     recipients_raw = payload.get("notification_recipients", [])
     if isinstance(recipients_raw, str):
         recipients = [r.strip() for r in recipients_raw.split(",") if r.strip()]
@@ -624,13 +646,23 @@ def set_email_settings(payload: Dict, updated_by: str = "admin") -> Dict:
     else:
         recipients = []
 
+    mode = str(payload.get("mode") or ("smtp" if payload.get("smtp_host") else "graph")).strip().lower()
+    if mode not in ("graph", "smtp"):
+        mode = "graph"
+
     data = {
         "enabled": bool(payload.get("enabled", False)),
+        "mode": mode,
+        "tenant_id": str(payload.get("tenant_id") or "").strip(),
+        "client_id": str(payload.get("client_id") or "").strip(),
+        "client_secret": enc_csec,
+        "from_email": str(payload.get("from_email") or payload.get("smtp_from") or "").strip(),
+        "from_name": str(payload.get("from_name") or "").strip(),
         "smtp_host": str(payload.get("smtp_host") or "").strip(),
         "smtp_port": int(payload.get("smtp_port") or 587),
         "smtp_username": str(payload.get("smtp_username") or "").strip(),
         "smtp_password": enc_pw,
-        "smtp_from": str(payload.get("smtp_from") or "").strip(),
+        "smtp_from": str(payload.get("smtp_from") or payload.get("from_email") or "").strip(),
         "smtp_use_tls": bool(payload.get("smtp_use_tls", True)),
         "notify_on_runner_failure": bool(payload.get("notify_on_runner_failure", True)),
         "notify_on_release": bool(payload.get("notify_on_release", True)),
@@ -645,10 +677,15 @@ def get_sso_settings(include_secret: bool = False) -> Dict:
     if not isinstance(raw, dict):
         raw = {}
     stored_secret = str(raw.get("client_secret") or "")
+    tenant_id = str(raw.get("tenant_id") or "")
+    issuer_url = str(raw.get("issuer_url") or "")
+    if tenant_id and not issuer_url:
+        issuer_url = f"https://login.microsoftonline.com/{tenant_id}/v2.0"
     out = {
         "enabled": bool(raw.get("enabled", False)),
-        "provider_name": str(raw.get("provider_name") or "SSO"),
-        "issuer_url": str(raw.get("issuer_url") or ""),
+        "provider_name": str(raw.get("provider_name") or "Microsoft Entra ID"),
+        "tenant_id": tenant_id,
+        "issuer_url": issuer_url,
         "client_id": str(raw.get("client_id") or ""),
         "redirect_uri": str(raw.get("redirect_uri") or ""),
         "scopes": str(raw.get("scopes") or "openid email profile"),
@@ -680,10 +717,16 @@ def set_sso_settings(payload: Dict, updated_by: str = "admin") -> Dict:
     if role not in ("viewer", "operator", "admin"):
         role = "viewer"
 
+    tenant_id = str(payload.get("tenant_id") or "").strip()
+    issuer_url = str(payload.get("issuer_url") or "").strip().rstrip("/")
+    if tenant_id and not issuer_url:
+        issuer_url = f"https://login.microsoftonline.com/{tenant_id}/v2.0"
+
     data = {
         "enabled": bool(payload.get("enabled", False)),
-        "provider_name": str(payload.get("provider_name") or "SSO").strip() or "SSO",
-        "issuer_url": str(payload.get("issuer_url") or "").strip().rstrip("/"),
+        "provider_name": str(payload.get("provider_name") or "Microsoft Entra ID").strip() or "Microsoft Entra ID",
+        "tenant_id": tenant_id,
+        "issuer_url": issuer_url,
         "client_id": str(payload.get("client_id") or "").strip(),
         "client_secret": enc_secret,
         "redirect_uri": str(payload.get("redirect_uri") or "").strip(),
@@ -693,6 +736,61 @@ def set_sso_settings(payload: Dict, updated_by: str = "admin") -> Dict:
     }
     set_platform_setting("sso_settings", data, updated_by=updated_by)
     return get_sso_settings(include_secret=False)
+
+
+def get_retention_settings() -> Dict:
+    raw = get_platform_setting("retention_settings", {}) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {
+        "enabled": bool(raw.get("enabled", True)),
+        "retention_hours": max(1, int(raw.get("retention_hours") or 24)),
+        "last_sweep_at": raw.get("last_sweep_at"),
+        "last_sweep_deleted": raw.get("last_sweep_deleted") or {},
+    }
+
+
+def set_retention_settings(payload: Dict, updated_by: str = "admin") -> Dict:
+    existing = get_retention_settings()
+    hours = max(1, min(8760, int(payload.get("retention_hours") or existing.get("retention_hours") or 24)))
+    data = {
+        "enabled": bool(payload.get("enabled", existing.get("enabled", True))),
+        "retention_hours": hours,
+        "last_sweep_at": existing.get("last_sweep_at"),
+        "last_sweep_deleted": existing.get("last_sweep_deleted") or {},
+    }
+    set_platform_setting("retention_settings", data, updated_by=updated_by)
+    return get_retention_settings()
+
+
+def purge_old_data(retention_hours: Optional[int] = None) -> Dict[str, int]:
+    """Delete operational database records older than retention_hours (default 24h)."""
+    if not available():
+        return {}
+    cfg = get_retention_settings()
+    hours = max(1, int(retention_hours or cfg.get("retention_hours") or 24))
+    deleted: Dict[str, int] = {}
+    with cursor(commit=True) as cur:
+        queries = [
+            ("executions", "DELETE FROM executions WHERE created_at < now() - (%s * interval '1 hour') AND state NOT IN ('starting', 'running', 'provisioning')"),
+            ("webhook_deliveries", "DELETE FROM webhook_deliveries WHERE received_at < now() - (%s * interval '1 hour')"),
+            ("audit_events", "DELETE FROM audit_events WHERE created_at < now() - (%s * interval '1 hour')"),
+            ("cleanup_runs", "DELETE FROM cleanup_runs WHERE started_at < now() - (%s * interval '1 hour')"),
+            ("login_attempts", "DELETE FROM login_attempts WHERE attempted_at < now() - (%s * interval '1 hour')"),
+            ("ui_sessions", "DELETE FROM ui_sessions WHERE expires_at < now()"),
+            ("password_reset_tokens", "DELETE FROM password_reset_tokens WHERE expires_at < now()"),
+        ]
+        for table_name, sql in queries:
+            if "%s" in sql:
+                cur.execute(sql, (hours,))
+            else:
+                cur.execute(sql)
+            deleted[table_name] = cur.rowcount or 0
+
+    cfg["last_sweep_at"] = datetime.now(timezone.utc).isoformat()
+    cfg["last_sweep_deleted"] = deleted
+    set_platform_setting("retention_settings", cfg, updated_by="system")
+    return deleted
 
 
 # --------------------------------------------------------------------------

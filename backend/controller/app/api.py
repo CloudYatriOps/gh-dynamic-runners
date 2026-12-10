@@ -852,6 +852,33 @@ def put_platform_sso():
     return jsonify({"status": "ok", "sso": saved})
 
 
+@bp.get("/api/platform/retention")
+@require_admin
+def get_platform_retention():
+    return jsonify({"retention": database.get_retention_settings()})
+
+
+@bp.put("/api/platform/retention")
+@require_admin
+def put_platform_retention():
+    caller = request.user.get("username", "admin")
+    body = request.get_json(silent=True) or {}
+    saved = database.set_retention_settings(body, updated_by=caller)
+    database.audit(caller, "retention_settings_updated", detail={"enabled": saved["enabled"], "retention_hours": saved["retention_hours"]})
+    return jsonify({"status": "ok", "retention": saved})
+
+
+@bp.post("/api/platform/retention/sweep")
+@require_admin
+def post_platform_retention_sweep():
+    caller = request.user.get("username", "admin")
+    body = request.get_json(silent=True) or {}
+    hours = body.get("retention_hours")
+    deleted = database.purge_old_data(int(hours) if hours else None)
+    database.audit(caller, "retention_sweep_manual", detail={"deleted": deleted})
+    return jsonify({"status": "ok", "deleted": deleted, "retention": database.get_retention_settings()})
+
+
 @bp.get("/api/platform/storage")
 @require_auth
 def get_storage_status():

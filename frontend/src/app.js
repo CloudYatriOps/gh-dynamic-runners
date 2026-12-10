@@ -742,7 +742,7 @@ function profileMissingCredentials(p) {
 
 views.config = async () => {
   const isAdmin = currentUserRole === 'admin';
-  const [cfg, credsData, profilesData, capacityData, provisioning, emailData, ssoData] = await Promise.all([
+  const [cfg, credsData, profilesData, capacityData, provisioning, emailData, ssoData, retentionData] = await Promise.all([
     api('/api/config'),
     api('/api/credentials'),
     api('/api/profiles'),
@@ -750,6 +750,7 @@ views.config = async () => {
     api('/api/platform/provisioning').catch(() => null),
     isAdmin ? api('/api/platform/email').catch(() => null) : Promise.resolve(null),
     isAdmin ? api('/api/platform/sso').catch(() => null) : Promise.resolve(null),
+    isAdmin ? api('/api/platform/retention').catch(() => null) : Promise.resolve(null),
   ]);
   const profiles = (profilesData && profilesData.profiles) || cfg.profiles || [];
   const credentials = (credsData && credsData.credentials) || [];
@@ -855,26 +856,48 @@ views.config = async () => {
           const em = (emailData && emailData.email) || {};
           const eff = (emailData && emailData.effective_smtp) || {};
           const sso = (ssoData && ssoData.sso) || {};
+          const ret = (retentionData && retentionData.retention) || { enabled: true, retention_hours: 24 };
+          const emailMode = em.mode || (em.smtp_host ? 'smtp' : 'graph');
           const callbackUrl = `${window.location.origin}/api/auth/sso/callback`;
           return `
             <div class="config-grid" style="margin-top:1.5rem;">
               <div class="config-block">
-                <h3>Email &amp; Notifications (SMTP)</h3>
-                <p class="muted small">Configure SMTP for password resets and automated email alerts on runner failures or releases.${eff.configured && !em.smtp_host ? ' Currently inheriting SMTP host from environment.' : ''}</p>
+                <h3>Email &amp; Notifications</h3>
+                <p class="muted small">Configure Microsoft Graph (Client ID / Secret) or SMTP for password resets and automated alerts.${eff.configured ? ' Delivery is configured.' : ''}</p>
                 <form id="platform-email-form" style="margin-top:0.75rem;display:flex;flex-direction:column;gap:0.65rem;">
                   <label class="checkbox-label"><input type="checkbox" id="email-enabled" ${em.enabled ? 'checked' : ''}> Enable email notifications</label>
-                  <div style="display:grid;grid-template-columns:2fr 1fr;gap:0.5rem;">
-                    <div class="field-group"><label for="email-host">SMTP Host</label><input id="email-host" type="text" value="${esc(em.smtp_host || '')}" placeholder="${esc(eff.host || 'smtp.office365.com')}"></div>
-                    <div class="field-group"><label for="email-port">Port</label><input id="email-port" type="number" value="${esc(em.smtp_port || 587)}"></div>
+                  <div class="field-group">
+                    <label for="email-mode">Delivery Provider</label>
+                    <select id="email-mode" onchange="const g=this.value==='graph';document.getElementById('email-graph-fields').hidden=!g;document.getElementById('email-smtp-fields').hidden=g;">
+                      <option value="graph" ${emailMode === 'graph' ? 'selected' : ''}>Microsoft Graph / Entra ID (Client ID &amp; Secret)</option>
+                      <option value="smtp" ${emailMode === 'smtp' ? 'selected' : ''}>SMTP Server</option>
+                    </select>
                   </div>
-                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
-                    <div class="field-group"><label for="email-user">SMTP Username</label><input id="email-user" type="text" value="${esc(em.smtp_username || '')}" placeholder="alerts@example.com"></div>
-                    <div class="field-group"><label for="email-pass">SMTP Password</label><input id="email-pass" type="password" placeholder="${em.has_smtp_password ? 'Saved (leave blank to keep)' : 'Enter SMTP password'}"></div>
+                  <div id="email-graph-fields" ${emailMode === 'graph' ? '' : 'hidden'} style="display:flex;flex-direction:column;gap:0.65rem;">
+                    <div class="field-group"><label for="email-tenant-id">Tenant ID</label><input id="email-tenant-id" type="text" value="${esc(em.tenant_id || '')}" placeholder="1b0ba6b0-5f60-4696-acb6-ec91bfcc6425"></div>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
+                      <div class="field-group"><label for="email-client-id">Client ID</label><input id="email-client-id" type="text" value="${esc(em.client_id || '')}" placeholder="0d15e267-a2d3-4180-8515-6b0f547b12e9"></div>
+                      <div class="field-group"><label for="email-client-secret">Client Secret</label><input id="email-client-secret" type="password" placeholder="${em.has_client_secret ? 'Saved (leave blank to keep)' : 'Enter client secret'}"></div>
+                    </div>
+                    <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:0.5rem;">
+                      <div class="field-group"><label for="email-from-email">From Email</label><input id="email-from-email" type="email" value="${esc(em.from_email || em.smtp_from || '')}" placeholder="alerts@example.com"></div>
+                      <div class="field-group"><label for="email-from-name">From Name</label><input id="email-from-name" type="text" value="${esc(em.from_name || '')}" placeholder="GHA Runners"></div>
+                    </div>
                   </div>
-                  <div class="field-group"><label for="email-from">From Address</label><input id="email-from" type="email" value="${esc(em.smtp_from || '')}" placeholder="gha-runners@example.com"></div>
+                  <div id="email-smtp-fields" ${emailMode === 'smtp' ? '' : 'hidden'} style="display:flex;flex-direction:column;gap:0.65rem;">
+                    <div style="display:grid;grid-template-columns:2fr 1fr;gap:0.5rem;">
+                      <div class="field-group"><label for="email-host">SMTP Host</label><input id="email-host" type="text" value="${esc(em.smtp_host || '')}" placeholder="${esc(eff.host || 'smtp.office365.com')}"></div>
+                      <div class="field-group"><label for="email-port">Port</label><input id="email-port" type="number" value="${esc(em.smtp_port || 587)}"></div>
+                    </div>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
+                      <div class="field-group"><label for="email-user">SMTP Username</label><input id="email-user" type="text" value="${esc(em.smtp_username || '')}" placeholder="alerts@example.com"></div>
+                      <div class="field-group"><label for="email-pass">SMTP Password</label><input id="email-pass" type="password" placeholder="${em.has_smtp_password ? 'Saved (leave blank to keep)' : 'Enter SMTP password'}"></div>
+                    </div>
+                    <div class="field-group"><label for="email-from">From Address</label><input id="email-from" type="email" value="${esc(em.smtp_from || '')}" placeholder="gha-runners@example.com"></div>
+                    <label class="checkbox-label"><input type="checkbox" id="email-tls" ${em.smtp_use_tls !== false ? 'checked' : ''}> Use STARTTLS</label>
+                  </div>
                   <div class="field-group"><label for="email-recipients">Alert Recipients (comma-separated)</label><input id="email-recipients" type="text" value="${esc((em.notification_recipients || []).join(', '))}" placeholder="devops@example.com, ops@example.com"></div>
                   <div style="display:flex;gap:1rem;flex-wrap:wrap;">
-                    <label class="checkbox-label"><input type="checkbox" id="email-tls" ${em.smtp_use_tls !== false ? 'checked' : ''}> Use STARTTLS</label>
                     <label class="checkbox-label"><input type="checkbox" id="email-notify-failure" ${em.notify_on_runner_failure !== false ? 'checked' : ''}> Runner failures</label>
                     <label class="checkbox-label"><input type="checkbox" id="email-notify-release" ${em.notify_on_release !== false ? 'checked' : ''}> Releases</label>
                   </div>
@@ -887,12 +910,15 @@ views.config = async () => {
               </div>
 
               <div class="config-block">
-                <h3>Single Sign-On (OIDC)</h3>
-                <p class="muted small">Configure OpenID Connect (Microsoft Entra ID, Okta, Google) for console login. Callback URL: <code class="mono">${esc(callbackUrl)}</code></p>
+                <h3>Single Sign-On (OIDC / Entra ID)</h3>
+                <p class="muted small">Configure OpenID Connect using Tenant ID or Issuer URL, Client ID, and Client Secret. Callback URL: <code class="mono">${esc(callbackUrl)}</code></p>
                 <form id="platform-sso-form" style="margin-top:0.75rem;display:flex;flex-direction:column;gap:0.65rem;">
                   <label class="checkbox-label"><input type="checkbox" id="sso-enabled" ${sso.enabled ? 'checked' : ''}> Enable SSO Sign-In</label>
-                  <div class="field-group"><label for="sso-provider">Provider Display Name</label><input id="sso-provider" type="text" value="${esc(sso.provider_name || 'Microsoft Entra ID')}" placeholder="Microsoft Entra ID"></div>
-                  <div class="field-group"><label for="sso-issuer">OIDC Issuer URL</label><input id="sso-issuer" type="url" value="${esc(sso.issuer_url || '')}" placeholder="https://login.microsoftonline.com/<tenant-id>/v2.0"></div>
+                  <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
+                    <div class="field-group"><label for="sso-provider">Provider Name</label><input id="sso-provider" type="text" value="${esc(sso.provider_name || 'Microsoft Entra ID')}" placeholder="Microsoft Entra ID"></div>
+                    <div class="field-group"><label for="sso-tenant-id">Tenant ID (Entra ID)</label><input id="sso-tenant-id" type="text" value="${esc(sso.tenant_id || '')}" placeholder="1b0ba6b0-5f60-4696-acb6-ec91bfcc6425"></div>
+                  </div>
+                  <div class="field-group"><label for="sso-issuer">OIDC Issuer URL (auto-filled from Tenant ID if blank)</label><input id="sso-issuer" type="url" value="${esc(sso.issuer_url || '')}" placeholder="https://login.microsoftonline.com/<tenant-id>/v2.0"></div>
                   <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
                     <div class="field-group"><label for="sso-client-id">Client ID</label><input id="sso-client-id" type="text" value="${esc(sso.client_id || '')}" placeholder="Application (client) ID"></div>
                     <div class="field-group"><label for="sso-client-secret">Client Secret</label><input id="sso-client-secret" type="password" placeholder="${sso.has_client_secret ? 'Saved (leave blank to keep)' : 'Enter client secret'}"></div>
@@ -913,6 +939,20 @@ views.config = async () => {
                   </div>
                 </form>
               </div>
+            </div>
+
+            <div class="config-block" style="margin-top:1.5rem;">
+              <h3>Database Retention (Auto-Sweep)</h3>
+              <p class="muted small">Automatically purges operational records (executions, webhook deliveries, audit events, cleanup runs, expired sessions) older than the retention window.${ret.last_sweep_at ? ` Last sweep: ${when(ret.last_sweep_at)}.` : ''}</p>
+              <form id="platform-retention-form" style="margin-top:0.75rem;display:flex;gap:1rem;align-items:flex-end;flex-wrap:wrap;">
+                <label class="checkbox-label"><input type="checkbox" id="retention-enabled" ${ret.enabled !== false ? 'checked' : ''}> Enable automatic sweep</label>
+                <div class="field-group" style="max-width:160px;">
+                  <label for="retention-hours">Retention Window (hours)</label>
+                  <input id="retention-hours" type="number" min="1" max="8760" value="${esc(ret.retention_hours || 24)}">
+                </div>
+                <button type="submit" class="primary btn-sm">Save Retention</button>
+                <button type="button" class="ghost btn-sm" id="btn-retention-sweep">Sweep Now</button>
+              </form>
             </div>
           `;
         })() : ''}
@@ -3953,6 +3993,23 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  // Manual Retention Sweep Button
+  if (clicked.id === 'btn-retention-sweep') {
+    clicked.disabled = true;
+    try {
+      const hours = Number($('#retention-hours')?.value || 24);
+      const res = await api('/api/platform/retention/sweep', { method: 'POST', body: JSON.stringify({ retention_hours: hours }) });
+      const total = Object.values(res.deleted || {}).reduce((a, b) => a + Number(b || 0), 0);
+      toast(`Database sweep completed: ${total} old record(s) deleted.`);
+      render('config');
+    } catch (err) {
+      toast(`Retention sweep failed: ${err.message}`, 'err');
+    } finally {
+      clicked.disabled = false;
+    }
+    return;
+  }
+
   // Test Email Button
   if (clicked.id === 'btn-test-email') {
     const toInput = $('#email-test-to');
@@ -4545,6 +4602,12 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
     try {
       const payload = {
         enabled: Boolean($('#email-enabled')?.checked),
+        mode: ($('#email-mode')?.value || 'graph'),
+        tenant_id: ($('#email-tenant-id')?.value || '').trim(),
+        client_id: ($('#email-client-id')?.value || '').trim(),
+        client_secret: ($('#email-client-secret')?.value || ''),
+        from_email: ($('#email-from-email')?.value || '').trim(),
+        from_name: ($('#email-from-name')?.value || '').trim(),
         smtp_host: ($('#email-host')?.value || '').trim(),
         smtp_port: Number($('#email-port')?.value || 587),
         smtp_username: ($('#email-user')?.value || '').trim(),
@@ -4569,7 +4632,8 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
     try {
       const payload = {
         enabled: Boolean($('#sso-enabled')?.checked),
-        provider_name: ($('#sso-provider')?.value || 'SSO').trim(),
+        provider_name: ($('#sso-provider')?.value || 'Microsoft Entra ID').trim(),
+        tenant_id: ($('#sso-tenant-id')?.value || '').trim(),
         issuer_url: ($('#sso-issuer')?.value || '').trim(),
         client_id: ($('#sso-client-id')?.value || '').trim(),
         client_secret: ($('#sso-client-secret')?.value || ''),
@@ -4582,6 +4646,22 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
       render('config');
     } catch (err) {
       toast(`Failed to save SSO settings: ${err.message}`, 'err');
+    }
+    return;
+  }
+
+  // Platform Retention Settings Form
+  if (event.target.id === 'platform-retention-form') {
+    try {
+      const payload = {
+        enabled: Boolean($('#retention-enabled')?.checked),
+        retention_hours: Number($('#retention-hours')?.value || 24),
+      };
+      await api('/api/platform/retention', { method: 'PUT', body: JSON.stringify(payload) });
+      toast('Database retention settings saved.');
+      render('config');
+    } catch (err) {
+      toast(`Failed to save retention settings: ${err.message}`, 'err');
     }
     return;
   }
