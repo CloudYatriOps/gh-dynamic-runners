@@ -10,8 +10,9 @@ A just-in-time runner is not bound to the job it was started for: GitHub gives
 it to ANY queued job whose labels match, usually the oldest. So a runner
 started for job B can run job A, exit 0, and leave its execution (recorded
 against B) "completed" while B is still queued on GitHub. The job's status on
-GitHub is the truth: a "completed" execution whose job is still queued is
-treated as handed off and the job gets a new runner.
+GitHub is the truth: an execution whose runner exited 0 (recorded "completed",
+or "failed" with job_result:... when the job it ran failed) while its job is
+still queued is treated as handed off and the job gets a new runner.
 """
 from datetime import datetime, timezone
 import threading
@@ -93,7 +94,10 @@ def poll_once() -> dict:
                     state = existing.get("state")
                     retries = int(existing.get("retry_count") or 0)
 
-                    if state == "completed":
+                    # A runner that exited 0 ran some job to its end, whether that
+                    # job passed ("completed") or failed ("failed", job_result:...).
+                    ran_a_job = state == "completed" or (state == "failed" and existing.get("exit_code") == 0)
+                    if ran_a_job:
                         # The runner exited cleanly, yet GitHub still lists this
                         # job as queued: GitHub gave that runner to another job.
                         if _seconds_since(existing.get("completed_at")) < HANDOFF_GRACE_SECONDS:

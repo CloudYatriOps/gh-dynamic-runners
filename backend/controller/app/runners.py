@@ -587,10 +587,43 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
     }
 
 
+# The runner prints one line per finished job to stdout, e.g.
+#   "2026-12-11 10:01:00Z: Job build completed with result: Failed"
+# Results: Succeeded, SucceededWithIssues, Failed, Canceled, Skipped, Abandoned.
+_JOB_RESULT_RE = re.compile(r"completed with result: (\w+)")
+JOB_RESULTS_OK = {"Succeeded", "SucceededWithIssues", "Skipped"}
+
+
+def job_result_from_logs(raw) -> Optional[str]:
+    """The result of the last job the runner reports in its container log, or None."""
+    if not raw:
+        return None
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    matches = _JOB_RESULT_RE.findall(text)
+    return matches[-1] if matches else None
+
+
+def exited_outcome(exit_code: Optional[int], job_result: Optional[str]) -> Dict:
+    """State fields for a runner container that exited on its own.
+
+    The runner process exits 0 after its one job whether that job passed or
+    failed, so a clean exit code alone does not mean the job succeeded: the
+    job result it logged decides. Without a logged result, the exit code is all
+    there is to go on.
+    """
+    if exit_code != 0:
+        return {"state": "failed", "exit_code": exit_code,
+                "failure_reason": f"runner_exit_code:{exit_code if exit_code is not None else 'unknown'}"}
+    if job_result and job_result not in JOB_RESULTS_OK:
+        return {"state": "failed", "exit_code": exit_code, "failure_reason": f"job_result:{job_result}"}
+    return {"state": "completed", "exit_code": exit_code, "failure_reason": None}
+
+
 def archive_and_remove(container, reason: str) -> None:
     execution_id = container.labels.get(LABEL_EXECUTION, "")
     log_path = None
     exit_code = None
+    job_result = None
     try:
         container.reload()
         exit_code = (getattr(container, "attrs", None) or {}).get("State", {}).get("ExitCode")
@@ -598,6 +631,7 @@ def archive_and_remove(container, reason: str) -> None:
         logger.exception("exit_code_read_failed", extra={"component": "cleanup", "runner": container.name})
     try:
         raw = container.logs(stdout=True, stderr=True, timestamps=True)
+        job_result = job_result_from_logs(raw)
         if execution_id:
             log_path = execution_log.write_container_logs(execution_id, raw)
     except Exception:
@@ -605,13 +639,14 @@ def archive_and_remove(container, reason: str) -> None:
     try:
         container.remove(force=True)
         if execution_id:
-            execution_log.append(execution_id, "cleanup", "container removed", reason=reason)
+            execution_log.append(execution_id, "cleanup", "container removed", reason=reason,
+                                 exit_code=exit_code, job_result=job_result)
             fields = {"completed_at": datetime.now(timezone.utc), "log_path": log_path}
             if reason == "exited":
-                clean = exit_code == 0
-                fields.update(state="completed" if clean else "failed", exit_code=exit_code,
-                              failure_reason=None if clean else f"runner_exit_code:{exit_code if exit_code is not None else 'unknown'}")
-                if not clean:
+                fields.update(exited_outcome(exit_code, job_result))
+                # Mail only when the runner itself broke (non-zero exit); a job
+                # that failed on a working runner is GitHub's to report.
+                if exit_code != 0:
                     try:
                         from app.mailer import send_notification
                         exec_rec = database.get_execution(execution_id) or {}
