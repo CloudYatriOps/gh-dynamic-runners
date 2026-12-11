@@ -155,7 +155,7 @@ jobs:
         run: |
           image="${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}"
           test "$(docker run --rm --entrypoint id "$image" -u)" != "0"
-          docker run --rm --entrypoint /bin/bash "$image" -c 'set -e; python3 --version; gh --version | head -1; kubectl version --client >/dev/null; helm version --short; docker --version; terraform -version | head -1'
+          docker run --rm --entrypoint /bin/bash "$image" -c 'set -e; python3 --version; gh --version | head -1; kubectl version --client >/dev/null; helm version --short; docker --version; terraform -version | head -1; aws --version; az version >/dev/null; oci --version; liquibase --version | head -1; psql --version; kubeconform -v; kubectl-validate --help >/dev/null; trivy --version | head -1'
 
       - name: Deploy the bundle on this runner with the deploy script and exercise the stack
         env:

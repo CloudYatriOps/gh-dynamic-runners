@@ -21,13 +21,14 @@ The complete guide, from fork to upgrades, rollback, backup and key rotation, is
 
 ## What runs on the server
 
-| Service | Role |
-|---|---|
-| Caddy | TLS and the console; the only published ports (80, 443) |
-| Controller | Polls GitHub, starts and removes runner containers, serves the API |
-| PostgreSQL | Executions, users, sessions, profiles, encrypted credential content, audit trail |
+| Service | Image | Role |
+|---|---|---|
+| Caddy | `caddy:2-alpine` | TLS and the console; the only published ports (80, 443) |
+| Controller | `<owner>/<repo>-controller` (built by `Build`) | Polls GitHub, starts/reaps runner containers, archives container logs, runs 24h DB auto-sweep, serves API + SSO + Graph/SMTP mail |
+| PostgreSQL | `postgres:17-alpine` | Executions, users, sessions, profiles, encrypted credentials, SSO/email settings, audit trail |
+| Runner containers | `<owner>/<repo>-runner` (built by `Build`) | Single-use `ubuntu:24.04` runners (UID `10001`) with `oci`, `aws`, `az`, `terraform`, `liquibase`, `psql`, `kubectl`, `helm`, `helmfile`, `helm-docs`, `argocd`, `kubeconform`, `kubectl-validate`, `trivy`, `gh`, and `docker` pre-installed |
 
-Runner containers are created from the runner image and get neither the Docker socket nor the controller's GitHub token unless a profile opts in.
+All tenant IDs, client IDs, secrets, and credentials are configured through **Configuration → Platform** and **Configuration → Credentials** (and **Configuration → Users** for RBAC) — nothing is hardcoded in source, so the exact same `Build` + `Deploy` pipeline can stand up a brand new server cleanly. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the Mermaid architecture diagram.
 
 ## Reference documents
 

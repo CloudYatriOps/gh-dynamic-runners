@@ -11,6 +11,10 @@ FROM ubuntu:24.04
 
 ARG RUNNER_VERSION=2.337.0
 ARG TERRAFORM_VERSION=1.9.5
+ARG LIQUIBASE_VERSION=5.0.5
+ARG KUBECONFORM_VERSION=0.8.0
+ARG KUBECTL_VALIDATE_VERSION=0.0.4
+ARG TRIVY_VERSION=0.77.0
 ARG TARGETARCH=x64
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -21,7 +25,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # process crashes on startup (FailFast, exit 134).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq libicu74 python3 python3-pip python3-venv unzip wget gnupg apt-transport-https sudo \
+      ca-certificates curl git jq libicu74 python3 python3-pip python3-venv unzip wget gnupg apt-transport-https lsb-release sudo postgresql-client openjdk-21-jre-headless \
  && mkdir -p -m 755 /etc/apt/keyrings \
  && wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
  && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
@@ -29,8 +33,11 @@ RUN apt-get update \
  && curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
  && chmod go+r /etc/apt/keyrings/docker.gpg \
  && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null \
+ && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /etc/apt/keyrings/microsoft.gpg \
+ && chmod go+r /etc/apt/keyrings/microsoft.gpg \
+ && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/microsoft.gpg] https://packages.microsoft.com/repos/azure-cli/ noble main" | tee /etc/apt/sources.list.d/azure-cli.list > /dev/null \
  && apt-get update \
- && apt-get install -y --no-install-recommends gh docker-ce-cli docker-buildx-plugin docker-compose-plugin \
+ && apt-get install -y --no-install-recommends gh docker-ce-cli docker-buildx-plugin docker-compose-plugin azure-cli \
  && curl -fsSL -o /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
  && unzip -q /tmp/terraform.zip -d /usr/local/bin/ \
  && chmod +x /usr/local/bin/terraform \
@@ -62,8 +69,29 @@ RUN apt-get update \
  # Install ArgoCD CLI
  && curl -fsSL -o /usr/local/bin/argocd "https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64" \
  && chmod +x /usr/local/bin/argocd \
+ # Install Liquibase CLI
+ && mkdir -p /opt/liquibase \
+ && curl -fsSL -o /tmp/liquibase.tar.gz "https://github.com/liquibase/liquibase/releases/download/v${LIQUIBASE_VERSION}/liquibase-${LIQUIBASE_VERSION}.tar.gz" \
+ && tar -xzf /tmp/liquibase.tar.gz -C /opt/liquibase \
+ && ln -sf /opt/liquibase/liquibase /usr/local/bin/liquibase \
+ && rm -f /tmp/liquibase.tar.gz \
+ # Install kubeconform
+ && curl -fsSL -o /tmp/kubeconform.tar.gz "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+ && tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform \
+ && chmod +x /usr/local/bin/kubeconform \
+ && rm -f /tmp/kubeconform.tar.gz \
+ # Install kubectl-validate
+ && curl -fsSL -o /tmp/kubectl-validate.tar.gz "https://github.com/kubernetes-sigs/kubectl-validate/releases/download/v${KUBECTL_VALIDATE_VERSION}/kubectl-validate_linux_amd64.tar.gz" \
+ && tar -xzf /tmp/kubectl-validate.tar.gz -C /usr/local/bin kubectl-validate \
+ && chmod +x /usr/local/bin/kubectl-validate \
+ && rm -f /tmp/kubectl-validate.tar.gz \
+ # Install Trivy
+ && curl -fsSL -o /tmp/trivy.tar.gz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+ && tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy \
+ && chmod +x /usr/local/bin/trivy \
+ && rm -f /tmp/trivy.tar.gz \
  # Ensure all CLI tools and Python venv are world readable and executable by runner user
- && chmod -R a+rX /opt/oci-cli-venv /usr/local/bin /usr/local/aws-cli \
+ && chmod -R a+rX /opt/oci-cli-venv /opt/liquibase /usr/local/bin /usr/local/aws-cli \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*
 
 RUN groupadd -f docker \

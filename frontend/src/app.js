@@ -883,9 +883,9 @@ views.config = async () => {
                     </select>
                   </div>
                   <div id="email-graph-fields" ${emailMode === 'graph' ? '' : 'hidden'} style="display:flex;flex-direction:column;gap:0.65rem;">
-                    <div class="field-group"><label for="email-tenant-id">Tenant ID</label><input id="email-tenant-id" type="text" value="${esc(em.tenant_id || '')}" placeholder="1b0ba6b0-5f60-4696-acb6-ec91bfcc6425"></div>
+                    <div class="field-group"><label for="email-tenant-id">Tenant ID</label><input id="email-tenant-id" type="text" value="${esc(em.tenant_id || '')}" placeholder="<tenant-id>"></div>
                     <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
-                      <div class="field-group"><label for="email-client-id">Client ID</label><input id="email-client-id" type="text" value="${esc(em.client_id || '')}" placeholder="0d15e267-a2d3-4180-8515-6b0f547b12e9"></div>
+                      <div class="field-group"><label for="email-client-id">Client ID</label><input id="email-client-id" type="text" value="${esc(em.client_id || '')}" placeholder="<client-id>"></div>
                       <div class="field-group"><label for="email-client-secret">Client Secret</label><input id="email-client-secret" type="password" placeholder="${em.has_client_secret ? 'Saved (leave blank to keep)' : 'Enter client secret'}"></div>
                     </div>
                     <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:0.5rem;">
@@ -925,7 +925,7 @@ views.config = async () => {
                   <label class="checkbox-label"><input type="checkbox" id="sso-enabled" ${sso.enabled ? 'checked' : ''}> Enable SSO Sign-In</label>
                   <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
                     <div class="field-group"><label for="sso-provider">Provider Name</label><input id="sso-provider" type="text" value="${esc(sso.provider_name || 'Microsoft Entra ID')}" placeholder="Microsoft Entra ID"></div>
-                    <div class="field-group"><label for="sso-tenant-id">Tenant ID (Entra ID)</label><input id="sso-tenant-id" type="text" value="${esc(sso.tenant_id || '')}" placeholder="1b0ba6b0-5f60-4696-acb6-ec91bfcc6425"></div>
+                    <div class="field-group"><label for="sso-tenant-id">Tenant ID (Entra ID)</label><input id="sso-tenant-id" type="text" value="${esc(sso.tenant_id || '')}" placeholder="<tenant-id>"></div>
                   </div>
                   <div class="field-group"><label for="sso-issuer">OIDC Issuer URL (auto-filled from Tenant ID if blank)</label><input id="sso-issuer" type="url" value="${esc(sso.issuer_url || '')}" placeholder="https://login.microsoftonline.com/<tenant-id>/v2.0"></div>
                   <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
