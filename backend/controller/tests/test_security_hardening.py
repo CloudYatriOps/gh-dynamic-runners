@@ -363,14 +363,15 @@ def test_a_finished_runner_for_a_job_does_not_block_its_reprovisioning_and_the_r
 
 
 class RunnerStub(StubContainer):
-    def __init__(self, name, exit_code, status="exited"):
+    def __init__(self, name, exit_code, status="exited", log=b""):
         super().__init__(name, status=status)
         self.attrs = {"State": {"ExitCode": exit_code}}
         self.labels[rn.LABEL_EXECUTION] = f"exec-{name}"
         self.id = name
+        self._log = log
 
     def logs(self, **kwargs):
-        return b""
+        return self._log
 
     def remove(self, force=False):
         self.removed = True
@@ -388,6 +389,32 @@ def test_the_runner_exit_code_decides_whether_an_execution_is_recorded_as_comple
     assert updates["exec-unknown"]["state"] == "failed" and updates["exec-unknown"]["failure_reason"] == "runner_exit_code:unknown"
     rn.archive_and_remove(RunnerStub("stale", 0, status="running"), "stale")
     assert updates["exec-stale"]["state"] == "stale"
+
+
+def _runner_log(result):
+    return (
+        "2026-12-11T10:00:00.000000000Z 2026-12-11 10:00:00Z: Listening for Jobs\n"
+        "2026-12-11T10:00:05.000000000Z 2026-12-11 10:00:05Z: Running job: build (linux)\n"
+        f"2026-12-11T10:01:00.000000000Z 2026-12-11 10:01:00Z: Job build (linux) completed with result: {result}\n"
+    ).encode()
+
+
+def test_a_runner_that_exits_0_after_a_failed_job_is_recorded_as_failed(monkeypatch):
+    updates = {}
+    monkeypatch.setattr(rn.execution_log, "write_container_logs", lambda execution_id, raw: "/log")
+    monkeypatch.setattr(rn.execution_log, "append", lambda *a, **k: None)
+    monkeypatch.setattr(db, "update_execution", lambda execution_id, **fields: updates.update({execution_id: fields}))
+    for name, result in (("passed", "Succeeded"), ("warned", "SucceededWithIssues"),
+                         ("broke", "Failed"), ("cancelled", "Canceled")):
+        rn.archive_and_remove(RunnerStub(name, 0, log=_runner_log(result)), "exited")
+    assert updates["exec-passed"]["state"] == "completed" and updates["exec-passed"]["failure_reason"] is None
+    assert updates["exec-warned"]["state"] == "completed"
+    assert updates["exec-broke"]["state"] == "failed" and updates["exec-broke"]["failure_reason"] == "job_result:Failed"
+    assert updates["exec-broke"]["exit_code"] == 0
+    assert updates["exec-cancelled"]["state"] == "failed" and updates["exec-cancelled"]["failure_reason"] == "job_result:Canceled"
+    # A crashed runner keeps its exit-code reason even if it logged a job result.
+    rn.archive_and_remove(RunnerStub("oom", 137, log=_runner_log("Succeeded")), "exited")
+    assert updates["exec-oom"]["failure_reason"] == "runner_exit_code:137"
 
 
 def test_orphan_cleanup_only_deletes_runners_this_controller_created(monkeypatch):

@@ -998,6 +998,25 @@ def test_poller_reprovisions_a_job_whose_runner_was_taken_by_another_job(monkeyp
     assert audits[0][2]["previous_runner"] == existing["runner_name"]
 
 
+def test_poller_treats_a_clean_exit_after_a_failed_job_as_a_handoff(monkeypatch):
+    """The runner exited 0 but the job it ran failed, so its execution is
+    'failed' with job_result:Failed. It still ran a job: if its own job is still
+    queued, that is a handoff, not a runner that died without starting."""
+    from datetime import datetime, timedelta
+    from app.poller import poll_once
+
+    existing = {
+        "execution_id": "exec-ran-failing-job", "github_job_id": 555, "state": "failed",
+        "exit_code": 0, "failure_reason": "job_result:Failed",
+        "runner_name": "shiv-winfo-rg-dynamic-runner-20261211-065220-52f208",
+        "retry_count": 0, "completed_at": datetime.now(timezone.utc) - timedelta(minutes=5),
+    }
+    updated, audits, dispatched = _poller_with_one_queued_job(monkeypatch, existing)
+
+    assert poll_once()["started"] == 1
+    assert audits[0][0] == "queued_job_runner_taken_by_another_job"
+
+
 def test_poller_waits_out_the_grace_period_before_reprovisioning_a_handed_off_job(monkeypatch):
     """Right after the runner exits GitHub may still briefly report the job queued."""
     from datetime import datetime, timedelta
