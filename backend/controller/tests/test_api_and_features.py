@@ -1931,12 +1931,12 @@ def test_graph_email_and_retention_endpoints(monkeypatch):
     res_email = client.put("/api/platform/email", json={
         "enabled": True,
         "mode": "graph",
-        "tenant_id": "1b0ba6b0-5f60-4696-acb6-ec91bfcc6425",
-        "client_id": "0d15e267-a2d3-4180-8515-6b0f547b12e9",
+        "tenant_id": "00000000-0000-0000-0000-000000000001",
+        "client_id": "00000000-0000-0000-0000-000000000002",
         "client_secret": "graph-secret",
-        "from_email": "winfotest2-deV@winfotest.com",
-        "from_name": "WinfoTest",
-        "notification_recipients": "ops@winfotest.com",
+        "from_email": "alerts@example.com",
+        "from_name": "Example Runners",
+        "notification_recipients": "ops@example.com",
     })
     assert res_email.status_code == 200
     assert res_email.get_json()["email"]["mode"] == "graph"
@@ -1956,9 +1956,9 @@ def test_graph_email_and_retention_endpoints(monkeypatch):
         return MockResp(202, {})
 
     monkeypatch.setattr(mailer.requests, "post", fake_post)
-    ok, err = mailer.send_email("ops@winfotest.com", "Subject", "Body")
+    ok, err = mailer.send_email("ops@example.com", "Subject", "Body")
     assert ok is True and err is None
-    assert "graph.microsoft.com/v1.0/users/winfotest2-deV@winfotest.com/sendMail" in calls[1][0]
+    assert "graph.microsoft.com/v1.0/users/alerts@example.com/sendMail" in calls[1][0]
 
     res_ret = client.put("/api/platform/retention", json={"enabled": True, "retention_hours": 24})
     assert res_ret.status_code == 200
