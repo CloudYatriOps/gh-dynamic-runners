@@ -5,10 +5,10 @@ earlier `docs/DEPLOYMENT.md` and `.github/workflows/deploy-controller.yml`.
 
 ## Context
 
-Local development must not require SSH access to `winfodevops01`, and must
-not depend on Claude or any developer holding host credentials. `winfodevops01`
+Local development must not require SSH access to `<runtime-host>`, and must
+not depend on any developer holding host credentials. `<runtime-host>`
 already runs one long-lived, trusted GitHub Actions self-hosted runner
-(`runs-on: [self-hosted, linux, oci-bootstrap]`) used today to deploy this
+(`runs-on: [self-hosted, linux, bootstrap]`) used today to deploy this
 controller. That existing runner is the bootstrap mechanism — not the pool of
 ephemeral runners the controller itself creates.
 
@@ -16,9 +16,9 @@ ephemeral runners the controller itself creates.
 
 `.github/workflows/deploy.yml` (renamed from `deploy-controller.yml`) runs
 `on: push` to `main` for the paths that make up the platform, plus
-`workflow_dispatch`, on `runs-on: [self-hosted, linux, oci-bootstrap]` — the
-existing static runner. It rsyncs the checked-out tree to
-`/opt/winfo-github-dynamic-runners`, provisions runtime secrets from GitHub
+`workflow_dispatch`, on `runs-on: [self-hosted, linux, bootstrap]` — the
+existing static runner. It syncs the checked-out tree to
+`/opt/gh-dynamic-runners`, provisions runtime secrets from GitHub
 Actions secrets (§E), builds the runner images, and brings the platform up
 with `docker compose -f infra/docker/docker-compose.yml up -d --build`, then
 verifies `/healthz`. Nothing in this path touches SSH.
@@ -26,12 +26,11 @@ verifies `/healthz`. Nothing in this path touches SSH.
 ## B. Runtime
 
 Once `deploy.yml` finishes, the controller (and later PostgreSQL and the
-frontend) run as long-lived Docker Compose services on `winfodevops01`,
+frontend) run as long-lived Docker Compose services on `<runtime-host>`,
 independent of the workflow run that started them — the deploy job exits;
 the containers keep running. Docker Engine, the controller process, and (once
-added) PostgreSQL all live only on `winfodevops01`; the development machine
-runs none of them, by design (see `[[winfodevops01-runtime-host]]` — a missing
-local Docker daemon is not a defect).
+added) PostgreSQL all live only on `<runtime-host>`; the development machine
+runs none of them, by design.
 
 ## C. Dynamic runners
 
@@ -39,7 +38,7 @@ Unchanged from the existing implementation, now living in
 `backend/controller/app/`: `workflow_job(queued)` webhook → HMAC-verified in
 `webhook.py` → `start_runner()` in `runners.py` resolves group/labels →
 capacity check → GitHub App registration token → ephemeral Docker container
-on `winfodevops01` → runner registers, GitHub assigns the job, runner exits,
+on `<runtime-host>` → runner registers, GitHub assigns the job, runner exits,
 the `reaper()` thread archives logs and removes the container.
 
 ## D. Authentication — two separate identities

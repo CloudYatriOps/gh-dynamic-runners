@@ -221,12 +221,13 @@ const views = {};
 
 // 1. Dashboard View
 views.dashboard = async () => {
-  const [data, status, execData, releaseData, deployData] = await Promise.all([
+  const [data, status, execData, releaseData, deployData, savingsData] = await Promise.all([
     api('/api/dashboard?since_hours=24'),
     api('/api/status'),
     api('/api/executions?limit=5&since_hours=24'),
     api('/api/releases/overview').catch((err) => ({ error: err.message })),
     api('/api/releases/deployments?limit=5').catch((err) => ({ deployments: [], error: err.message })),
+    api('/api/analytics/savings?hours=24').catch(() => null),
   ]);
 
   const runners = data.runners || [];
@@ -322,6 +323,7 @@ views.dashboard = async () => {
       ${provisioningStat}
       ${stat('Host storage', storagePercent != null ? `${storagePercent}%` : 'Unknown', storage.total_gb != null ? `${storage.free_gb} GB free of ${storage.total_gb} GB` : 'Storage usage was not reported', storage.status === 'critical' ? 'err' : (storage.status === 'warning' ? 'warn' : ''))}
       ${releaseData ? stat('Releases needing attention', releaseAttention.length, `${(releaseData.applications || []).length} application${(releaseData.applications || []).length === 1 ? '' : 's'} tracked`, releaseAttention.length ? 'warn' : '') : ''}
+      ${savingsData ? stat('Runner minutes, 24h', `${savingsData.total_minutes}m`, `~$${Number(savingsData.estimated_hosted_cost_usd || 0).toFixed(2)} hosted equiv. · ${savingsData.success_rate_pct}% pass · ${savingsData.avg_queue_wait_seconds}s avg wait`) : ''}
     </div>
 
     <section class="dash-section">
@@ -941,6 +943,10 @@ views.config = async () => {
                         <option value="admin" ${sso.default_role === 'admin' ? 'selected' : ''}>Admin</option>
                       </select>
                     </div>
+                  </div>
+                  <div class="field-group">
+                    <label for="sso-group-map">Group-to-Role Mapping (JSON, optional)</label>
+                    <input id="sso-group-map" type="text" value="${esc(Object.keys(sso.group_role_map || {}).length ? JSON.stringify(sso.group_role_map) : '')}" placeholder='{"<entra-group-id>": "admin"}'>
                   </div>
                   <label class="checkbox-label"><input type="checkbox" id="sso-auto-create" ${sso.auto_create_users !== false ? 'checked' : ''}> Auto-create users on first SSO sign-in</label>
                   <div style="margin-top:0.25rem;">
@@ -1857,6 +1863,10 @@ views.audit = async () => {
           ${[['all', 'All results'], ['ok', 'Succeeded'], ['failed', 'Failed']].map(([v, l]) => `<option value="${v}" ${auditView.result === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
       </label>
+      <div class="btn-group">
+        <a href="/api/audit/export?format=csv&limit=500" class="ghost btn-sm" style="text-decoration:none;">Export CSV</a>
+        <a href="/api/audit/export?format=json&limit=500" class="ghost btn-sm" style="text-decoration:none;">Export JSON</a>
+      </div>
     </div>
     <div id="audit-results">${renderAuditResults()}</div>
   `;
@@ -4677,6 +4687,8 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
   // Platform SSO Settings Form
   if (event.target.id === 'platform-sso-form') {
     try {
+      const rawMap = ($('#sso-group-map')?.value || '').trim();
+      const group_role_map = rawMap ? JSON.parse(rawMap) : {};
       const payload = {
         enabled: Boolean($('#sso-enabled')?.checked),
         provider_name: ($('#sso-provider')?.value || 'Microsoft Entra ID').trim(),
@@ -4686,6 +4698,7 @@ document.addEventListener('submit', guardedSubmit('busy1', async (event) => {
         client_secret: ($('#sso-client-secret')?.value || ''),
         scopes: ($('#sso-scopes')?.value || 'openid email profile').trim(),
         default_role: ($('#sso-role')?.value || 'viewer'),
+        group_role_map,
         auto_create_users: Boolean($('#sso-auto-create')?.checked),
       };
       await api('/api/platform/sso', { method: 'PUT', body: JSON.stringify(payload) });

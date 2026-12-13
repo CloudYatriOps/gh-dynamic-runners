@@ -213,6 +213,22 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Generate CycloneDX SBOMs
+        if: env.PUBLISH == 'true'
+        run: |
+          mkdir -p sboms
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/sboms:/out" aquasecurity/trivy:0.58.2 image --format cyclonedx --output /out/controller.cdx.json "${{ steps.ref.outputs.controller }}:sha-${{ github.sha }}"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/sboms:/out" aquasecurity/trivy:0.58.2 image --format cyclonedx --output /out/runner.cdx.json "${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}"
+
+      - name: Upload SBOMs
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sboms
+          path: sboms/*.cdx.json
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Summary
         run: |
           {

@@ -4,8 +4,11 @@ Every mutating route and data access requires authorization. Authorization is
 enforced here, server-side - the frontend hiding a control is not authorization.
 Supports both 1-hour server-side UI sessions and ADMIN_API_TOKEN bearer tokens.
 """
+import csv
 import functools
+import hashlib
 import hmac
+import io
 import json
 import logging
 import os
@@ -19,9 +22,9 @@ import jwt
 import requests
 import yaml
 from docker.errors import DockerException
-from flask import Blueprint, jsonify, redirect, request
+from flask import Blueprint, Response, jsonify, redirect, request
 
-from app import database, execution_log, github_client, platform_config, release_management, runners, secrets_store
+from app import database, execution_log, github_client, metrics, platform_config, release_management, runners, secrets_store
 from app.platform_config import ConfigError, platform, settings
 from app.redact import redact
 
@@ -342,6 +345,24 @@ def sso_callback():
         if not identifier:
             return redirect("/?sso_error=missing_identity", code=302)
 
+        def _resolve_sso_role() -> str:
+            gmap = cfg.get("group_role_map") or {}
+            groups = claims.get("groups") or []
+            if isinstance(groups, str):
+                groups = [groups]
+            priority = {"admin": 3, "audit": 2, "read": 1}
+            matched = ""
+            for g in groups:
+                r = gmap.get(str(g).strip())
+                if r in priority and priority[r] > priority.get(matched, 0):
+                    matched = r
+            if matched:
+                return matched
+            fallback = str(cfg.get("default_role") or "read").strip().lower()
+            return "read" if fallback == "viewer" else fallback
+
+        resolved_role = _resolve_sso_role()
+
         user_rec = database.get_user_by_username_or_email(identifier)
         if not user_rec and email and preferred and email != preferred:
             user_rec = database.get_user_by_username_or_email(preferred)
@@ -357,11 +378,19 @@ def sso_callback():
                 username=uname,
                 password=secrets.token_urlsafe(32),
                 email=email or None,
-                role=cfg.get("default_role") or "viewer",
+                role=resolved_role,
                 is_active=True,
                 force_reset=False,
             )
             user_rec = database.get_user_by_username_or_email(uname)
+        elif (cfg.get("group_role_map") and claims.get("groups")
+              and resolved_role != user_rec.get("role")):
+            database.upsert_user(
+                username=user_rec["username"],
+                role=resolved_role,
+                is_active=user_rec.get("is_active", True),
+            )
+            user_rec = database.get_user_by_username_or_email(user_rec["username"])
 
         if not user_rec or not user_rec.get("is_active", True):
             return redirect("/?sso_error=account_inactive", code=302)
@@ -1604,6 +1633,98 @@ def run_cleanup():
 def get_audit():
     limit = request.args.get("limit", default=100, type=int)
     return jsonify({"events": redact(database.list_audit(limit=limit))})
+
+
+@bp.get("/api/audit/export")
+@require_audit
+def export_audit():
+    limit = request.args.get("limit", default=500, type=int)
+    fmt = (request.args.get("format", default="json") or "json").strip().lower()
+    events = redact(database.list_audit(limit=limit))
+    if fmt == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["created_at", "actor", "action", "target", "result", "correlation_id", "detail"])
+        for ev in events:
+            writer.writerow([
+                str(ev.get("created_at") or ""),
+                str(ev.get("actor") or ""),
+                str(ev.get("action") or ""),
+                str(ev.get("target") or ""),
+                str(ev.get("result") or ""),
+                str(ev.get("correlation_id") or ""),
+                json.dumps(ev.get("detail") or {}),
+            ])
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv",
+            headers={"Content-Disposition": "attachment; filename=audit-trail.csv"},
+        )
+    return Response(
+        json.dumps({"events": events}, default=str, indent=2),
+        mimetype="application/json",
+        headers={"Content-Disposition": "attachment; filename=audit-trail.json"},
+    )
+
+
+@bp.get("/api/analytics/savings")
+@require_auth
+def get_analytics_savings():
+    hours = request.args.get("hours", default=24, type=int)
+    rate = request.args.get("rate_per_minute", default=0.008, type=float)
+    return jsonify(database.get_analytics_summary(hours=hours, rate_per_minute=rate))
+
+
+@bp.post("/api/webhooks/github")
+def github_webhook():
+    """Optional hybrid webhook receiver for sub-second workflow_job provisioning."""
+    secret = os.getenv("GITHUB_WEBHOOK_SECRET", "").strip()
+    if not secret:
+        metrics.WEBHOOK_EVENTS.labels(event="unknown", result="unconfigured").inc()
+        return jsonify({"error": "webhook_secret_not_configured"}), 401
+
+    sig_header = request.headers.get("X-Hub-Signature-256", "")
+    raw_body = request.get_data() or b""
+    expected = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig_header, expected):
+        metrics.WEBHOOK_EVENTS.labels(event=request.headers.get("X-GitHub-Event", "unknown"), result="invalid_signature").inc()
+        return jsonify({"error": "invalid_signature"}), 401
+
+    event = request.headers.get("X-GitHub-Event", "")
+    delivery_id = request.headers.get("X-GitHub-Delivery", "")
+    payload = request.get_json(silent=True) or {}
+
+    if event == "ping":
+        metrics.WEBHOOK_EVENTS.labels(event="ping", result="ok").inc()
+        return jsonify({"status": "pong"})
+
+    if event != "workflow_job" or payload.get("action") != "queued":
+        metrics.WEBHOOK_EVENTS.labels(event=event or "unknown", result="ignored").inc()
+        return jsonify({"status": "ignored"})
+
+    if database.is_provisioning_paused():
+        metrics.WEBHOOK_EVENTS.labels(event="workflow_job", result="paused").inc()
+        return jsonify({"status": "paused"}), 202
+
+    job = payload.get("workflow_job") or {}
+    repo = (payload.get("repository") or {}).get("full_name") or ""
+    job_id = job.get("id")
+    if job_id and database.find_execution_by_job(job_id):
+        metrics.WEBHOOK_EVENTS.labels(event="workflow_job", result="duplicate").inc()
+        return jsonify({"status": "already_provisioned"})
+
+    sender = (payload.get("sender") or {}).get("login") or ""
+    metadata = {
+        "actor": (job.get("triggering_actor") or {}).get("login") or sender,
+        "workflow_name": job.get("workflow_name") or "",
+        "head_branch": job.get("head_branch") or "",
+        "head_sha": job.get("head_sha") or "",
+        "queued_at": job.get("created_at"),
+        "retry_count": 0,
+    }
+    res = runners.start_runner(job, delivery=delivery_id, repository=repo, metadata=metadata)
+    metrics.WEBHOOK_EVENTS.labels(event="workflow_job", result="started" if res.get("started") else "skipped").inc()
+    return jsonify(res), 202 if res.get("started") else 200
 
 
 # --------------------------------------------------------------------------

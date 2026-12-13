@@ -690,6 +690,7 @@ def get_sso_settings(include_secret: bool = False) -> Dict:
         "redirect_uri": str(raw.get("redirect_uri") or ""),
         "scopes": str(raw.get("scopes") or "openid email profile"),
         "default_role": str(raw.get("default_role") or "viewer"),
+        "group_role_map": dict(raw.get("group_role_map") or {}),
         "auto_create_users": bool(raw.get("auto_create_users", True)),
         "has_client_secret": bool(stored_secret),
     }
@@ -722,6 +723,17 @@ def set_sso_settings(payload: Dict, updated_by: str = "admin") -> Dict:
     if tenant_id and not issuer_url:
         issuer_url = f"https://login.microsoftonline.com/{tenant_id}/v2.0"
 
+    raw_map = payload.get("group_role_map") or {}
+    group_role_map: Dict[str, str] = {}
+    if isinstance(raw_map, dict):
+        for gid, rname in raw_map.items():
+            gkey = str(gid).strip()
+            rval = str(rname).strip().lower()
+            if rval == "viewer":
+                rval = "read"
+            if gkey and rval in ("admin", "audit", "read"):
+                group_role_map[gkey] = rval
+
     data = {
         "enabled": bool(payload.get("enabled", False)),
         "provider_name": str(payload.get("provider_name") or "Microsoft Entra ID").strip() or "Microsoft Entra ID",
@@ -732,6 +744,7 @@ def set_sso_settings(payload: Dict, updated_by: str = "admin") -> Dict:
         "redirect_uri": str(payload.get("redirect_uri") or "").strip(),
         "scopes": str(payload.get("scopes") or "openid email profile").strip() or "openid email profile",
         "default_role": role,
+        "group_role_map": group_role_map,
         "auto_create_users": bool(payload.get("auto_create_users", True)),
     }
     set_platform_setting("sso_settings", data, updated_by=updated_by)
@@ -899,6 +912,94 @@ def state_counts(since_hours: Optional[int] = None) -> Dict[str, int]:
     with cursor() as cur:
         cur.execute(sql, tuple(params))
         return {row["state"]: int(row["n"]) for row in cur.fetchall()}
+
+
+def get_analytics_summary(hours: int = 24, rate_per_minute: float = 0.008) -> Dict:
+    """Compute FinOps & execution efficiency metrics over the given lookback window."""
+    hours = max(1, min(int(hours or 24), 720))
+    rate = max(0.0, float(rate_per_minute or 0.008))
+    empty = {
+        "hours": hours,
+        "rate_per_minute_usd": rate,
+        "total_executions": 0,
+        "completed_executions": 0,
+        "failed_executions": 0,
+        "success_rate_pct": 0.0,
+        "total_minutes": 0.0,
+        "estimated_hosted_cost_usd": 0.0,
+        "avg_queue_wait_seconds": 0.0,
+        "p95_queue_wait_seconds": 0.0,
+        "by_repository": [],
+        "by_profile": [],
+    }
+    if not available():
+        return empty
+    with cursor() as cur:
+        cur.execute(
+            "SELECT repository, profile, state, duration_seconds, queued_at, started_at "
+            "FROM executions WHERE created_at >= now() - make_interval(hours => %s)",
+            (hours,),
+        )
+        rows = list(cur.fetchall())
+
+    if not rows:
+        return empty
+
+    total = len(rows)
+    completed = sum(1 for r in rows if r.get("state") == "completed")
+    failed = sum(1 for r in rows if r.get("state") == "failed")
+    finished = completed + failed
+    total_sec = sum(float(r.get("duration_seconds") or 0) for r in rows)
+    wait_secs = []
+    by_repo: Dict[str, Dict] = {}
+    by_prof: Dict[str, Dict] = {}
+
+    for r in rows:
+        qa, sa = r.get("queued_at"), r.get("started_at")
+        if qa and sa and hasattr(qa, "timestamp") and hasattr(sa, "timestamp"):
+            diff = (sa - qa).total_seconds()
+            if 0 <= diff <= 3600:
+                wait_secs.append(diff)
+        dur_min = float(r.get("duration_seconds") or 0) / 60.0
+        repo_name = r.get("repository") or "unknown"
+        prof_name = r.get("profile") or "default"
+        for bucket, key in ((by_repo, repo_name), (by_prof, prof_name)):
+            entry = bucket.setdefault(key, {"name": key, "executions": 0, "minutes": 0.0})
+            entry["executions"] += 1
+            entry["minutes"] += dur_min
+
+    wait_secs.sort()
+    avg_wait = round(sum(wait_secs) / len(wait_secs), 1) if wait_secs else 0.0
+    p95_wait = round(wait_secs[min(len(wait_secs) - 1, int(0.95 * len(wait_secs)))], 1) if wait_secs else 0.0
+    total_min = round(total_sec / 60.0, 1)
+
+    def _finalize(bucket: Dict[str, Dict]) -> List[Dict]:
+        items = []
+        for v in bucket.values():
+            mins = round(v["minutes"], 1)
+            items.append({
+                "name": v["name"],
+                "executions": v["executions"],
+                "minutes": mins,
+                "estimated_cost_usd": round(mins * rate, 2),
+            })
+        items.sort(key=lambda x: (-x["minutes"], -x["executions"]))
+        return items[:10]
+
+    return {
+        "hours": hours,
+        "rate_per_minute_usd": rate,
+        "total_executions": total,
+        "completed_executions": completed,
+        "failed_executions": failed,
+        "success_rate_pct": round((completed / finished) * 100.0, 1) if finished else 100.0,
+        "total_minutes": total_min,
+        "estimated_hosted_cost_usd": round(total_min * rate, 2),
+        "avg_queue_wait_seconds": avg_wait,
+        "p95_queue_wait_seconds": p95_wait,
+        "by_repository": _finalize(by_repo),
+        "by_profile": _finalize(by_prof),
+    }
 
 
 # --------------------------------------------------------------------------

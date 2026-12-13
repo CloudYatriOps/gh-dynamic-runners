@@ -1970,6 +1970,65 @@ def test_graph_email_and_retention_endpoints(monkeypatch):
     assert res_sweep.get_json()["deleted"]["executions"] == 5
 
 
+def test_finops_audit_export_webhook_and_sso_group_map(monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    from app.main import create_app
+
+    monkeypatch.setenv("ADMIN_API_TOKEN", "test-token")
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "whsec-test")
+    app = create_app()
+    client = app.test_client()
+    headers = {"Authorization": "Bearer test-token"}
+
+    monkeypatch.setattr("app.database.get_analytics_summary", lambda hours=24, rate_per_minute=0.008: {
+        "hours": hours, "rate_per_minute_usd": rate_per_minute, "total_executions": 10,
+        "completed_executions": 9, "failed_executions": 1, "success_rate_pct": 90.0,
+        "total_minutes": 50.0, "estimated_hosted_cost_usd": 0.4,
+        "avg_queue_wait_seconds": 3.2, "p95_queue_wait_seconds": 6.5,
+        "by_repository": [], "by_profile": [],
+    })
+    res_sav = client.get("/api/analytics/savings?hours=24", headers=headers)
+    assert res_sav.status_code == 200
+    assert res_sav.get_json()["total_minutes"] == 50.0
+
+    monkeypatch.setattr("app.database.list_audit", lambda limit=500: [
+        {"created_at": "2026-12-13T00:00:00Z", "actor": "admin", "action": "login", "target": "admin", "result": "ok", "correlation_id": "", "detail": {}}
+    ])
+    res_csv = client.get("/api/audit/export?format=csv", headers=headers)
+    assert res_csv.status_code == 200
+    assert "text/csv" in res_csv.content_type
+    assert b"created_at,actor,action" in res_csv.data
+
+    # Webhook signature check (invalid vs valid)
+    payload = json.dumps({"action": "queued", "repository": {"full_name": "org/repo"}, "workflow_job": {"id": 999, "labels": ["self-hosted", "dynamic-runner"]}}).encode()
+    res_bad = client.post("/api/webhooks/github", data=payload, headers={"X-GitHub-Event": "workflow_job", "X-Hub-Signature-256": "sha256=bad"})
+    assert res_bad.status_code == 401
+
+    sig = "sha256=" + hmac.new(b"whsec-test", payload, hashlib.sha256).hexdigest()
+    monkeypatch.setattr("app.database.is_provisioning_paused", lambda: False)
+    monkeypatch.setattr("app.database.find_execution_by_job", lambda jid: None)
+    monkeypatch.setattr("app.runners.start_runner", lambda job, delivery="", repository="", metadata=None: {"started": True, "runner": "r-1"})
+    res_ok = client.post("/api/webhooks/github", data=payload, content_type="application/json", headers={
+        "X-GitHub-Event": "workflow_job", "X-GitHub-Delivery": "del-1", "X-Hub-Signature-256": sig,
+    })
+    assert res_ok.status_code == 202
+    assert res_ok.get_json()["started"] is True
+
+    # SSO group_role_map persistence
+    store = {}
+    monkeypatch.setattr("app.database.audit", lambda *a, **kw: None)
+    monkeypatch.setattr("app.database.get_platform_setting", lambda k, default=None: store.get(k, default))
+    monkeypatch.setattr("app.database.set_platform_setting", lambda k, v, updated_by="admin": store.__setitem__(k, v))
+    res_sso = client.put("/api/platform/sso", json={
+        "enabled": True, "tenant_id": "t-1", "client_id": "c-1",
+        "group_role_map": {"grp-admins": "admin", "grp-auditors": "audit"},
+    }, headers=headers)
+    assert res_sso.status_code == 200
+    assert res_sso.get_json()["sso"]["group_role_map"] == {"grp-admins": "admin", "grp-auditors": "audit"}
+
+
 
 
 

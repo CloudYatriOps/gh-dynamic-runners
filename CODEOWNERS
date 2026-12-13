@@ -1,5 +1,5 @@
-* @WinfoSolutions/winfo-cloud-operations
-/backend/controller/ @WinfoSolutions/winfo-cloud-operations
-/runner/image/ @WinfoSolutions/winfo-cloud-operations
-/infra/ @WinfoSolutions/winfo-cloud-operations
-/.github/workflows/ @WinfoSolutions/winfo-cloud-operations
+* @kparmar-winfo
+/backend/controller/ @kparmar-winfo
+/runner/image/ @kparmar-winfo
+/infra/ @kparmar-winfo
+/.github/workflows/ @kparmar-winfo
