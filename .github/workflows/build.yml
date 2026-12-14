@@ -112,7 +112,7 @@ jobs:
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
         with:
-          driver-opts: network=host
+          driver: ${{ (inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest') == 'ubuntu-latest' && 'docker-container' || 'docker' }}
 
       - name: Log in to this repository's GHCR namespace
         if: env.PUBLISH == 'true'
@@ -143,8 +143,8 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=controller
-          cache-to: type=gha,mode=max,scope=controller,ignore-error=true
+          cache-from: ${{ (inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest') == 'ubuntu-latest' && 'type=gha,scope=controller' || '' }}
+          cache-to: ${{ (inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest') == 'ubuntu-latest' && 'type=gha,mode=max,scope=controller,ignore-error=true' || '' }}
 
       - name: Build the runner base image
         id: runner
@@ -160,8 +160,8 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=runner
-          cache-to: type=gha,mode=max,scope=runner,ignore-error=true
+          cache-from: ${{ (inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest') == 'ubuntu-latest' && 'type=gha,scope=runner' || '' }}
+          cache-to: ${{ (inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest') == 'ubuntu-latest' && 'type=gha,mode=max,scope=runner,ignore-error=true' || '' }}
 
       - name: Verify the controller image
         run: |
