@@ -402,11 +402,19 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
 
     name = f"{generate_runner_name(actor, group.name, tag_str, max_len=57)}-{execution_id[:6]}"
 
-    volumes = {
-        cred.source: {"bind": cred.target, "mode": cred.mode}
-        for cred in mounts.values()
-        if cred.content is None and cred.available() and safe_exists(cred.source)
-    }
+    volumes = {}
+    host_cred_mirrors = []
+    for cred in mounts.values():
+        if cred.content is None and cred.available() and safe_exists(cred.source):
+            readable = os.access(cred.source, os.R_OK | (os.X_OK if os.path.isdir(cred.source) else 0))
+            if readable:
+                volumes[cred.source] = {"bind": cred.target, "mode": cred.mode}
+            else:
+                # Host path is locked down (e.g. 0700/0600 owned by another host UID);
+                # mount at a staging path and let entrypoint copy with sudo as runner:runner.
+                stage = f"/run/host-creds/{cred.name}"
+                volumes[cred.source] = {"bind": stage, "mode": "ro"}
+                host_cred_mirrors.append(f"{cred.name}={cred.target}")
     stored = [cred for cred in mounts.values() if cred.content is not None]
 
     docker_sock = next((s for s in DOCKER_SOCKETS if safe_exists(s)), None) if profile.docker_socket else None
@@ -429,6 +437,8 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
         "EXECUTION_ID": execution_id,
         **cred_env,
     }
+    if host_cred_mirrors:
+        environment["HOST_CRED_MIRRORS"] = ";".join(host_cred_mirrors)
     if profile.app_token:
         environment["GH_TOKEN"] = environment["GITHUB_TOKEN"] = api_token()
 

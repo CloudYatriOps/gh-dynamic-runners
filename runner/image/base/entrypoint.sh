@@ -21,6 +21,32 @@ if [ -n "${GH_TOKEN:-}" ]; then
   echo "GITHUB_TOKEN=${GH_TOKEN}" >> /home/runner/actions-runner/.env
 fi
 
+# Materialize locked-down host credentials (mounted at /run/host-creds/<name>)
+# into their target paths owned by runner:runner with strict 0700/0600 permissions,
+# without altering permissions on the host VM.
+if [ -n "${HOST_CRED_MIRRORS:-}" ]; then
+  IFS=';' read -ra _mirrors <<< "${HOST_CRED_MIRRORS}"
+  for _pair in "${_mirrors[@]}"; do
+    _cname="${_pair%%=*}"
+    _ctarget="${_pair#*=}"
+    _csrc="/run/host-creds/${_cname}"
+    if [ -n "$_cname" ] && [ -n "$_ctarget" ] && sudo test -e "$_csrc"; then
+      sudo mkdir -p "$(dirname "$_ctarget")"
+      if sudo test -d "$_csrc"; then
+        sudo rm -rf "$_ctarget" 2>/dev/null || true
+        sudo cp -rL "$_csrc" "$_ctarget"
+        sudo chown -R runner:runner "$_ctarget"
+        sudo chmod 700 "$_ctarget"
+        sudo find "$_ctarget" -type f -exec chmod 600 {} +
+      else
+        sudo cp -L "$_csrc" "$_ctarget"
+        sudo chown runner:runner "$_ctarget"
+        sudo chmod 600 "$_ctarget"
+      fi
+    fi
+  done
+fi
+
 # Export standard credential paths into runner job environment
 if [ -d /home/runner/.oci ]; then
   echo "OCI_CONFIG_FILE=/home/runner/.oci/config" >> /home/runner/actions-runner/.env 2>/dev/null || true
