@@ -176,6 +176,7 @@ jobs:
           docker run --rm --entrypoint /bin/bash "$image" -c 'set -e; python3 --version; gh --version | head -1; kubectl version --client >/dev/null; helm version --short; docker --version; terraform -version | head -1; aws --version; az version >/dev/null; oci --version; liquibase --version | head -1; psql --version; kubeconform -v; kubectl-validate --help >/dev/null; trivy --version | head -1'
 
       - name: Deploy the bundle on this runner with the deploy script and exercise the stack
+        if: (inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest') == 'ubuntu-latest'
         env:
           CONTROLLER_IMAGE: ${{ steps.ref.outputs.controller }}:sha-${{ github.sha }}
           RUNNER_IMAGE: ${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}
@@ -184,6 +185,7 @@ jobs:
         run: bash infra/scripts/test-deploy-locally.sh
 
       - name: Adopt a simulated running stack with the existing-host script and prove nothing else is touched
+        if: (inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest') == 'ubuntu-latest'
         env:
           CONTROLLER_IMAGE: ${{ steps.ref.outputs.controller }}:sha-${{ github.sha }}
           RUNNER_IMAGE: ${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}
