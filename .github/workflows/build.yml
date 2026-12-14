@@ -37,7 +37,7 @@ jobs:
           POSTGRES_PASSWORD: validate-only-not-a-real-secret
           POSTGRES_DB: postgres
         ports:
-          - 5432:5432
+          - 15432:5432
         options: >-
           --health-cmd "pg_isready -U runners"
           --health-interval 5s
@@ -63,7 +63,7 @@ jobs:
           PYTHONPATH=backend/controller pytest -q -rs backend/controller/tests | tee /tmp/tests.txt
           if grep -q 'skipped' /tmp/tests.txt; then echo "::error::tests were skipped; the PostgreSQL migration tests must run"; exit 1; fi
         env:
-          TEST_DATABASE_URL: postgresql://runners:validate-only-not-a-real-secret@127.0.0.1:5432/postgres
+          TEST_DATABASE_URL: postgresql://runners:validate-only-not-a-real-secret@127.0.0.1:15432/postgres
 
       - name: Shell script syntax
         run: |
