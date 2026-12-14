@@ -86,7 +86,11 @@ def test_a_runner_gets_no_host_docker_no_app_token_and_only_its_profile_credenti
 
 def test_a_profile_that_opts_in_gets_host_docker_and_the_app_token(monkeypatch, tmp_path):
     captured = start(monkeypatch, tmp_path, {"docker_socket": True, "app_token": True})
-    assert list(captured["volumes"].values()) == [{"bind": "/var/run/docker.sock", "mode": "rw"}]
+    assert list(captured["volumes"].values()) == [
+        {"bind": "/var/run/docker.sock", "mode": "rw"},
+        {"bind": "/home/runner/actions-runner/_work", "mode": "rw"},
+    ]
+    assert captured["environment"]["RUNNER_HOST_WORK_DIR"].startswith("/var/lib/gha-runner-work/")
     assert captured["group_add"] and captured["environment"]["GH_TOKEN"] == "ghs_app_token"
 
 

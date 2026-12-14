@@ -131,6 +131,26 @@ def safe_exists(path_str: str) -> bool:
         return False
 
 
+def _is_tree_readable(path_str: str) -> bool:
+    """Return True only if path_str and all nested files/dirs are readable by the controller UID."""
+    is_dir = os.path.isdir(path_str)
+    if not os.access(path_str, os.R_OK | (os.X_OK if is_dir else 0)):
+        return False
+    if not is_dir:
+        return True
+    try:
+        for root, dirs, files in os.walk(path_str):
+            for d in dirs:
+                if not os.access(os.path.join(root, d), os.R_OK | os.X_OK):
+                    return False
+            for f in files:
+                if not os.access(os.path.join(root, f), os.R_OK):
+                    return False
+    except OSError:
+        return False
+    return True
+
+
 def effective_credentials(base_credentials: Dict[str, Credential]) -> Dict[str, Credential]:
     """Merge YAML-configured credentials with database-configured credentials."""
     host_home = os.getenv("HOST_HOME") or platform_config.detect_host_home()
@@ -406,20 +426,28 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
     host_cred_mirrors = []
     for cred in mounts.values():
         if cred.content is None and cred.available() and safe_exists(cred.source):
-            readable = os.access(cred.source, os.R_OK | (os.X_OK if os.path.isdir(cred.source) else 0))
-            if readable:
-                volumes[cred.source] = {"bind": cred.target, "mode": cred.mode}
-            else:
-                # Host path is locked down (e.g. 0700/0600 owned by another host UID);
-                # mount at a staging path and let entrypoint copy with sudo as runner:runner.
+            outside_runner_home = cred.target.startswith("/home/") and not (
+                cred.target == "/home/runner" or cred.target.startswith("/home/runner/")
+            )
+            tree_ok = _is_tree_readable(cred.source)
+            # Stage via /run/host-creds when the host tree isn't fully readable by UID 10001
+            # OR when a read-only /home/<user>/... target lives outside /home/runner,
+            # because Docker creates missing /home/<user> parent dirs as 0750 root:root.
+            if not tree_ok or (cred.mode == "ro" and outside_runner_home):
                 stage = f"/run/host-creds/{cred.name}"
                 volumes[cred.source] = {"bind": stage, "mode": "ro"}
                 host_cred_mirrors.append(f"{cred.name}={cred.target}")
+            else:
+                volumes[cred.source] = {"bind": cred.target, "mode": cred.mode}
     stored = [cred for cred in mounts.values() if cred.content is not None]
 
+    host_work_dir = None
     docker_sock = next((s for s in DOCKER_SOCKETS if safe_exists(s)), None) if profile.docker_socket else None
     if docker_sock:
         volumes[docker_sock] = {"bind": "/var/run/docker.sock", "mode": "rw"}
+        work_root = os.environ.get("RUNNER_WORK_ROOT", "/var/lib/gha-runner-work").rstrip("/")
+        host_work_dir = f"{work_root}/{execution_id}"
+        volumes[host_work_dir] = {"bind": "/home/runner/actions-runner/_work", "mode": "rw"}
 
     # JIT config, not a registration token + config.sh handshake: the blob
     # already carries name/group/labels/credentials, is single-use, and the
@@ -439,6 +467,8 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
     }
     if host_cred_mirrors:
         environment["HOST_CRED_MIRRORS"] = ";".join(host_cred_mirrors)
+    if host_work_dir:
+        environment["RUNNER_HOST_WORK_DIR"] = host_work_dir
     if profile.app_token:
         environment["GH_TOKEN"] = environment["GITHUB_TOKEN"] = api_token()
 

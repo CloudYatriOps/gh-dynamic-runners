@@ -109,7 +109,8 @@ RUN curl -fsSL -o runner.tgz \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /tmp/*
 
 COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh && chown -R runner:runner /home/runner
+COPY docker-wrapper.sh /usr/local/bin/docker
+RUN chmod +x /entrypoint.sh /usr/local/bin/docker && chown -R runner:runner /home/runner
 
 # Standard GitHub runner user with passwordless sudo for workflow step package installations.
 # Docker socket remains unmounted to prevent host escape.

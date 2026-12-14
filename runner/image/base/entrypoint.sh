@@ -32,11 +32,16 @@ if [ -n "${HOST_CRED_MIRRORS:-}" ]; then
     _csrc="/run/host-creds/${_cname}"
     if [ -n "$_cname" ] && [ -n "$_ctarget" ] && sudo test -e "$_csrc"; then
       sudo mkdir -p "$(dirname "$_ctarget")"
+      _p="$(dirname "$_ctarget")"
+      while [ "$_p" != "/" ] && [ "$_p" != "/home" ] && [ "$_p" != "/home/runner" ]; do
+        sudo chmod a+rx "$_p" 2>/dev/null || true
+        _p="$(dirname "$_p")"
+      done
       if sudo test -d "$_csrc"; then
         sudo rm -rf "$_ctarget" 2>/dev/null || true
-        sudo cp -rL "$_csrc" "$_ctarget"
+        sudo cp -rL "$_csrc" "$_ctarget" || sudo cp -r "$_csrc" "$_ctarget"
         sudo chown -R runner:runner "$_ctarget"
-        sudo chmod 700 "$_ctarget"
+        sudo find "$_ctarget" -type d -exec chmod 700 {} +
         sudo find "$_ctarget" -type f -exec chmod 600 {} +
       else
         sudo cp -L "$_csrc" "$_ctarget"
@@ -72,9 +77,16 @@ fi
 # Allow containerized workflow steps (Trivy, Gitleaks, Semgrep, etc. running as
 # arbitrary UIDs via docker run -v $PWD:/workspace) to write reports into _work
 # without modifying workflow files or weakening ~/.ssh / ~/.oci permissions.
-mkdir -p /home/runner/actions-runner/_work
+sudo mkdir -p /home/runner/actions-runner/_work
+sudo chown runner:runner /home/runner/actions-runner/_work 2>/dev/null || true
 chmod 0777 /home/runner/actions-runner/_work 2>/dev/null || true
 setfacl -m o::rwx,m::rwx /home/runner/actions-runner/_work 2>/dev/null || true
 setfacl -d -m o::rwx,m::rwx /home/runner/actions-runner/_work 2>/dev/null || true
 
-exec ./run.sh --jitconfig "$JIT_CONFIG"
+./run.sh --jitconfig "$JIT_CONFIG" &
+_runner_pid=$!
+trap 'kill -TERM "$_runner_pid" 2>/dev/null || true' TERM INT
+wait "$_runner_pid"
+_rc=$?
+sudo rm -rf /home/runner/actions-runner/_work/* /home/runner/actions-runner/_work/.[!.]* 2>/dev/null || true
+exit "$_rc"
