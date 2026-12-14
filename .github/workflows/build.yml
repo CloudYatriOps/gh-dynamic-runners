@@ -10,6 +10,13 @@ on:
         description: Publish the images to this repository's GHCR namespace
         type: boolean
         default: false
+      runner:
+        description: Runner to execute Build on (use self-hosted if GitHub-hosted minutes are unavailable)
+        type: choice
+        options:
+          - ubuntu-latest
+          - self-hosted
+        default: ubuntu-latest
 
 permissions:
   contents: read
@@ -21,7 +28,7 @@ concurrency:
 jobs:
   validate:
     name: Validate
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest' }}
     services:
       postgres:
         image: postgres:17-alpine
@@ -87,7 +94,7 @@ jobs:
   images:
     name: Build images
     needs: validate
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || vars.BUILD_RUNNER || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
