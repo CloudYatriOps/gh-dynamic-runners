@@ -1671,6 +1671,25 @@ def delete_credential_config(name: str) -> bool:
 # --------------------------------------------------------------------------
 
 
+def sync_default_runner_image(runner_image: str) -> int:
+    """Keep platform-managed runner profiles aligned with the deployed RUNNER_IMAGE."""
+    target = (runner_image or "").strip()
+    if not available() or not target:
+        return 0
+    prefix = target.split("@", 1)[0].split(":", 1)[0]
+    try:
+        with cursor(commit=True) as cur:
+            cur.execute(
+                "UPDATE runner_profiles SET image = %s, updated_at = now() "
+                "WHERE image <> %s AND (image IS NULL OR image = '' OR image LIKE %s OR image LIKE 'ghcr.io/%%/gh-runner-base%%')",
+                (target, target, f"{prefix}%"),
+            )
+            return int(cur.rowcount or 0)
+    except Exception:
+        logger.exception("runner_profile_image_sync_failed", extra={"component": "database"})
+        return 0
+
+
 def list_runner_profiles() -> List[Dict]:
     if not available():
         return []

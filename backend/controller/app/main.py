@@ -48,6 +48,9 @@ def create_app() -> Flask:
             logger.info("credential_encryption", extra={"component": "database", **database.encrypt_stored_credentials()})
             if database.seed_initial_admin():
                 logger.info("initial_admin_seeded", extra={"component": "database"})
+            synced = database.sync_default_runner_image(os.getenv("RUNNER_IMAGE", ""))
+            if synced:
+                logger.info("runner_profiles_image_synced", extra={"component": "database", "updated": synced})
         except Exception:
             logger.exception("database_migration_failed", extra={"component": "database"})
     else:
