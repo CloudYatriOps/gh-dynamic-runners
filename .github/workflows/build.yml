@@ -217,8 +217,8 @@ jobs:
         if: env.PUBLISH == 'true'
         run: |
           mkdir -p sboms
-          docker run --rm --user 0 --entrypoint trivy -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/sboms:/out" "${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}" image --disable-analyzers jar --format cyclonedx --output /out/controller.cdx.json "${{ steps.ref.outputs.controller }}:sha-${{ github.sha }}"
-          docker run --rm --user 0 --entrypoint trivy -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/sboms:/out" "${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}" image --disable-analyzers jar --format cyclonedx --output /out/runner.cdx.json "${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}"
+          docker run --rm --user 0 --entrypoint trivy -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/sboms:/out" "${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}" image --format cyclonedx --output /out/controller.cdx.json "${{ steps.ref.outputs.controller }}:sha-${{ github.sha }}"
+          docker run --rm --user 0 --entrypoint trivy -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/sboms:/out" "${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}" image --skip-files "/opt/liquibase/**" --format cyclonedx --output /out/runner.cdx.json "${{ steps.ref.outputs.runner }}:sha-${{ github.sha }}"
 
       - name: Upload SBOMs
         if: env.PUBLISH == 'true'
