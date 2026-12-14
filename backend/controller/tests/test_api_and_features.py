@@ -1673,6 +1673,7 @@ def test_post_validate_customer(monkeypatch):
 
     # 3. Simulate kubectl unavailable (503)
     monkeypatch.setattr("shutil.which", lambda cmd: None)
+    monkeypatch.setattr("app.api.Path.is_file", lambda self: False)
     r3 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={"customer_name": "dev2"})
     assert r3.status_code == 503
     assert r3.get_json()["valid"] is False
