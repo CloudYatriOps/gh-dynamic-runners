@@ -25,7 +25,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # process crashes on startup (FailFast, exit 134).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq libicu74 python3 python3-pip python3-venv unzip wget gnupg apt-transport-https lsb-release sudo postgresql-client openjdk-21-jre-headless \
+      acl ca-certificates curl git jq libicu74 python3 python3-pip python3-venv unzip wget gnupg apt-transport-https lsb-release sudo postgresql-client openjdk-21-jre-headless \
  && mkdir -p -m 755 /etc/apt/keyrings \
  && wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
  && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \

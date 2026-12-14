@@ -43,4 +43,12 @@ if [ -d /home/runner/.docker ] && [ -z "${DOCKER_CONFIG:-}" ]; then
   echo "DOCKER_CONFIG=/tmp/.docker-runner" >> /home/runner/actions-runner/.env 2>/dev/null || true
 fi
 
+# Allow containerized workflow steps (Trivy, Gitleaks, Semgrep, etc. running as
+# arbitrary UIDs via docker run -v $PWD:/workspace) to write reports into _work
+# without modifying workflow files or weakening ~/.ssh / ~/.oci permissions.
+mkdir -p /home/runner/actions-runner/_work
+chmod 0777 /home/runner/actions-runner/_work 2>/dev/null || true
+setfacl -m o::rwx,m::rwx /home/runner/actions-runner/_work 2>/dev/null || true
+setfacl -d -m o::rwx,m::rwx /home/runner/actions-runner/_work 2>/dev/null || true
+
 exec ./run.sh --jitconfig "$JIT_CONFIG"
