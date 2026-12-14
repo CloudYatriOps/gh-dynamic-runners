@@ -71,7 +71,7 @@ else
   note "Pulling the exact images named by the Build manifest"
   printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
   docker pull -q "$CONTROLLER_IMAGE" >/dev/null
-  if [ "${PULL_RUNNER_IMAGE:-0}" = "1" ]; then docker pull -q "$RUNNER_IMAGE" >/dev/null; fi
+  if [ "${PULL_RUNNER_IMAGE:-1}" = "1" ]; then docker pull -q "$RUNNER_IMAGE" >/dev/null; fi
   docker logout ghcr.io >/dev/null 2>&1 || true
   unset GHCR_TOKEN
   [[ "$(docker image inspect "$CONTROLLER_IMAGE" --format '{{join .RepoDigests " "}}')" == *"${CONTROLLER_IMAGE#*@}"* ]] || fail "$CONTROLLER_IMAGE was pulled but the local digest does not match"
