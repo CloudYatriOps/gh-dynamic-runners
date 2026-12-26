@@ -1,5 +1,6 @@
-* @kparmar-winfo
-/backend/controller/ @kparmar-winfo
-/runner/image/ @kparmar-winfo
-/infra/ @kparmar-winfo
-/.github/workflows/ @kparmar-winfo
+# Optional: uncomment and replace with your organization's team or GitHub handles.
+# * @your-org/maintainers
+# /backend/controller/ @your-org/platform-team
+# /runner/image/ @your-org/platform-team
+# /infra/ @your-org/platform-team
+# /.github/workflows/ @your-org/platform-team

@@ -278,7 +278,7 @@ MIGRATIONS: List[tuple] = [
         source_repo         TEXT NOT NULL,
         deploy_repo         TEXT NOT NULL,
         environments        JSONB NOT NULL DEFAULT '["DEV", "TST", "UAT"]'::jsonb,
-        k8s_namespace       TEXT NOT NULL DEFAULT 'wt-os',
+        k8s_namespace       TEXT NOT NULL DEFAULT '',
         credential_name     TEXT NOT NULL DEFAULT 'kube',
         gitops_file_pattern TEXT NOT NULL DEFAULT '_env/{env}.yaml',
         is_active           BOOLEAN NOT NULL DEFAULT TRUE,
@@ -1681,7 +1681,7 @@ def sync_default_runner_image(runner_image: str) -> int:
         with cursor(commit=True) as cur:
             cur.execute(
                 "UPDATE runner_profiles SET image = %s, updated_at = now() "
-                "WHERE image <> %s AND (image IS NULL OR image = '' OR image LIKE %s OR image LIKE 'ghcr.io/%%/gh-runner-base%%')",
+                "WHERE image <> %s AND (image IS NULL OR image = '' OR image LIKE %s)",
                 (target, target, f"{prefix}%"),
             )
             return int(cur.rowcount or 0)

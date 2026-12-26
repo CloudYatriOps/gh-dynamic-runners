@@ -11,6 +11,7 @@ FROM ubuntu:24.04
 
 ARG RUNNER_VERSION=2.337.0
 ARG TERRAFORM_VERSION=1.17.3
+ARG HELM_VERSION=3.22.2
 ARG LIQUIBASE_VERSION=5.0.5
 ARG KUBECONFORM_VERSION=0.8.0
 ARG KUBECTL_VALIDATE_VERSION=0.0.4
@@ -54,8 +55,12 @@ RUN apt-get update \
  # Install kubectl
  && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" \
  && chmod +x /usr/local/bin/kubectl \
- # Install Helm
- && curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash \
+ # Install Helm (pinned release tarball instead of curl|bash so failures abort the build)
+ && curl -fsSL --retry 5 --retry-delay 2 -o /tmp/helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz" \
+ && tar -xzf /tmp/helm.tar.gz -C /tmp linux-amd64/helm \
+ && mv /tmp/linux-amd64/helm /usr/local/bin/helm \
+ && chmod +x /usr/local/bin/helm \
+ && rm -rf /tmp/helm.tar.gz /tmp/linux-amd64 \
  # Install Helmfile
  && curl -fsSL -o /tmp/helmfile.tar.gz "https://github.com/helmfile/helmfile/releases/download/v0.169.2/helmfile_0.169.2_linux_amd64.tar.gz" \
  && tar -xzf /tmp/helmfile.tar.gz -C /usr/local/bin helmfile \

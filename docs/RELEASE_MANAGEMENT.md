@@ -116,7 +116,7 @@ This repository's own build and deployment are the two workflows described in `d
 Applications and customer overlays are linked across infrastructure components:
 
 ### 8.1. Data Relationship Model
-- **Application**: Represents the software service. Contains source repo, deploy repo, namespace (`wt-os`), and default cluster credential.
+- **Application**: Represents the software service. Contains source repo, deploy repo, namespace (configured per application), and default cluster credential.
 - **Environment**: Progression stages (e.g. `DEV`, `TST`, `UAT`).
 - **Customer Tenant Overlay**: Specific customer deployments running in the environment (e.g. `DEV` has `dev2`, `dev3`; `UAT` has `qa`, `demo`).
 - **Kubeconfig & OCI CLI Profile**: Bound to cluster credentials to verify actual cluster ingress routes.

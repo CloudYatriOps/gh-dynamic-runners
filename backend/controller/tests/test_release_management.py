@@ -334,7 +334,7 @@ def test_kubernetes_release_provider_with_mock_kubeconfig(tmp_path):
         "K8S_ENABLED": "true",
         "KUBECONFIG": str(kubeconfig_file),
         "RELEASE_ENVIRONMENTS": "dev,tst,uat",
-        "RELEASE_APP": "winfotest2.0",
+        "RELEASE_APP": "sample-app",
     }, clear=False), \
     patch.object(KubernetesReleaseProvider, "_fetch_gitops_env_tags", mock_fetch_gitops), \
     patch.object(KubernetesReleaseProvider, "_compare_commits", mock_compare), \
@@ -342,7 +342,7 @@ def test_kubernetes_release_provider_with_mock_kubeconfig(tmp_path):
         cfg = ReleaseConfig.from_env()
         assert cfg.k8s_enabled is True
         assert cfg.configured_environments == ["DEV", "TST", "UAT"]
-        assert cfg.release_app == "winfotest2.0"
+        assert cfg.release_app == "sample-app"
         
         provider = CompositeReleaseProvider(cfg)
         assert provider.any_configured is True
@@ -352,7 +352,7 @@ def test_kubernetes_release_provider_with_mock_kubeconfig(tmp_path):
         assert overview["stages"] == ["DEV", "TST", "UAT"]
         assert len(overview["applications"]) == 1
         app = overview["applications"][0]
-        assert app["application"] == "winfotest2.0"
+        assert app["application"] == "sample-app"
         assert len(app["stages"]) == 3
         assert [s["stage"] for s in app["stages"]] == ["DEV", "TST", "UAT"]
         
@@ -393,7 +393,7 @@ def test_kubernetes_release_provider_ancestry_and_detail(tmp_path):
         "K8S_ENABLED": "true",
         "KUBECONFIG": str(kubeconfig_file),
         "RELEASE_ENVIRONMENTS": "dev,tst,uat",
-        "RELEASE_APP": "winfotest2.0",
+        "RELEASE_APP": "sample-app",
     }, clear=False), \
     patch.object(KubernetesReleaseProvider, "_fetch_gitops_env_tags", mock_fetch_gitops), \
     patch.object(KubernetesReleaseProvider, "_compare_commits", mock_compare):
@@ -402,7 +402,7 @@ def test_kubernetes_release_provider_ancestry_and_detail(tmp_path):
         overview = k8s_provider.get_overview()
         assert overview is not None
         app = overview.applications[0]
-        assert app.application == "winfotest2.0"
+        assert app.application == "sample-app"
 
         stage_map = {s.stage: s for s in app.stages}
         assert stage_map["DEV"].behind_count == 0
@@ -412,9 +412,9 @@ def test_kubernetes_release_provider_ancestry_and_detail(tmp_path):
         assert stage_map["UAT"].behind_count == 140
         assert "DIVERGED" in stage_map["UAT"].behind_label
 
-        detail = k8s_provider.get_application_detail("winfotest2.0")
+        detail = k8s_provider.get_application_detail("sample-app")
         assert detail is not None
-        assert detail.application == "winfotest2.0"
+        assert detail.application == "sample-app"
         assert len(detail.pipeline) == 3
         assert len(detail.changes) > 0
         assert len(detail.history) == 3
@@ -430,7 +430,7 @@ def test_kubernetes_provider_missing_gitops_returns_unavailable_not_stale_fallba
         "K8S_ENABLED": "true",
         "KUBECONFIG": str(kubeconfig_file),
         "RELEASE_ENVIRONMENTS": "dev,tst,uat",
-        "RELEASE_APP": "winfotest2.0",
+        "RELEASE_APP": "sample-app",
     }, clear=False):
         cfg = ReleaseConfig.from_env()
         provider = KubernetesReleaseProvider(cfg)
@@ -448,7 +448,7 @@ def test_kubernetes_provider_missing_gitops_returns_unavailable_not_stale_fallba
 
 def test_timeline_grouping_clusters_service_updates():
     """Proves that multiple image-update commits within 15 minutes are grouped into a coherent deployment event."""
-    cfg = ReleaseConfig(release_app="winfotest2.0", deploy_repo="WinfoSolutions/winfotest-deploy")
+    cfg = ReleaseConfig(release_app="sample-app", deploy_repo="example-org/sample-deploy")
     provider = KubernetesReleaseProvider(cfg)
 
     raw_commits = [
@@ -482,7 +482,7 @@ def test_timeline_grouping_clusters_service_updates():
         }
     ]
 
-    events = provider._group_deploy_commits_into_events(raw_commits, "winfotest2.0")
+    events = provider._group_deploy_commits_into_events(raw_commits, "sample-app")
     # The 3 DEV commits within 3 minutes must be grouped into 1 event
     assert len(events) == 2
     dev_event = next(e for e in events if e["environment"] == "DEV")

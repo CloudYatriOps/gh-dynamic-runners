@@ -21,15 +21,22 @@ def test_exactly_two_operational_workflows():
     assert sorted(p.name for p in WORKFLOWS.glob("*.y*ml")) == ["build.yml", "deploy.yml"]
 
 
-def test_deploy_is_manual_only_and_protected():
+def test_deploy_supports_pr_merge_autodeploy_and_manual_protected_deploy():
     deploy = _load("deploy.yml")
-    assert set(_triggers(deploy)) == {"workflow_dispatch"}
+    triggers = _triggers(deploy)
+    assert set(triggers) == {"workflow_dispatch", "workflow_run"}
+    assert triggers["workflow_run"]["workflows"] == ["Build"]
+    assert triggers["workflow_run"]["branches"] == ["main"]
+    assert triggers["workflow_run"]["types"] == ["completed"]
     assert deploy["jobs"]["deploy"]["environment"] == "production"
-    assert "build_run_id" in _triggers(deploy)["workflow_dispatch"]["inputs"]
+    assert "build_run_id" in triggers["workflow_dispatch"]["inputs"]
     assert deploy["jobs"]["deploy"]["permissions"].get("packages") == "read"
     host = deploy["jobs"]["deploy-host"]
     assert host["environment"] == "production" and host["runs-on"] == ["self-hosted", "Actions"] and host["permissions"].get("packages") == "read"
-    assert deploy["jobs"]["deploy"]["if"] == "inputs.mode == 'ssh'" and host["if"] == "inputs.mode == 'host-runner'"
+    assert "inputs.mode == 'ssh'" in deploy["jobs"]["deploy"]["if"]
+    assert "inputs.mode == 'host-runner'" in host["if"]
+    assert "vars.DEPLOY_MODE" in deploy["jobs"]["deploy"]["if"]
+    assert "vars.DEPLOY_MODE" in host["if"]
 
 
 def test_build_never_deploys_and_publishes_only_on_main_or_explicit_request():
@@ -87,7 +94,7 @@ def test_runtime_files_contain_no_organisation_specific_values():
             except UnicodeDecodeError:
                 continue
             for number, line in enumerate(text.splitlines(), 1):
-                if FORBIDDEN.search(line) and "vars.ADOPT_ROOT ||" not in line:
+                if FORBIDDEN.search(line):
                     offenders.append(f"{path.relative_to(REPO)}:{number}: {line.strip()[:90]}")
     assert not offenders, "\n".join(offenders)
 
@@ -156,8 +163,8 @@ def test_the_deployment_guide_names_only_things_that_exist():
     readme = (REPO / "README.md").read_text(encoding="utf-8").lower()
     for stale in ("8888", "nginx", "winfo", "/home/oci", "controller_github_app", "winfo_gh_pat", "render-env"):
         assert stale not in readme, stale
-        assert stale in ("8888", "winfo") or stale not in guide.lower(), stale
-    assert guide.lower().count("winfo") == guide.lower().count("/opt/winfo-github-dynamic-runners")
+        assert stale in ("8888",) or stale not in guide.lower(), stale
+    assert "winfo" not in guide.lower()
     for doc in (REPO / "docs").glob("*.md"):
         text = doc.read_text(encoding="utf-8")
         for gone in ("GITHUB_APP.md", "PREREQUISITES.md", "OPERATIONS.md", "TROUBLESHOOTING.md", "RELEASE_CHECKPOINTS.md", "release.yml", "validate.yml", "build-runner-images.yml"):

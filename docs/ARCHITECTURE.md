@@ -18,7 +18,7 @@ flowchart LR
     end
 
     subgraph RunnerExec["Ephemeral Job Execution"]
-        Ctrl -->|Polls queued jobs (15s)| GH["GitHub Actions API"]
+        Ctrl -->|Polls queued jobs (5s)| GH["GitHub Actions API"]
         Ctrl -->|Matches tags -> profile & mounts creds| Docker["Docker Engine"]
         Docker -->|Spawns UID 10001 container| Runner["Runner Container (oci, aws, az, terraform, liquibase, psql, kubectl, helm, kubeconform, kubectl-validate, trivy, gh, docker)"]
         Runner -->|JIT config & job execution| GH

@@ -2,7 +2,7 @@
 
 Tests the CORE ROUTING CONTRACT:
 The Admin UI Runner Profiles / Tag Catalog is the ONLY source of truth.
-There are NO special or hardcoded tags (winfo-runner, self-hosted, OCI, winfotest, etc.).
+There are NO special or hardcoded tags (custom-label, self-hosted, oci, sample-app, etc.).
 Generic labels like 'self-hosted' are ignored for capability matching.
 """
 from pathlib import Path
@@ -12,7 +12,7 @@ from app.routing import Rejection, Resolution, labels_from_job, plan_credentials
 
 KNOWN_GROUPS = {
     "Default": {"id": 1, "default": True},
-    "winfo-rg": {"id": 2, "default": False},
+    "team-grp": {"id": 2, "default": False},
     "k8s-rg": {"id": 3, "default": False},
     "group-alpha": {"id": 4, "default": False},
     "group-beta": {"id": 5, "default": False},
@@ -32,7 +32,7 @@ def test_labels_from_job_handles_both_shapes():
 
 def test_1_oci_configured_provisions_correct_profile_and_group(cfg):
     """1. `oci` configured -> queued job containing `oci` provisions correct profile/group."""
-    prof = Profile(name="oci-runner", image="oci:latest", runner_group="winfo-rg", runner_tags=["oci"])
+    prof = Profile(name="oci-runner", image="oci:latest", runner_group="team-grp", runner_tags=["oci"])
     test_cfg = PlatformConfig(
         dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
         max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
@@ -40,24 +40,24 @@ def test_1_oci_configured_provisions_correct_profile_and_group(cfg):
     )
     outcome = resolve(["self-hosted", "oci"], test_cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "winfo-rg"
+    assert outcome.group.name == "team-grp"
     assert outcome.github_group_id == 2
     assert outcome.profile.name == "oci-runner"
 
 
-def test_2_winfotest_configured_provisions_correct_profile_and_group(cfg):
-    """2. `winfotest` configured -> queued job containing `winfotest` provisions correct profile/group."""
-    prof = Profile(name="winfotest-runner", image="test:latest", runner_group="winfo-rg", runner_tags=["winfotest"])
+def test_2_sample_app_configured_provisions_correct_profile_and_group(cfg):
+    """2. `sample-app` configured -> queued job containing `sample-app` provisions correct profile/group."""
+    prof = Profile(name="sample-app-runner", image="test:latest", runner_group="team-grp", runner_tags=["sample-app"])
     test_cfg = PlatformConfig(
         dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
         max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
-        profiles={"winfotest-runner": prof}, groups=cfg.groups, credentials=cfg.credentials,
+        profiles={"sample-app-runner": prof}, groups=cfg.groups, credentials=cfg.credentials,
     )
-    outcome = resolve(["self-hosted", "winfotest"], test_cfg, KNOWN_GROUPS)
+    outcome = resolve(["self-hosted", "sample-app"], test_cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "winfo-rg"
+    assert outcome.group.name == "team-grp"
     assert outcome.github_group_id == 2
-    assert outcome.profile.name == "winfotest-runner"
+    assert outcome.profile.name == "sample-app-runner"
 
 
 def test_3_k8s_configured_provisions_custom_k8s_group(cfg):
@@ -89,35 +89,35 @@ def test_5_unknown_tag_rejects_and_provisions_nothing(cfg):
     assert outcome.reason == "no_matching_capability_tag"
 
 
-def test_6_winfo_runner_tag_not_treated_specially(cfg):
-    """6. `winfo-runner` is NOT treated specially: provisioned ONLY when an active profile explicitly defines it."""
-    # When no profile defines 'winfo-runner':
-    prof = Profile(name="oci-only", image="img:latest", runner_group="winfo-rg", runner_tags=["oci"])
+def test_6_custom_label_tag_not_treated_specially(cfg):
+    """6. `custom-label` is NOT treated specially: provisioned ONLY when an active profile explicitly defines it."""
+    # When no profile defines 'custom-label':
+    prof = Profile(name="oci-only", image="img:latest", runner_group="team-grp", runner_tags=["oci"])
     cfg_without = PlatformConfig(
         dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
         max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
         profiles={"oci-only": prof}, groups=cfg.groups, credentials=cfg.credentials,
     )
-    res_rejected = resolve(["self-hosted", "winfo-runner"], cfg_without, KNOWN_GROUPS)
+    res_rejected = resolve(["self-hosted", "custom-label"], cfg_without, KNOWN_GROUPS)
     assert isinstance(res_rejected, Rejection)
     assert res_rejected.reason == "no_matching_capability_tag"
 
-    # When an active profile explicitly defines 'winfo-runner':
-    prof_with = Profile(name="winfo-profile", image="img:latest", runner_group="winfo-rg", runner_tags=["winfo-runner"])
+    # When an active profile explicitly defines 'custom-label':
+    prof_with = Profile(name="custom-profile", image="img:latest", runner_group="team-grp", runner_tags=["custom-label"])
     cfg_with = PlatformConfig(
         dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
         max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
-        profiles={"winfo-profile": prof_with}, groups=cfg.groups, credentials=cfg.credentials,
+        profiles={"custom-profile": prof_with}, groups=cfg.groups, credentials=cfg.credentials,
     )
-    res_accepted = resolve(["self-hosted", "winfo-runner"], cfg_with, KNOWN_GROUPS)
+    res_accepted = resolve(["self-hosted", "custom-label"], cfg_with, KNOWN_GROUPS)
     assert isinstance(res_accepted, Resolution)
-    assert res_accepted.profile.name == "winfo-profile"
+    assert res_accepted.profile.name == "custom-profile"
 
 
 def test_7_disabled_profile_provisions_nothing(cfg):
     """7. disabled profile -> NO provisioning."""
     disabled_prof = Profile(
-        name="disabled-oci", image="img:latest", runner_group="winfo-rg", runner_tags=["oci"], is_active=False,
+        name="disabled-oci", image="img:latest", runner_group="team-grp", runner_tags=["oci"], is_active=False,
     )
     test_cfg = PlatformConfig(
         dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
@@ -165,7 +165,7 @@ def test_9_runner_group_comes_from_matched_profile_never_hardcoded(cfg):
 
 def test_10_queued_job_with_multiple_labels_matches_configured_capability_tag(cfg):
     """10. queued job with multiple labels correctly matches the configured capability tag."""
-    prof = Profile(name="oci-runner", image="oci:latest", runner_group="winfo-rg", runner_tags=["oci"])
+    prof = Profile(name="oci-runner", image="oci:latest", runner_group="team-grp", runner_tags=["oci"])
     test_cfg = PlatformConfig(
         dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
         max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
@@ -173,7 +173,7 @@ def test_10_queued_job_with_multiple_labels_matches_configured_capability_tag(cf
     )
     outcome = resolve(["self-hosted", "linux", "x64", "oci"], test_cfg, KNOWN_GROUPS)
     assert isinstance(outcome, Resolution)
-    assert outcome.group.name == "winfo-rg"
+    assert outcome.group.name == "team-grp"
     assert outcome.profile.name == "oci-runner"
     unknown = resolve(["self-hosted", "gpu", "oci"], test_cfg, KNOWN_GROUPS)
     assert isinstance(unknown, Rejection) and unknown.reason == "no_matching_capability_tag"
@@ -181,8 +181,8 @@ def test_10_queued_job_with_multiple_labels_matches_configured_capability_tag(cf
 
 
 def test_capabilities_spanning_two_profiles_fail_closed():
-    a = Profile(name="a", image="a:1", runner_group="winfo-rg", runner_tags=["alpha", "shared"])
-    b = Profile(name="b", image="b:1", runner_group="winfo-rg", runner_tags=["beta"])
+    a = Profile(name="a", image="a:1", runner_group="team-grp", runner_tags=["alpha", "shared"])
+    b = Profile(name="b", image="b:1", runner_group="team-grp", runner_tags=["beta"])
     c = PlatformConfig(
         dynamic_label="dynamic-runner", group_prefix="dynamic-group-", default_group="",
         max_runners_total=10, default_max_runners=3, default_min_runners=0, default_profile="base",
@@ -191,7 +191,7 @@ def test_capabilities_spanning_two_profiles_fail_closed():
     assert resolve(["alpha", "shared"], c, KNOWN_GROUPS).profile.name == "a"
     spanning = resolve(["alpha", "beta"], c, KNOWN_GROUPS)
     assert isinstance(spanning, Rejection) and spanning.reason == "conflicting_capabilities"
-    a2 = Profile(name="a2", image="a:1", runner_group="winfo-rg", runner_tags=["alpha"])
+    a2 = Profile(name="a2", image="a:1", runner_group="team-grp", runner_tags=["alpha"])
     c.profiles["a2"] = a2
     ambiguous = resolve(["alpha"], c, KNOWN_GROUPS)
     assert isinstance(ambiguous, Rejection) and ambiguous.reason == "ambiguous_profile_match"

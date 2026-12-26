@@ -71,8 +71,9 @@ Each runner profile defines:
 | `GITHUB_APP_PRIVATE_KEY_PATH` | Yes | `/run/secrets/github-app.pem` | Path to RSA private key PEM file |
 | `DATABASE_URL` | Yes | - | PostgreSQL connection string |
 | `HOST_HOME` | No | `/home/runner` | Base directory for host credential mounts |
-| `POLL_INTERVAL_SECONDS` | No | `15` | Polling interval for queued workflow jobs |
-| `MAX_RUNNERS_TOTAL` | No | `10` | Concurrency ceiling for dynamic runners |
+| `CONTROLLER_POLL_INTERVAL_SECONDS` | No | `5` | Polling interval for queued workflow jobs |
+| `CONTROLLER_POLL_ENABLED` | No | `true` | Enable or disable outbound job polling |
+| `RUNNER_CONFIG_PATH` | No | `/app/config/runners.yml` | Path to YAML bootstrap config (defines `max_runners_total`, defaults, and initial profiles) |
 | `ADMIN_API_TOKEN` | No | - | Bearer token for CLI automation & scripting |
 | `PROMETHEUS_PORT` | No | `9090` | Prometheus metrics scrape port |
 | `KARGO_ENABLED` | No | `false` | Enable Kargo integration for GitOps release promotions |

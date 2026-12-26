@@ -80,6 +80,7 @@ jobs:
           bash -n infra/scripts/existing-host-deploy.sh
           bash -n infra/scripts/test-existing-host-locally.sh
           python3 -m py_compile infra/scripts/verify_build.py
+          python3 -m py_compile infra/scripts/create-github-app.py
           bash -n runner/image/base/entrypoint.sh
 
       - name: Deployment bundle and Compose validate
