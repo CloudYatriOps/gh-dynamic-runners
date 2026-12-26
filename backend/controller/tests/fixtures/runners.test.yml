@@ -1,4 +1,4 @@
-# Test fixture. Names here are deliberately generic - no winfo/psai/oci -
+# Test fixture. Names here are deliberately generic - no org-specific values -
 # so the tests prove the controller is not tied to any deployment's naming.
 dynamic_label: dynamic-runner
 
@@ -16,7 +16,7 @@ defaults:
 
 profiles:
   base:
-    image: ghcr.io/example-org/gh-runner-base:latest
+    image: ghcr.io/example-org/sample-runner:latest
     required_credentials: []
     optional_credentials: [alpha]
     cpu_limit: 1.0

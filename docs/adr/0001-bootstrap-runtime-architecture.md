@@ -113,11 +113,11 @@ The controller already has the generic mechanism this requires:
 `start_runner()` in `runners.py` returns early with
 `"reason": "missing_dynamic_label"` unless the job's labels include
 `S.required_label` (config: `REQUIRED_DYNAMIC_LABEL`, default
-`winfo-dynamic`). `deploy.yml`'s job runs on
-`[self-hosted, linux, oci-bootstrap]` — no dynamic-opt-in label — so the
+`REQUIRED_DYNAMIC_LABEL`, e.g. `dynamic-runner`). `deploy.yml`'s job runs on
+`[self-hosted, linux, bootstrap]` — no dynamic-opt-in label — so the
 controller never considers it a provisioning candidate. This is an opt-in
 label, not an exclusion list: nothing in the controller ever names
-`oci-bootstrap`, `winfo`, or any other current-deployment string. A future
+any deployment-specific or organization-specific string. A future
 bootstrap runner with a different name needs zero code changes, only to
 continue omitting the opt-in label from its `runs-on`. Documented here
 per item 6's requirement; no new code was needed.

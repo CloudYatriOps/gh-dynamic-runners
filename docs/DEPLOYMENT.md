@@ -22,8 +22,8 @@ Runner containers are created by the controller from `ghcr.io/<owner>/<repositor
 
 Two GitHub Actions workflows manage the installation:
 
-- **Build** (`.github/workflows/build.yml`) validates, builds both images, and on `main` publishes them to your fork's GHCR namespace with a signed-off build manifest. It never deploys.
-- **Deploy** (`.github/workflows/deploy.yml`) runs only when you start it by hand, in the protected `production` environment. It takes the run ID of a Build, checks the manifest, and installs those exact image digests on your server over SSH.
+- **Build** (`.github/workflows/build.yml`) validates, builds both images, and on `main` publishes them to your fork's GHCR namespace with a build manifest. It never deploys.
+- **Deploy** (`.github/workflows/deploy.yml`) runs in the protected `production` environment. It runs **automatically** via `workflow_run` when `Build` succeeds after a push/merge to `main` (if `DEPLOY_HOST` is set and `AUTO_DEPLOY` is not `false`), and can also be started manually with `workflow_dispatch` for rollbacks or smoke tests. It checks the manifest and installs those exact image digests on your server over SSH (or via `host-runner` mode).
 
 ## 3. Supported server
 
@@ -61,7 +61,19 @@ Everything the workflows need is derived from the fork: the image names are `ghc
 
 The controller authenticates to GitHub only as a GitHub App. There is no personal access token in the product.
 
-1. Open **Settings → Developer settings → GitHub Apps → New GitHub App** for the account or organization that owns the repositories whose jobs you want to run. (For an organization: the organization's **Settings → Developer settings**.)
+You can automate App creation with the zero-dependency manifest script (`infra/scripts/create-github-app.py`), or follow the manual steps below:
+
+```bash
+python3 infra/scripts/create-github-app.py \
+  --org <your-org> \
+  --app-url https://<APP_DOMAIN> \
+  --repo <your-org>/<your-repo> \
+  --set-gh-secrets
+```
+
+Manual steps:
+
+1. Open **Settings → Developer settings → GitHub Apps → New GitHub App** for the organization that owns the repositories whose jobs you want to run.
 2. **GitHub App name**: any unique name, for example `dynamic-runners-<org>`.
 3. **Homepage URL**: your console URL, `https://<APP_DOMAIN>`.
 4. **Webhook**: untick **Active**. The product polls; it does not receive webhooks.
@@ -79,6 +91,7 @@ These are the minimum permissions for the endpoints the controller calls. They a
 | Repository | **Actions** | Read-only | `GET /repos/{owner}/{repo}/actions/runs` and `GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs` to find queued jobs. |
 | Repository | **Contents** | Read-only | Only for Release management. `GET /repos/{owner}/{repo}/contents/_env/{env}.yaml` reads which version each environment declares in the deploy repository, and `GET /repos/{owner}/{repo}/commits` and `.../compare` describe the commits. Without it every environment shows "No data reported" and the Releases page marks Kubernetes as Degraded with the reason. Skip it if you do not use the Releases pages. |
 | Repository | **Actions** | Read and write | Only to start deployments: `POST /repos/{owner}/{repo}/actions/workflows/{file}/dispatches` on the application's source repository. Read-only is enough for runners alone. |
+| Repository | **Pull requests** | Read-only | Only for the Activity tab (`GET /repos/{owner}/{repo}/pulls`). Skip if you do not use the Activity tab. |
 | Repository | **Metadata** | Read-only | Set automatically; needed for `GET /installation/repositories` and `GET /orgs/{org}/repos`, which list the repositories the installation can see. |
 
 No other permission is required. Do not grant **Administration**. After changing a permission, the organization owner must accept the update under Settings, GitHub Apps, the app's installation, or the old permissions stay in force. The App must also be installed on every deploy repository it should read.
@@ -150,12 +163,14 @@ Set these in the fork under **Settings → Secrets and variables → Actions**. 
 | `DEPLOY_HOST` | Variable | Yes | Hostname or IPv4 address | Your server | Deploy |
 | `DEPLOY_USER` | Variable | Yes | Linux user name, for example `deploy` | Section 7 | Deploy |
 | `DEPLOY_PORT` | Variable | No | SSH port; defaults to `22` | Your server | Deploy |
-| `DEPLOY_PATH` | Variable | Yes | Absolute path, for example `/opt/dynamic-runners` | Your choice; created if missing | Deploy |
+| `DEPLOY_PATH` | Variable | Yes | Absolute path, for example `/opt/gh-dynamic-runners` | Your choice; created if missing | Deploy |
 | `APP_DOMAIN` | Variable | Yes | Lower-case DNS name, for example `runners.example.com` | Section 7 | Deploy |
 | `ACME_EMAIL` | Variable | Yes | Email address | Receives Let's Encrypt expiry notices; also the first admin's email | Deploy |
 | `GH_APP_ID` | Variable | Yes | Integer | Section 6, App ID | Deploy |
 | `GH_APP_INSTALLATION_ID` | Variable | Yes | Integer | Section 6.3 | Deploy |
 | `RUNNER_GROUP` | Variable | No | Runner group name; defaults to `Default` | Section 6.4 | Deploy |
+| `DEPLOY_MODE` | Variable | No | `ssh` (default) or `host-runner` | Selects which job auto-deploys on merge to `main` | Deploy |
+| `AUTO_DEPLOY` | Variable | No | `true` (default) or `false` | Set `false` to disable automatic deployment after `Build` on `main` | Deploy |
 
 `GITHUB_TOKEN` is provided by GitHub Actions to every run and is used for GHCR. No registry token is needed.
 
@@ -195,6 +210,10 @@ docker buildx imagetools inspect ghcr.io/<owner>/<repository>-controller:sha-<co
 
 ## 11. Deploy
 
+**Automatic deployment on merge to `main`:** When a pull request is merged into `main`, `Build` publishes new immutable image digests and `Deploy` runs automatically via `workflow_run` (provided `DEPLOY_HOST` is set and `AUTO_DEPLOY` is not `false`). If the `production` environment has required reviewers, GitHub pauses at **Review deployments** for approval.
+
+**Manual deployment (or rollback / smoke test):**
+
 1. **Actions → Deploy → Run workflow**.
 2. **build_run_id**: the run ID from the Build summary (also the number in the Build run's URL).
 3. Optional **e2e_label**: a capability tag of one of your profiles (`dynamic-runner` for the default profile). When set, after the deployment a smoke job is queued with that tag and must run on a dynamic runner.
@@ -227,7 +246,7 @@ The runner image is pulled onto the host during Deploy while the workflow's toke
 1. Open `https://<APP_DOMAIN>`. The certificate is issued on first request; if the browser reports an error in the first minute, wait and reload.
 2. Sign in as `admin` with `INITIAL_ADMIN_PASSWORD`.
 3. You are required to choose a new password before anything else works. Do so. The initial password is then no longer valid.
-4. Under **Users**, create accounts for other operators. Email delivery (`SMTP_*` in `<DEPLOY_PATH>/.env`) is optional; without it, you hand new users a temporary password.
+4. Under **Users**, create accounts for other operators. Email delivery is optional and can be configured in the console under **Configuration → Platform** (Microsoft Graph or SMTP) or via `SMTP_*` in `<DEPLOY_PATH>/.env`; without it, you hand new users a temporary password.
 
 If `INITIAL_ADMIN_PASSWORD` is changed later and redeployed, nothing happens: the seed runs only when no administrator exists.
 
@@ -360,13 +379,13 @@ What it does, and what it never does:
 - It starts the new controller and a plain-HTTP Caddy proxy on `PROXY_HTTP_PORT` for the load balancer, with cookies forced `Secure` and the load balancer's hop counted when working out the client address for sign-in limits.
 - If the new controller is not healthy within three minutes, it stops the new containers and starts the renamed ones again. The database is only ever migrated forward; the dump taken first is the rollback for data.
 
-Repository variables for this mode. Only `APP_DOMAIN` must be set; every other value has a default in `.github/workflows/deploy.yml` that matches the first host this mode was written for, and a repository variable of the same name overrides it. Check the defaults against your host before the first run.
+Repository variables for this mode. `APP_DOMAIN` and `ADOPT_ROOT` must be set; every other value has a default or is derived from `ADOPT_ROOT`, and a repository variable of the same name overrides it. Check the defaults against your host before the first run.
 
 | Name | Required | Default | Value |
 |---|---|---|---|
-| `APP_DOMAIN` | Yes | none | The public name of this installation; it differs per customer. Deploy checks `https://<APP_DOMAIN>/healthz` afterwards. |
-| `DEPLOY_PATH` | No | `/opt/gha-dynamic-runners` | A new directory for this version. Do not reuse the old directory. |
-| `ADOPT_ROOT` | No | `/opt/winfo-github-dynamic-runners` | The old deployment's root, the directory that contains `config/runners.yml` and `infra/docker`. |
+| `APP_DOMAIN` | Yes | none | The public name of this installation. Deploy checks `https://<APP_DOMAIN>/healthz` afterwards. |
+| `DEPLOY_PATH` | No | `/opt/gh-dynamic-runners` | A new directory for this version. Do not reuse the old directory. |
+| `ADOPT_ROOT` | Yes | none | The old deployment's root directory containing `config/runners.yml` and `infra/docker`. |
 | `ADOPT_ENV_FILE` | No | `<ADOPT_ROOT>/infra/docker/.env` | The old stack's `.env` file. Only the known keys are read; secrets are never printed. |
 | `ADOPT_APP_KEY` | No | `<ADOPT_ROOT>/infra/docker/secrets/github-app.pem` | Path to the existing GitHub App private key file. |
 | `ADOPT_NETWORK` | No | `docker_default` | The Docker network the existing database container is attached to. |

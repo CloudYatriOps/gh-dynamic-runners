@@ -191,12 +191,6 @@ def list_installation_repos() -> list:
         except Exception as exc:
             logger.warning("list_org_repos_failed", extra={"component": "github", "error": str(exc)})
 
-    # Ensure the primary repo is always first in polling
-    if s.github_org:
-        main_repo = f"{s.github_org}/gh-dynamic-runners"
-        repos = [r for r in repos if r.get("full_name") != main_repo]
-        repos.insert(0, {"full_name": main_repo})
-
     return repos
 
 

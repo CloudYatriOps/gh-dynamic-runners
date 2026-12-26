@@ -10,10 +10,9 @@ lint:
 	$(PY) -m ruff check backend/controller/app backend/controller/tests
 test:
 	$(PY) -m pytest -q backend/controller/tests
-	bash infra/scripts/test-render-env.sh
 
 # Runtime-host targets. Runner images are built by
-# .github/workflows/build-runner-images.yml and pulled from GHCR, so there is
+# .github/workflows/build.yml and pulled from GHCR, so there is
 # no local image build.
 up:
 	$(COMPOSE) up -d

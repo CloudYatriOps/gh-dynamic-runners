@@ -381,7 +381,7 @@ def _start_runner(job: Dict, delivery: str, repository: str, metadata: Optional[
     mounts, cred_env, missing = plan_credentials(profile, effective_cfg)
 
     if missing:
-        RUNNER_FAILURES.labels("missing_required_credentials").inc()
+        RUNNER_FAILURES.labels(group.name, "missing_required_credentials").inc()
         logger.error(
             "missing_required_credentials",
             extra={"component": "runners", "profile": profile.name, "missing": missing},

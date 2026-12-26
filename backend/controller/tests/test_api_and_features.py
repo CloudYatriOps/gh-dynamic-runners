@@ -23,7 +23,7 @@ def test_token_hashing():
 
 def test_effective_capacity():
     assert runners.effective_total_max(10) == 10
-    assert runners.effective_max("winfo-rg", 5) == 5
+    assert runners.effective_max("team-grp", 5) == 5
 
 
 def test_effective_credentials_merging():
@@ -46,13 +46,13 @@ def test_mailer_unconfigured_error():
 def test_redact_utility():
     from app.redact import redact
     raw_data = {
-        "user": "karan",
+        "user": "alice",
         "secret": "my-secret-key",
         "token": "ghp_1234567890abcdef",
         "password": "plaintext_password",
     }
     redacted = redact(raw_data)
-    assert redacted["user"] == "karan"
+    assert redacted["user"] == "alice"
     assert redacted["token"] == "***REDACTED***"
     assert redacted["password"] == "***REDACTED***"
 
@@ -223,36 +223,36 @@ def test_verify_user_credentials_password_handling():
 
 def test_meaningful_runner_naming_format():
     from app.runners import generate_runner_name
-    actor = "karan-parmar"
-    group_name = "winfo-rg"
+    actor = "alice-martin"
+    group_name = "team-grp"
     runner_name = generate_runner_name(actor, group_name, "docker-linux", "20260831-120000")
 
-    assert "karan-parmar" in runner_name
-    assert "winfo-rg" in runner_name
+    assert "alice-martin" in runner_name
+    assert "team-grp" in runner_name
     assert "docker-linux" in runner_name
     assert len(runner_name) <= 64
-    assert runner_name == "karan-parmar-winfo-rg-docker-linux-20260831-120000"
+    assert runner_name == "alice-martin-team-grp-docker-linux-20260831-120000"
 
 
 def test_runner_naming_preserves_full_actor_and_respects_64_char_limit():
     from app.runners import generate_runner_name
 
-    # 1. Real production actor: productit-winfo must NOT lose the final 'o'
-    name1 = generate_runner_name("productit-winfo", "winfo-rg", "oci", "20260831-144350")
-    assert name1 == "productit-winfo-winfo-rg-oci-20260831-144350"
-    assert "productit-winfo" in name1
+    # 1. Sample long actor: platform-ci-bot must NOT lose the final 'o'
+    name1 = generate_runner_name("platform-ci-bot", "team-grp", "oci", "20260831-144350")
+    assert name1 == "platform-ci-bot-team-grp-oci-20260831-144350"
+    assert "platform-ci-bot" in name1
     assert len(name1) == 44
     assert len(name1) <= 64
 
-    # 2. Winftest tag
-    name2 = generate_runner_name("productit-winfo", "winfo-rg", "winfotest", "20260831-144350")
-    assert name2 == "productit-winfo-winfo-rg-winfotest-20260831-144350"
-    assert "productit-winfo" in name2
+    # 2. Sample app tag
+    name2 = generate_runner_name("platform-ci-bot", "team-grp", "sampleapp", "20260831-144350")
+    assert name2 == "platform-ci-bot-team-grp-sampleapp-20260831-144350"
+    assert "platform-ci-bot" in name2
     assert len(name2) <= 64
 
     # 3. Long actor near 64 boundary: dynamically allocates space and stays <= 64
     long_actor = "very-long-github-organization-member-account-name"
-    name3 = generate_runner_name(long_actor, "winfo-rg", "oci-capability", "20260831-144350")
+    name3 = generate_runner_name(long_actor, "team-grp", "oci-capability", "20260831-144350")
     assert len(name3) <= 64
     assert "20260831-144350" in name3
 
@@ -280,16 +280,16 @@ def test_clean_room_migration_ddl_and_bootstrap_sequence():
 
 def test_meaningful_runner_naming_format_with_pure_tags():
     from app.runners import generate_runner_name
-    actor = "kparmar-winfo"
-    group_name = "winfo-rg"
-    runner_name = generate_runner_name(actor, group_name, "winfo-runner", "20260831-120000")
+    actor = "ci-maintainer"
+    group_name = "team-grp"
+    runner_name = generate_runner_name(actor, group_name, "custom-label", "20260831-120000")
 
-    assert "kparmar-winfo" in runner_name
-    assert "winfo-rg" in runner_name
-    assert "winfo-runner" in runner_name
+    assert "ci-maintainer" in runner_name
+    assert "team-grp" in runner_name
+    assert "custom-label" in runner_name
     assert "base" not in runner_name
     assert len(runner_name) <= 64
-    assert runner_name == "kparmar-winfo-winfo-rg-winfo-runner-20260831-120000"
+    assert runner_name == "ci-maintainer-team-grp-custom-label-20260831-120000"
 
 
 def test_credential_file_validation_allowlist_and_size_limits():
@@ -357,9 +357,9 @@ def test_credential_and_profile_rbac_and_secret_masking(monkeypatch):
 
     res_admin_put = client.put("/api/profiles", json={
         "name": "custom-oci",
-        "runner_group": "winfo-rg",
+        "runner_group": "team-grp",
         "runner_tags": ["oci", "terraform"],
-        "image": "ghcr.io/winfosolutions/custom:latest",
+        "image": "ghcr.io/example-org/custom:latest",
         "cpu_limit": 2.0,
         "memory_limit": "4g",
     })
@@ -381,10 +381,10 @@ def test_capacity_limit_rbac_and_mutation(monkeypatch):
     read_user = {"username": "reader", "role": "read"}
     monkeypatch.setattr("app.api.get_authenticated_user", lambda: read_user)
 
-    res_read_put = client.put("/api/capacity", json={"scope": "winfo-rg", "min_runners": 0, "max_runners": 10})
+    res_read_put = client.put("/api/capacity", json={"scope": "team-grp", "min_runners": 0, "max_runners": 10})
     assert res_read_put.status_code == 403
 
-    res_read_del = client.delete("/api/capacity/winfo-rg")
+    res_read_del = client.delete("/api/capacity/team-grp")
     assert res_read_del.status_code == 403
 
     # ADMIN user can update and delete capacity overrides
@@ -396,14 +396,14 @@ def test_capacity_limit_rbac_and_mutation(monkeypatch):
     monkeypatch.setattr(db, "delete_capacity_override", lambda scope: overrides.pop(scope, None) is not None)
     monkeypatch.setattr(db, "audit", lambda *args, **kwargs: None)
 
-    res_admin_put = client.put("/api/capacity", json={"scope": "winfo-rg", "min_runners": 0, "max_runners": 8})
+    res_admin_put = client.put("/api/capacity", json={"scope": "team-grp", "min_runners": 0, "max_runners": 8})
     assert res_admin_put.status_code == 200
-    assert "winfo-rg" in overrides
-    assert overrides["winfo-rg"]["max"] == 8
+    assert "team-grp" in overrides
+    assert overrides["team-grp"]["max"] == 8
 
-    res_admin_del = client.delete("/api/capacity/winfo-rg")
+    res_admin_del = client.delete("/api/capacity/team-grp")
     assert res_admin_del.status_code == 200
-    assert "winfo-rg" not in overrides
+    assert "team-grp" not in overrides
 
 
 def test_meaningful_runner_naming_custom_tags():
@@ -413,7 +413,7 @@ def test_meaningful_runner_naming_custom_tags():
     cfg = PlatformConfig(
         dynamic_label="dynamic-runner",
         group_prefix="dynamic-group-",
-        default_group="winfo-rg",
+        default_group="team-grp",
         max_runners_total=10,
         default_max_runners=3,
         default_min_runners=0,
@@ -424,8 +424,8 @@ def test_meaningful_runner_naming_custom_tags():
     )
 
     from app.runners import generate_runner_name
-    actor = "kparmar-winfo"
-    group_name = "winfo-rg"
+    actor = "ci-maintainer"
+    group_name = "team-grp"
     labels = ["self-hosted", "oci", "terraform"]
 
     filtered_tags = [
@@ -436,12 +436,12 @@ def test_meaningful_runner_naming_custom_tags():
     tag_str = "-".join(sorted(set(filtered_tags)))
     runner_name = generate_runner_name(actor, group_name, tag_str, "20260831-120000")
 
-    assert "kparmar-winfo" in runner_name
-    assert "winfo-rg" in runner_name
+    assert "ci-maintainer" in runner_name
+    assert "team-grp" in runner_name
     assert "oci-terraform" in runner_name
     assert "base" not in runner_name
     assert len(runner_name) <= 64
-    assert runner_name == "kparmar-winfo-winfo-rg-oci-terraform-20260831-120000"
+    assert runner_name == "ci-maintainer-team-grp-oci-terraform-20260831-120000"
 
 
 def test_profile_toggle_enable_disable_rbac(monkeypatch):
@@ -487,7 +487,7 @@ def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
             "name": "k8s-builder",
             "runner_group": "production-k8s-rg",
             "runner_tags": ["k8s", "helm", "arm64"],
-            "image": "ghcr.io/winfosolutions/k8s-runner:latest",
+            "image": "ghcr.io/example-org/k8s-runner:latest",
             "cpu_limit": 4.0,
             "memory_limit": "8g",
             "pids_limit": 1024,
@@ -528,11 +528,11 @@ def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
     assert outcome.group.name == "production-k8s-rg"
     assert outcome.github_group_id == 105
     assert outcome.profile.name == "k8s-builder"
-    assert outcome.profile.image == "ghcr.io/winfosolutions/k8s-runner:latest"
+    assert outcome.profile.image == "ghcr.io/example-org/k8s-runner:latest"
 
     # 4. Meaningful runner name calculation
     from app.runners import generate_runner_name
-    actor = "kparmar-admin"
+    actor = "example-admin"
     filtered_tags = [
         re.sub(r"[^a-zA-Z0-9_\-]", "", lbl).lower()
         for lbl in workflow_labels
@@ -541,7 +541,7 @@ def test_admin_tag_crud_to_routing_and_runner_naming(monkeypatch):
     tag_str = "-".join(sorted(set(filtered_tags)))
     runner_name = generate_runner_name(actor, outcome.group.name, tag_str, "20260831-120000")
 
-    assert "kparmar-admin" in runner_name
+    assert "example-admin" in runner_name
     assert "production-k8s-rg" in runner_name
     assert "arm64-helm-k8s" in runner_name
     assert "base" not in runner_name
@@ -737,9 +737,9 @@ def test_remote_credential_directory_and_file_mounted_into_runner_container(monk
     monkeypatch.setattr(db, "list_credential_configs", lambda: db_creds)
     monkeypatch.setattr(db, "list_runner_profiles", lambda: [{
         "name": "kube-runner",
-        "runner_group": "winfo-rg",
+        "runner_group": "team-grp",
         "runner_tags": ["kube"],
-        "image": "ghcr.io/winfosolutions/gh-runner-base:latest",
+        "image": "ghcr.io/example-org/sample-runner:latest",
         "cpu_limit": 1.0,
         "memory_limit": "2g",
         "pids_limit": 512,
@@ -751,7 +751,7 @@ def test_remote_credential_directory_and_file_mounted_into_runner_container(monk
     monkeypatch.setattr(db, "get_capacity_overrides", lambda: {})
     monkeypatch.setattr(db, "record_execution", lambda **kwargs: None)
     monkeypatch.setattr(rn, "managed_containers", lambda: [])
-    monkeypatch.setattr(rn, "known_runner_groups", lambda: {"winfo-rg": {"id": 4, "default": False}})
+    monkeypatch.setattr(rn, "known_runner_groups", lambda: {"team-grp": {"id": 4, "default": False}})
     monkeypatch.setattr(rn, "generate_jit_config", lambda name, gid, labels: {"encoded_jit_config": "fake_jit_blob"})
 
     captured_run_kwargs = {}
@@ -785,10 +785,10 @@ def test_remote_credential_directory_and_file_mounted_into_runner_container(monk
         "run_id": 443322,
         "name": "build-job",
         "labels": ["self-hosted", "kube"],
-        "triggering_actor": {"login": "kparmar"},
+        "triggering_actor": {"login": "alice"},
     }
 
-    res = start_runner(job_payload, delivery="deliv-123", repository="WinfoSolutions/gh-dynamic-runners")
+    res = start_runner(job_payload, delivery="deliv-123", repository="example-org/sample-runners")
     assert res.get("started") is not False
 
     # 4. Verify volume mounts passed directly to Docker containers.run
@@ -830,9 +830,9 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
     monkeypatch.setattr(db, "list_credential_configs", lambda: [])
     monkeypatch.setattr(db, "list_runner_profiles", lambda: [{
         "name": "oci-runner",
-        "runner_group": "winfo-rg",
+        "runner_group": "team-grp",
         "runner_tags": ["oci"],
-        "image": "ghcr.io/winfosolutions/gh-runner-base:latest",
+        "image": "ghcr.io/example-org/sample-runner:latest",
         "cpu_limit": 1.0,
         "memory_limit": "2g",
         "pids_limit": 512,
@@ -845,7 +845,7 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
     monkeypatch.setattr(db, "get_capacity_overrides", lambda: {})
     monkeypatch.setattr(rn, "api_token", lambda: "ghs_test_shortlived_app_token_12345")
     monkeypatch.setattr(rn, "managed_containers", lambda: [])
-    monkeypatch.setattr(rn, "known_runner_groups", lambda: {"winfo-rg": {"id": 4, "default": False}})
+    monkeypatch.setattr(rn, "known_runner_groups", lambda: {"team-grp": {"id": 4, "default": False}})
     monkeypatch.setattr(rn, "generate_jit_config", lambda name, gid, labels: {"encoded_jit_config": "fake_jit_blob"})
 
     captured_env = {}
@@ -875,7 +875,7 @@ def test_headless_github_cli_token_injection_without_persistence(monkeypatch):
         "triggering_actor": {"login": "testuser"},
     }
 
-    res = start_runner(job_payload, delivery="deliv-999", repository="WinfoSolutions/gh-dynamic-runners")
+    res = start_runner(job_payload, delivery="deliv-999", repository="example-org/sample-runners")
     assert res.get("started") is not False
 
     assert captured_env.get("GH_TOKEN") == "ghs_test_shortlived_app_token_12345"
@@ -897,7 +897,7 @@ def test_poller_stuck_queued_job_reconciliation_bounded(monkeypatch):
     import app.poller as pl
 
     # Mock repos and runs
-    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "WinfoSolutions/gh-dynamic-runners"}])
+    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "example-org/sample-runners"}])
     monkeypatch.setattr(pl, "list_queued_runs", lambda owner, repo: [{"id": 111, "name": "CI", "created_at": "2026-08-31T12:00:00Z"}])
     monkeypatch.setattr(pl, "list_jobs_for_run", lambda owner, repo, run_id: [{
         "id": 999111,
@@ -954,7 +954,7 @@ def _poller_with_one_queued_job(monkeypatch, existing_execution):
     import app.database as db
     import app.poller as pl
 
-    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "WinfoSolutions/Cloudx-Cortex"}])
+    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "example-org/sample-service"}])
     monkeypatch.setattr(pl, "list_queued_runs", lambda owner, repo: [{"id": 222, "name": "Helmfile", "created_at": "2026-12-09T06:50:06Z"}])
     monkeypatch.setattr(pl, "list_jobs_for_run", lambda owner, repo, run_id: [{
         "id": 555, "status": "queued", "labels": ["self-hosted", "dynamic-runner"], "workflow_name": "Helmfile",
@@ -982,7 +982,7 @@ def test_poller_reprovisions_a_job_whose_runner_was_taken_by_another_job(monkeyp
 
     existing = {
         "execution_id": "exec-handed-off", "github_job_id": 555, "state": "completed",
-        "runner_name": "shiv-winfo-rg-dynamic-runner-20261209-065220-52f208",
+        "runner_name": "user-team-grp-dynamic-runner-20261209-065220-52f208",
         "retry_count": 0, "completed_at": datetime.now(timezone.utc) - timedelta(minutes=5),
     }
     updated, audits, dispatched = _poller_with_one_queued_job(monkeypatch, existing)
@@ -1008,7 +1008,7 @@ def test_poller_treats_a_clean_exit_after_a_failed_job_as_a_handoff(monkeypatch)
     existing = {
         "execution_id": "exec-ran-failing-job", "github_job_id": 555, "state": "failed",
         "exit_code": 0, "failure_reason": "job_result:Failed",
-        "runner_name": "shiv-winfo-rg-dynamic-runner-20261211-065220-52f208",
+        "runner_name": "user-team-grp-dynamic-runner-20261211-065220-52f208",
         "retry_count": 0, "completed_at": datetime.now(timezone.utc) - timedelta(minutes=5),
     }
     updated, audits, dispatched = _poller_with_one_queued_job(monkeypatch, existing)
@@ -1115,7 +1115,7 @@ def test_poller_respects_provisioning_pause_state(monkeypatch):
 
     dispatched = []
     monkeypatch.setattr(pl, "start_runner", lambda *args, **kwargs: dispatched.append(args))
-    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "WinfoSolutions/gh-dynamic-runners"}])
+    monkeypatch.setattr(pl, "list_installation_repos", lambda: [{"full_name": "example-org/sample-runners"}])
 
     summary = poll_once()
     assert summary.get("paused") is True
@@ -1197,26 +1197,26 @@ def test_cleanup_stale_storage_conservative(monkeypatch):
     assert c_stopped_stale.removed is True
 
 
-def test_runner_name_actor_preservation_productit_winfo():
-    """Verify productit-winfo is never truncated to productit-winf across multiple capability tags."""
+def test_runner_name_actor_preservation_platform_ci_bot():
+    """Verify platform-ci-bot is never truncated to platform-ci-bo across multiple capability tags."""
     from app.runners import generate_runner_name
 
-    actor = "productit-winfo"
-    group = "winfo-rg"
+    actor = "platform-ci-bot"
+    group = "team-grp"
     ts = "20260831-152234"
 
     # Test standard capability tags
-    for tag in ["oci", "oci-dyn", "winfotest", "winfotest-dyn", "winfo-runner", "custom-infra-tag"]:
+    for tag in ["oci", "oci-dyn", "sampleapp", "sample-dyn", "custom-label", "custom-infra-tag"]:
         name = generate_runner_name(actor=actor, group_name=group, capability_tag=tag, timestamp_str=ts)
-        assert name.startswith("productit-winfo-"), f"Actor was truncated in name: {name}"
-        assert "productit-winf-" not in name
+        assert name.startswith("platform-ci-bot-"), f"Actor was truncated in name: {name}"
+        assert "platform-ci-bo-" not in name
         assert len(name) <= 64
         assert name.endswith(f"-{ts}")
 
     # Test long capability tag with boundary enforcement
     long_tag = "extremely-long-capability-tag-name-for-specialized-hardware"
     name_long = generate_runner_name(actor=actor, group_name=group, capability_tag=long_tag, timestamp_str=ts)
-    assert name_long.startswith("productit-winfo-"), f"Actor must be preserved even with long tag: {name_long}"
+    assert name_long.startswith("platform-ci-bot-"), f"Actor must be preserved even with long tag: {name_long}"
     assert len(name_long) <= 64
 
 
@@ -1231,25 +1231,25 @@ def test_queued_job_routing_matrix_with_configured_and_unconfigured_tags(monkeyp
     from app.platform_config import PlatformConfig, Profile, Group
 
     profiles = {
-        "oci": Profile(name="oci", image="img-oci", runner_group="winfo-rg", runner_tags=["oci", "oci-dyn"], is_active=True),
-        "winfotest": Profile(name="winfotest", image="img-test", runner_group="winfo-rg", runner_tags=["winfotest-dyn"], is_active=True),
-        "disabled-prof": Profile(name="disabled-prof", image="img-dis", runner_group="winfo-rg", runner_tags=["dis-dyn"], is_active=False),
+        "oci": Profile(name="oci", image="img-oci", runner_group="team-grp", runner_tags=["oci", "oci-dyn"], is_active=True),
+        "sampleapp": Profile(name="sampleapp", image="img-test", runner_group="team-grp", runner_tags=["sample-dyn"], is_active=True),
+        "disabled-prof": Profile(name="disabled-prof", image="img-dis", runner_group="team-grp", runner_tags=["dis-dyn"], is_active=False),
     }
-    groups = {"winfo-rg": Group(name="winfo-rg", max_runners=10, min_runners=0, profile="oci")}
+    groups = {"team-grp": Group(name="team-grp", max_runners=10, min_runners=0, profile="oci")}
     cfg = PlatformConfig(
         dynamic_label="dynamic", group_prefix="dynamic-group-",
-        default_group="winfo-rg", max_runners_total=10,
+        default_group="team-grp", max_runners_total=10,
         default_max_runners=10, default_min_runners=0,
         default_profile="oci", profiles=profiles,
         groups=groups, credentials={},
     )
-    known_groups = {"winfo-rg": {"id": 1, "default": False}}
+    known_groups = {"team-grp": {"id": 1, "default": False}}
 
     # 1. Configured active tag [oci-dyn] -> OK
     res1 = resolve(["self-hosted", "oci-dyn"], cfg, known_groups)
     assert not isinstance(res1, Rejection)
     assert res1.profile.name == "oci"
-    assert res1.group.name == "winfo-rg"
+    assert res1.group.name == "team-grp"
 
     # 2. Unconfigured tag [unknown-tag] -> Rejection
     res2 = resolve(["self-hosted", "unknown-tag"], cfg, known_groups)
@@ -1431,8 +1431,8 @@ def test_release_applications_crud(monkeypatch):
     payload = {
         "app_name": "test-app",
         "display_name": "Test Application",
-        "source_repo": "WinfoSolutions/test-app",
-        "deploy_repo": "WinfoSolutions/test-deploy",
+        "source_repo": "example-org/test-app",
+        "deploy_repo": "example-org/test-deploy",
         "environments": ["DEV", "TST"],
         "k8s_namespace": "default",
         "credential_name": "kube",
@@ -1448,7 +1448,7 @@ def test_release_applications_crud(monkeypatch):
     assert res.status_code == 200
     app_data = res.get_json()
     assert app_data["app_name"] == "test-app"
-    assert app_data["source_repo"] == "WinfoSolutions/test-app"
+    assert app_data["source_repo"] == "example-org/test-app"
     assert app_data["environment_customers"] == {}
     assert app_data["deploy_mode"] == "unconfigured"
 
@@ -1490,9 +1490,9 @@ def test_release_applications_discover(monkeypatch):
     monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
 
     res = client.post("/api/release-applications/discover", json={
-        "source_repo": "WinfoSolutions/winfotest2.0",
-        "deploy_repo": "WinfoSolutions/winfotest-deploy",
-        "k8s_namespace": "wt-os",
+        "source_repo": "example-org/sample-app",
+        "deploy_repo": "example-org/sample-deploy",
+        "k8s_namespace": "sample-ns",
     })
     assert res.status_code == 200
     data = res.get_json()
@@ -1517,23 +1517,23 @@ def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
 
     # In-memory mock storage for test
     version_db = {
-        "winfotest2.0": [
+        "sample-app": [
             {
                 "id": 1,
-                "app_name": "winfotest2.0",
+                "app_name": "sample-app",
                 "version": "1.5.3",
                 "major": 1,
                 "minor": 5,
                 "patch": 3,
                 "change_type": "PATCH",
                 "commit_sha": "fbaf868b4efc",
-                "source_repo": "WinfoSolutions/winfotest2.0",
-                "deploy_repo": "WinfoSolutions/winfotest-deploy",
+                "source_repo": "example-org/sample-app",
+                "deploy_repo": "example-org/sample-deploy",
                 "pr_number": 42,
                 "pr_title": "Platform stabilization",
-                "author": "karan.parmar",
+                "author": "alice.martin",
                 "release_summary": "Bug fix updates",
-                "image": "ghcr.io/winfosolutions/winfotest:1.5.3",
+                "image": "ghcr.io/example-org/sample-app:1.5.3",
                 "image_digest": "sha256:abcd1234",
                 "previous_version": "1.5.2",
                 "created_at": "2026-09-08T10:00:00Z",
@@ -1574,7 +1574,7 @@ def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
             "previous_version": curr.get("version"),
             "classification_source": kwargs.get("classification_source", "conventional_commit"),
             "author": kwargs.get("author", "operator"),
-            "image": kwargs.get("image", f"ghcr.io/winfosolutions/{app_name}:{new_v}"),
+            "image": kwargs.get("image", f"ghcr.io/example-org/{app_name}:{new_v}"),
             "image_digest": kwargs.get("image_digest", "sha256:newdigest"),
             "created_at": "2026-09-09T11:00:00Z",
         }
@@ -1607,7 +1607,7 @@ def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
     monkeypatch.setattr(db, "audit", lambda *args, **kwargs: None)
 
     # 1. GET current version & next predictions
-    res_curr = client.get("/api/releases/winfotest2.0/versions/current")
+    res_curr = client.get("/api/releases/sample-app/versions/current")
     assert res_curr.status_code == 200
     data_curr = res_curr.get_json()
     assert data_curr["current_version"] == "1.5.3"
@@ -1616,7 +1616,7 @@ def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
     assert data_curr["next_versions"]["major"] == "2.0.0"
 
     # 2. POST register release version (automatic MINOR bump)
-    res_reg = client.post("/api/releases/winfotest2.0/versions/register", json={
+    res_reg = client.post("/api/releases/sample-app/versions/register", json={
         "change_type": "MINOR",
         "classification_source": "conventional_commit",
         "commit_sha": "a1b2c3d4",
@@ -1631,7 +1631,7 @@ def test_semantic_versioning_and_deployment_control_plane(monkeypatch):
     assert reg_data["release"]["classification_source"] == "conventional_commit"
 
     # 3. GET version history
-    res_hist = client.get("/api/releases/winfotest2.0/versions")
+    res_hist = client.get("/api/releases/sample-app/versions")
     assert res_hist.status_code == 200
     hist_data = res_hist.get_json()
     assert hist_data["total"] >= 2
@@ -1652,17 +1652,17 @@ def test_post_validate_customer(monkeypatch):
     monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
 
     test_app = {
-        "app_name": "winfotest2.0",
-        "source_repo": "WinfoSolutions/winfotest2.0",
-        "deploy_repo": "WinfoSolutions/winfotest-deploy",
+        "app_name": "sample-app",
+        "source_repo": "example-org/sample-app",
+        "deploy_repo": "example-org/sample-deploy",
         "environments": ["DEV", "TST", "UAT"],
         "credential_name": "kube",
-        "k8s_namespace": "wt-os",
+        "k8s_namespace": "sample-ns",
     }
-    monkeypatch.setattr("app.database.get_release_application", lambda name: test_app if name == "winfotest2.0" else None)
+    monkeypatch.setattr("app.database.get_release_application", lambda name: test_app if name == "sample-app" else None)
 
     # 1. Reject missing customer_name
-    r1 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={})
+    r1 = client.post("/api/release-applications/sample-app/customers/validate", json={})
     assert r1.status_code == 400
     assert r1.get_json()["error"] == "customer_name_required"
 
@@ -1674,7 +1674,7 @@ def test_post_validate_customer(monkeypatch):
     # 3. Simulate kubectl unavailable (503)
     monkeypatch.setattr("shutil.which", lambda cmd: None)
     monkeypatch.setattr("app.api.Path.is_file", lambda self: False)
-    r3 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={"customer_name": "dev2"})
+    r3 = client.post("/api/release-applications/sample-app/customers/validate", json={"customer_name": "dev2"})
     assert r3.status_code == 503
     assert r3.get_json()["valid"] is False
 
@@ -1682,11 +1682,11 @@ def test_post_validate_customer(monkeypatch):
     mock_ingress_json = json.dumps({
         "items": [
             {
-                "metadata": {"namespace": "wt-os", "name": "wt-os-ingress"},
+                "metadata": {"namespace": "sample-ns", "name": "sample-ingress"},
                 "spec": {
                     "rules": [
-                        {"host": "dev2.dev.winfotest.com"},
-                        {"host": "dev3.dev.winfotest.com"}
+                        {"host": "dev2.dev.example.com"},
+                        {"host": "dev3.dev.example.com"}
                     ]
                 }
             }
@@ -1701,15 +1701,15 @@ def test_post_validate_customer(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda cmd: "/usr/bin/" + cmd)
     monkeypatch.setattr("subprocess.run", lambda *args, **kwargs: MockProcess())
 
-    r4 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={"customer_name": "dev2"})
+    r4 = client.post("/api/release-applications/sample-app/customers/validate", json={"customer_name": "dev2"})
     assert r4.status_code == 200
     data4 = r4.get_json()
     assert data4["valid"] is True
     assert len(data4["found_hosts"]) == 1
-    assert data4["found_hosts"][0]["host"] == "dev2.dev.winfotest.com"
+    assert data4["found_hosts"][0]["host"] == "dev2.dev.example.com"
 
     # 5. Simulate customer does NOT exist in ingress rules
-    r5 = client.post("/api/release-applications/winfotest2.0/customers/validate", json={"customer_name": "dummycustomer"})
+    r5 = client.post("/api/release-applications/sample-app/customers/validate", json={"customer_name": "dummycustomer"})
     assert r5.status_code == 200
     data5 = r5.get_json()
     assert data5["valid"] is False
@@ -1730,35 +1730,35 @@ def test_customer_removal_endpoint(monkeypatch):
     monkeypatch.setattr("app.api.get_authenticated_user", lambda: admin_user)
 
     test_app = {
-        "app_name": "winfotest2.0",
-        "source_repo": "WinfoSolutions/winfotest2.0",
-        "deploy_repo": "WinfoSolutions/winfotest-deploy",
+        "app_name": "sample-app",
+        "source_repo": "example-org/sample-app",
+        "deploy_repo": "example-org/sample-deploy",
         "environments": ["DEV", "TST", "UAT"],
-        "display_name": "Winfo Test Platform",
-        "k8s_namespace": "wt-os",
+        "display_name": "Sample App Platform",
+        "k8s_namespace": "sample-ns",
         "credential_name": "kube",
         "gitops_file_pattern": "_env/{env}.yaml",
         "is_active": True,
         "environment_customers": {"DEV": ["dev2", "dev3"], "UAT": ["qa", "demo"], "TST": []},
     }
-    monkeypatch.setattr("app.database.get_release_application", lambda name: test_app if name == "winfotest2.0" else None)
+    monkeypatch.setattr("app.database.get_release_application", lambda name: test_app if name == "sample-app" else None)
     saved_custs = {}
     monkeypatch.setattr("app.database.set_environment_customers", lambda name, custs: saved_custs.update({name: custs}))
     monkeypatch.setattr("app.database.audit", lambda *args, **kwargs: None)
 
     # 1. Validation error on missing params
-    r_bad = client.delete("/api/release-applications/winfotest2.0/customers", json={})
+    r_bad = client.delete("/api/release-applications/sample-app/customers", json={})
     assert r_bad.status_code == 400
 
     # 2. Successfully remove customer
-    r_ok = client.delete("/api/release-applications/winfotest2.0/customers", json={"environment": "DEV", "customer": "dev2"})
+    r_ok = client.delete("/api/release-applications/sample-app/customers", json={"environment": "DEV", "customer": "dev2"})
     assert r_ok.status_code == 200
     data = r_ok.get_json()
     assert data["removed"] is True
     assert "dev2" not in data["environment_customers"]["DEV"]
     assert "dev3" in data["environment_customers"]["DEV"]
-    assert saved_custs["winfotest2.0"]["DEV"] == ["dev3"]
-    assert saved_custs["winfotest2.0"]["UAT"] == ["qa", "demo"]
+    assert saved_custs["sample-app"]["DEV"] == ["dev3"]
+    assert saved_custs["sample-app"]["UAT"] == ["qa", "demo"]
 
 
 def test_user_creation_with_admin_password(monkeypatch):
@@ -1788,7 +1788,7 @@ def test_user_creation_with_admin_password(monkeypatch):
 
     res = client.post("/api/users", json={
         "username": "newoperator",
-        "email": "operator@winfosolutions.com",
+        "email": "operator@example.com",
         "password": "SecurePassword123!",
         "role": "admin",
         "force_password_reset": False,
