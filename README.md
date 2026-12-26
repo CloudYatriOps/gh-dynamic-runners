@@ -22,7 +22,7 @@ flowchart LR
         PR["Pull Request to main"] --> BuildPR["Build (build.yml): Lint, Tests, Compose & Image Checks"]
         BuildPR -->|Merge to main| BuildMain["Build (build.yml): Publishes 2 GHCR images + manifest"]
         BuildMain -->|workflow_run on success| DeployWF["Deploy (deploy.yml): Verifies manifest & deploys @sha256 digests"]
-        DeployWF --> VM["Ubuntu 22.04/24.04 VM"]
+        DeployWF --> VM["Any x86_64 Linux Host"]
     end
 
     subgraph Stack["2. Server Stack (Auto-provisioned via Docker Compose)"]
@@ -50,7 +50,7 @@ Make sure you have the following before starting:
 
 1. **A GitHub Organization** (required — GitHub's organization runner-group and JIT runner APIs do not exist on personal accounts). You need **Organization Owner/Admin** rights to create and install the GitHub App and manage runner groups.
 2. **A Linux Server (VM)**:
-   - **OS**: Fresh **Ubuntu Server 22.04 LTS or 24.04 LTS** (`x86_64` / `amd64`)
+   - **OS**: Any **`x86_64` Linux** with Docker Engine + Compose v2 (if Docker is missing, `Deploy` auto-installs it on Ubuntu 22.04/24.04, Debian, Oracle Linux / OEL, RHEL, CentOS, Rocky, AlmaLinux, and Fedora)
    - **Resources**: Minimum **2 vCPUs, 4 GB RAM, 40 GB disk** (at least 15 GB free)
    - **Access**: An SSH user with passwordless `sudo` (`NOPASSWD`)
    - **Ports**: Inbound **80** and **443** open (for Caddy Let's Encrypt TLS) and **22** (or custom SSH port) for deployments

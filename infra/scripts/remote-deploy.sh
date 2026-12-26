@@ -41,35 +41,92 @@ case "$INITIAL_ADMIN_PASSWORD" in *"'"*|*$'
 openssl pkey -noout -in .app-key.pem 2>/dev/null || fail "the GitHub App private key is not a valid PEM private key"
 
 note "Checking the host against the supported-host contract"
-. /etc/os-release
-[ "$LOCAL_IMAGES" = "1" ] || [ "${ID:-}" = "ubuntu" ] || fail "unsupported operating system '${ID:-unknown}'; supported: Ubuntu Server 22.04 and 24.04 LTS"
-[ "$LOCAL_IMAGES" = "1" ] || case "${VERSION_ID:-}" in 22.04|24.04) ;; *) fail "unsupported Ubuntu release '${VERSION_ID:-unknown}'; supported: 22.04 and 24.04" ;; esac
+if [ -r /etc/os-release ]; then
+  . /etc/os-release
+fi
+OS_ID="${ID:-unknown}"
+OS_VERSION_ID="${VERSION_ID:-unknown}"
+OS_CODENAME="${VERSION_CODENAME:-}"
 [ "$(uname -m)" = "x86_64" ] || fail "unsupported CPU architecture '$(uname -m)'; supported: x86_64 (amd64)"
-mem_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
-[ "$LOCAL_IMAGES" = "1" ] || [ "$mem_kb" -ge 3500000 ] || fail "at least 4 GB of RAM is required (found $((mem_kb / 1024)) MB)"
+if [ "$LOCAL_IMAGES" != "1" ] && [ -r /proc/meminfo ]; then
+  mem_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
+  [ "$mem_kb" -ge 3500000 ] || fail "at least 4 GB of RAM is required (found $((mem_kb / 1024)) MB)"
+fi
 free_kb="$(df -Pk "$ROOT" | awk 'NR==2 {print $4}')"
 [ "$LOCAL_IMAGES" = "1" ] || [ "$free_kb" -ge 15000000 ] || fail "at least 15 GB of free disk is required under $ROOT (found $((free_kb / 1024)) MB)"
 
 if ! command -v docker >/dev/null 2>&1; then
-  note "Installing Docker Engine from Docker's official apt repository"
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq ca-certificates curl gnupg openssl
-  install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  chmod a+r /etc/apt/keyrings/docker.asc
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
-  apt-get update -qq
-  apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin
+  case "$OS_ID" in
+    ubuntu)
+      [ "$LOCAL_IMAGES" = "1" ] || case "$OS_VERSION_ID" in 22.04|24.04) ;; *) fail "Docker is not installed and auto-install supports Ubuntu 22.04/24.04 (found ${OS_ID} ${OS_VERSION_ID}). Install Docker Engine + Compose v2 first." ;; esac
+      note "Installing Docker Engine from Docker's official Ubuntu apt repository"
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y -qq ca-certificates curl gnupg openssl
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${OS_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
+      apt-get update -qq
+      apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      ;;
+    debian)
+      note "Installing Docker Engine from Docker's official Debian apt repository"
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq
+      apt-get install -y -qq ca-certificates curl gnupg openssl
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian ${OS_CODENAME} stable" > /etc/apt/sources.list.d/docker.list
+      apt-get update -qq
+      apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      ;;
+    ol|rhel|centos|rocky|almalinux)
+      note "Installing Docker Engine via dnf/yum for ${OS_ID}"
+      pkg_mgr="dnf"; command -v dnf >/dev/null 2>&1 || pkg_mgr="yum"
+      "$pkg_mgr" install -y -q yum-utils curl openssl || "$pkg_mgr" install -y -q dnf-plugins-core curl openssl
+      if command -v yum-config-manager >/dev/null 2>&1; then
+        yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+      else
+        dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+      fi
+      "$pkg_mgr" install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      ;;
+    fedora)
+      note "Installing Docker Engine via dnf for Fedora"
+      dnf install -y -q dnf-plugins-core curl openssl
+      dnf config-manager addrepo --from-repofile=https://download.docker.com/linux/fedora/docker-ce.repo || dnf config-manager --add-repo https://download.docker.com/linux/fedora/docker-ce.repo
+      dnf install -y -q docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      ;;
+    *)
+      fail "Docker is not installed and auto-install is not available for '${OS_ID}' (${OS_VERSION_ID}). Install Docker Engine and the Compose v2 plugin, then re-run Deploy."
+      ;;
+  esac
+else
+  note "Docker is already installed on ${OS_ID} (${OS_VERSION_ID}); skipping OS-specific installation"
 fi
-systemctl enable --now docker >/dev/null 2>&1 || true
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl enable --now docker >/dev/null 2>&1 || true
+fi
 docker info >/dev/null 2>&1 || fail "the Docker daemon is not running"
-docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin is missing; install docker-compose-plugin from Docker's apt repository"
+docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin is missing; install docker-compose-plugin from Docker's repository"
+
+port_in_use() {
+  local p="$1"
+  if command -v ss >/dev/null 2>&1; then
+    [ -n "$(ss -ltnH "sport = :$p")" ]
+  elif command -v python3 >/dev/null 2>&1; then
+    ! python3 -c "import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('0.0.0.0', int(sys.argv[1]))); s.close()" "$p" >/dev/null 2>&1
+  else
+    return 1
+  fi
+}
 
 proxy_running="$(docker ps --filter name=^gh-dynamic-runners-proxy$ --format '{{.Names}}')"
 if [ -z "$proxy_running" ]; then
   for port in ${DEPLOY_PROXY_PORTS:-80 443}; do
-    if [ -n "$(ss -ltnH "sport = :$port")" ]; then
+    if port_in_use "$port"; then
       fail "port $port is already in use by another service; Caddy needs ports 80 and 443 for automatic TLS"
     fi
   done
@@ -121,6 +178,7 @@ if [ -n "$(docker ps -q --filter name='^gh-dynamic-runners-postgres$')" ]; then
 fi
 
 note "Writing configuration"
+docker_sock_gid="$(stat -c '%g' /var/run/docker.sock 2>/dev/null || stat -f '%g' /var/run/docker.sock 2>/dev/null || python3 -c 'import os; print(os.stat("/var/run/docker.sock").st_gid)')"
 sed -e "s|\${RUNNER_IMAGE}|${RUNNER_IMAGE}|g" -e "s|\${RUNNER_GROUP}|${RUNNER_GROUP}|g" runners.template.yml > config/runners.yml
 chmod 644 config/runners.yml
 (umask 077
@@ -141,7 +199,7 @@ chmod 644 config/runners.yml
    echo "INITIAL_ADMIN_PASSWORD='$INITIAL_ADMIN_PASSWORD'"
    echo "INITIAL_ADMIN_EMAIL=$ACME_EMAIL"
    echo "HOST_HOME=$ROOT/host-home"
-   echo "DOCKER_SOCK_GID=$(stat -c '%g' /var/run/docker.sock)"
+   echo "DOCKER_SOCK_GID=$docker_sock_gid"
    echo "CONTROLLER_VERSION=${SOURCE_SHA:0:12}"
    echo "CONTROLLER_GIT_SHA=$SOURCE_SHA"
  } > .env)
