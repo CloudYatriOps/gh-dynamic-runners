@@ -29,7 +29,7 @@ Two GitHub Actions workflows manage the installation:
 
 | Requirement | Value |
 |---|---|
-| Operating system | Ubuntu Server 22.04 LTS or 24.04 LTS. The deploy script refuses anything else. |
+| Operating system | Any `x86_64` Linux distribution with Docker Engine 24+ and Compose v2 already installed (Ubuntu, Debian, Oracle Linux / OEL, RHEL, Rocky, AlmaLinux, Fedora, Amazon Linux, etc.). If Docker is missing, the deploy script auto-installs it on Ubuntu 22.04/24.04, Debian, Oracle Linux, RHEL, CentOS, Rocky, AlmaLinux, and Fedora. |
 | CPU architecture | x86_64 (amd64). The images are built for `linux/amd64` only. |
 | CPU and memory | 2 vCPUs and 4 GB RAM for the control plane. Add roughly 1 vCPU and 2 GB per concurrent runner you intend to allow (`max_runners_total`). The deploy script refuses hosts with less than 4 GB. |
 | Disk | 40 GB with at least 15 GB free under the deployment directory. Runner images are several GB each, and execution logs accumulate. |
